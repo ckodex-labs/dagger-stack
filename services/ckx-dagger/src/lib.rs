@@ -1,0 +1,2383 @@
+#![forbid(unsafe_code)]
+//! Zone Z3: Zero-Friction Unified CLI (`ckx-dagger`).
+//!
+//! Unifies all sovereign Dagger `v1.0.0-beta.32` workflows under one binary:
+//! - `doctor`: FIPS 140-3 POST, CNSA 2.0 posture, pinned upstream provenance, and live probes
+//! - `init`: scaffold hardened module + `@sha256:` pin + Phase 1 manifest + Phase 3 sandbox policy
+//! - `verify`: offline `ML-DSA-87` SLSA bundle, `trusted_root.json`, and RFC 9162 Merkle proof check
+//! - `lease mint|attenuate`: talk to `ckodex-gate` `POST /v1/lease/attenuate`
+//! - `cas check`: talk to `ckodex-gate` `POST /v1/cas/authorize`
+//! - `sandbox create|exec|branch|rewind|replay|quarantine`: drive `ckx-agent-sandbox`
+//! - `trace analyze|diff|push`: offline DAG critical-path + cache-miss root-cause + Studio ingest
+//! - `query`: execute GraphQL against a loopback Dagger session (`DAGGER_SESSION_PORT`)
+
+pub mod studio;
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use libdagger_adapters::{
+    Cnsa2TlsProfile, DeterministicAirgapAdapter, LoopbackSessionClient, TlsEngineConfig,
+    TlsSessionClient, WireScopeHeaders, verify_offline_bundle_and_root,
+};
+use libdagger_domain::{
+    AgentBudget, AgentSandboxPolicy, CacheTrustTier, ChangesetPathPolicy, ChangesetSummary,
+    CryptoFipsPort, CryptoNegotiationSpec, DaggerCheckOutcome, MerkleInclusionProof,
+    TraceRunSnapshot, TraceSpanRecord, analyze_trace_critical_path, diff_trace_runs,
+    evaluate_changeset, evaluate_check_suite, sha384_hex, validate_immutable_digest_ref,
+    verify_merkle_inclusion_proof,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+const CLI_VERSION: &str = "ckx-dagger 0.1.0 (Dagger v1.0.0-beta.32 / CNSA 2.0)";
+const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const DEFAULT_TTL_SECS: u64 = 3600;
+
+/// Structured outcome of a CLI invocation (enables clean in-process and binary testing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliOutcome {
+    pub exit_code: u8,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl CliOutcome {
+    fn ok(stdout: String) -> Self {
+        Self {
+            exit_code: 0,
+            stdout,
+            stderr: String::new(),
+        }
+    }
+
+    fn err(stderr: String) -> Self {
+        Self {
+            exit_code: 1,
+            stdout: String::new(),
+            stderr,
+        }
+    }
+
+    fn usage_err(stderr: String) -> Self {
+        Self {
+            exit_code: 2,
+            stdout: String::new(),
+            stderr,
+        }
+    }
+}
+
+fn now_unix_s() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
+fn flag_val(args: &[String], flag: &str) -> Option<String> {
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+}
+
+fn flag_vals(args: &[String], flag: &str) -> Vec<String> {
+    args.windows(2)
+        .filter(|w| w[0] == flag)
+        .map(|w| w[1].clone())
+        .collect()
+}
+
+fn help_text() -> String {
+    [
+        CLI_VERSION,
+        "",
+        "Usage: ckx-dagger <command> [options]",
+        "",
+        "Commands:",
+        "  doctor [--json] [--gate-addr H:P] [--cas-addr H:P] [--sandbox-addr H:P] [--studio-addr H:P] [--repo-root DIR]",
+        "  init <dir> --image REPO@sha256:... [--name NAME] [--lang rust|go|python|zig] [--pool isolated-pr-ro|untrusted-sandbox] [--force] [--json]",
+        "  verify --bundle FILE --trusted-root FILE --expected-ref REPO@sha256:... [--merkle-proof FILE --leaf-text TEXT] [--json]",
+        "  lease mint|attenuate --gate-addr H:P --subject SPIFFE --pool TIER --mount PATH [--lease-id ID] [--secret-scheme S] [--allow-network] [--ttl-secs N] [--parent-lease FILE] [--out FILE] [--json]",
+        "  scope register|heartbeat|revoke|reset|status --gate-addr H:P ...",
+        "  cas check --gate-addr H:P --spiffe ID --tier TIER --mode read-only|read-write --object-key PATH [--policy-epoch E] [--trust-epoch E] [--entry-file FILE] [--json]",
+        "  sandbox create|exec|branch|rewind|replay|quarantine --sandbox-addr H:P --spiffe ID ...",
+        "  trace analyze <file> [--json]",
+        "  trace diff <baseline> <candidate> [--json]",
+        "  trace push <file> --studio-addr H:P [--json]",
+        "  studio [--host H] [--port P] [--print-port] [--allow-non-loopback] [--web-dir DIR] [--wasm-path FILE]",
+        "  check [--repo-root DIR] [--suite-file FILE] [--json]",
+        "  changeset check --changeset-file FILE [--manifest FILE] [--allow-prefix P] [--json]",
+        "  oras attach|discover|pull|layout-pack|layout-verify|layout-push [options]",
+        "  query [--version | --gql EXPR] [--endpoint http|https://HOST:PORT] [--token TOK] [--tls-ca FILE --tls-cert FILE --tls-key FILE] [--server-name HOST] [--tls-profile strict|transitional] [--lease-token B64 --lease-id ID --lease-deadline-ms MS --traceparent TP] [--json]",
+        "  --self-check | --version | --help",
+    ]
+    .join("\n")
+        + "\n"
+}
+
+fn has_crlf_or_nul(s: &str) -> bool {
+    s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+}
+
+fn http_request(
+    addr: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    extra_headers: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let mut stream = TcpStream::connect(addr).map_err(|e| format!("connect {addr}: {e}"))?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\n");
+    for (k, v) in extra_headers {
+        if has_crlf_or_nul(k) || has_crlf_or_nul(v) {
+            return Err("header contains CRLF or NUL".to_string());
+        }
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
+        head.push_str("Content-Type: application/json\r\n");
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    head.push_str("Connection: close\r\n\r\n");
+
+    stream
+        .write_all(head.as_bytes())
+        .map_err(|e| format!("write head: {e}"))?;
+    if !body.is_empty() {
+        stream
+            .write_all(body)
+            .map_err(|e| format!("write body: {e}"))?;
+    }
+    stream.flush().map_err(|e| format!("flush: {e}"))?;
+
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|e| format!("read response: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if raw.len() + n > MAX_HTTP_RESPONSE_BYTES {
+            return Err("HTTP response exceeded 4 MiB bound".to_string());
+        }
+        raw.extend_from_slice(&chunk[..n]);
+    }
+    let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Err("malformed HTTP response".to_string());
+    };
+    let head_str = std::str::from_utf8(&raw[..pos]).map_err(|e| e.to_string())?;
+    let status = head_str
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| "invalid HTTP status code".to_string())?;
+    let body_str = String::from_utf8_lossy(&raw[pos + 4..]).to_string();
+    Ok((status, body_str))
+}
+
+/// Dispatches CLI arguments (excluding argv[0]).
+pub fn run_cli(args: &[String]) -> CliOutcome {
+    if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
+        return CliOutcome::ok(help_text());
+    }
+    if matches!(args[0].as_str(), "--version" | "-V" | "version") {
+        return CliOutcome::ok(format!("{CLI_VERSION}\n"));
+    }
+    if args[0] == "--self-check" {
+        return cmd_self_check();
+    }
+
+    let sub = args[0].as_str();
+    let rest = &args[1..];
+    match sub {
+        "doctor" => cmd_doctor(rest),
+        "init" => cmd_init(rest),
+        "verify" => cmd_verify(rest),
+        "lease" => cmd_lease(rest),
+        "scope" => cmd_scope(rest),
+        "cas" => cmd_cas(rest),
+        "sandbox" => cmd_sandbox(rest),
+        "trace" => cmd_trace(rest),
+        "studio" => studio::cmd_studio(rest),
+        "check" => cmd_check(rest),
+        "changeset" => cmd_changeset(rest),
+        "oras" => cmd_oras(rest),
+        "query" => cmd_query(rest),
+        other => CliOutcome::usage_err(format!("unknown command '{other}'\n\n{}", help_text())),
+    }
+}
+
+fn cmd_self_check() -> CliOutcome {
+    let adapter = DeterministicAirgapAdapter {
+        spiffe_id: "spiffe://ckodex.internal/services/ckx-dagger".to_string(),
+        simulate_post_failure: false,
+    };
+    let post = match adapter.verify_fips_post() {
+        Ok(p) => p,
+        Err(e) => return CliOutcome::err(format!("FIPS POST failed: {e}\n")),
+    };
+    let mutable_rejected = validate_immutable_digest_ref("alpine:latest").is_err();
+
+    let h = |s: &str| sha384_hex(s.as_bytes());
+    let base = TraceRunSnapshot {
+        run_id: "sc-base".to_string(),
+        trace_id: "sc-trace".to_string(),
+        workspace: "ckx-dagger".to_string(),
+        policy_epoch: "epoch-1".to_string(),
+        trust_epoch: "trust-1".to_string(),
+        evidence_merkle_root_sha384: None,
+        spans: vec![TraceSpanRecord {
+            span_id: "s1".to_string(),
+            parent_span_id: None,
+            operation: "build".to_string(),
+            vertex_digest_sha384: h("v1"),
+            input_digest_sha384: h("i1"),
+            policy_epoch: "epoch-1".to_string(),
+            trust_epoch: "trust-1".to_string(),
+            trust_tier: CacheTrustTier::ProtectedRw,
+            cached: true,
+            start_ms: 0,
+            end_ms: 100,
+            status_ok: true,
+            error_summary: None,
+            merkle_leaf_index: None,
+        }],
+    };
+    let mut cand = base.clone();
+    cand.run_id = "sc-cand".to_string();
+    cand.spans[0].policy_epoch = "epoch-2".to_string();
+    let trace_ok = analyze_trace_critical_path(&base).is_ok()
+        && diff_trace_runs(&base, &cand).is_ok_and(|r| r.root_cause_misses.len() == 1);
+
+    if !mutable_rejected || !trace_ok {
+        return CliOutcome::err("ckx-dagger self-check invariant failure\n".to_string());
+    }
+    let out = json!({
+        "status": "ok",
+        "service": "ckx-dagger",
+        "fips_module": post.module_name,
+        "cmvp_certificate": post.cmvp_certificate,
+        "mutable_tag_rejected": true,
+        "trace_diff_verified": true
+    });
+    CliOutcome::ok(format!("{out}\n"))
+}
+
+fn cmd_doctor(args: &[String]) -> CliOutcome {
+    let as_json = has_flag(args, "--json");
+    let adapter = DeterministicAirgapAdapter {
+        spiffe_id: "spiffe://ckodex.internal/services/ckx-dagger".to_string(),
+        simulate_post_failure: false,
+    };
+    let fips_res = adapter.verify_fips_post();
+    let cnsa_spec = CryptoNegotiationSpec {
+        tls_version: "TLSv1.3".to_string(),
+        tls_cipher: "TLS_AES_256_GCM_SHA384".to_string(),
+        kex_group: "MLKEM1024".to_string(),
+        signature_algorithm: "ML-DSA-87".to_string(),
+        is_transitional_x509_or_oidc: false,
+        has_valid_derogation: false,
+    };
+    let cnsa_ok = cnsa_spec.validate().is_ok();
+
+    let upstream_tag = flag_val(args, "--repo-root").and_then(|root| {
+        let p = Path::new(&root).join("specs/upstream/UPSTREAM_PROVENANCE.json");
+        let raw = fs::read_to_string(p).ok()?;
+        let val: Value = serde_json::from_str(&raw).ok()?;
+        val.get("upstream_tag")?.as_str().map(str::to_string)
+    });
+
+    let session_present = std::env::var("DAGGER_SESSION_PORT")
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty());
+
+    let mut all_ok = fips_res.is_ok() && cnsa_ok;
+    let mut probes = Vec::new();
+    for (name, flag) in [
+        ("ckodex-gate", "--gate-addr"),
+        ("ckx-cas-proxy", "--cas-addr"),
+        ("ckx-agent-sandbox", "--sandbox-addr"),
+        ("trace-studio", "--studio-addr"),
+    ] {
+        if let Some(addr) = flag_val(args, flag) {
+            let ok = http_request(&addr, "GET", "/healthz", &[], &[], Duration::from_secs(2))
+                .is_ok_and(|(st, _)| st == 200);
+            if !ok {
+                all_ok = false;
+            }
+            probes.push(json!({
+                "service": name,
+                "addr": addr,
+                "status": if ok { "UP" } else { "DOWN" }
+            }));
+        }
+    }
+
+    let (fips_ok, fips_module, cmvp) = match &fips_res {
+        Ok(p) => (true, p.module_name.as_str(), p.cmvp_certificate.as_str()),
+        Err(_) => (false, "UNAVAILABLE", "NONE"),
+    };
+    let coherence = if all_ok { "Coherent" } else { "Decoherent" };
+
+    let stdout = if as_json {
+        format!(
+            "{}\n",
+            json!({
+                "ok": all_ok,
+                "cli_version": CLI_VERSION,
+                "fips_post_verified": fips_ok,
+                "fips_module": fips_module,
+                "cmvp_certificate": cmvp,
+                "cnsa2_strict_valid": cnsa_ok,
+                "upstream_tag": upstream_tag,
+                "dagger_session_configured": session_present,
+                "probes": probes,
+                "state_vector": { "coherence": coherence }
+            })
+        )
+    } else {
+        let mut lines = vec![
+            CLI_VERSION.to_string(),
+            format!(
+                "  FIPS 140-3 POST: {} ({fips_module}, CMVP #{cmvp})",
+                if fips_ok { "VERIFIED" } else { "FAILED" }
+            ),
+            format!(
+                "  CNSA 2.0 strict: {}",
+                if cnsa_ok { "PASS" } else { "FAIL" }
+            ),
+            format!(
+                "  Dagger session : {}",
+                if session_present {
+                    "CONFIGURED"
+                } else {
+                    "NOT SET"
+                }
+            ),
+            format!("  Coherence      : {coherence}"),
+        ];
+        if let Some(tag) = &upstream_tag {
+            lines.push(format!("  Upstream tag   : {tag}"));
+        }
+        for p in &probes {
+            lines.push(format!(
+                "  Probe {:17}: {} ({})",
+                p["service"].as_str().unwrap_or(""),
+                p["status"].as_str().unwrap_or(""),
+                p["addr"].as_str().unwrap_or("")
+            ));
+        }
+        format!("{}\n", lines.join("\n"))
+    };
+
+    CliOutcome {
+        exit_code: if all_ok { 0 } else { 1 },
+        stdout,
+        stderr: String::new(),
+    }
+}
+
+fn is_safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn cmd_init(args: &[String]) -> CliOutcome {
+    let as_json = has_flag(args, "--json");
+    let force = has_flag(args, "--force");
+    let Some(dir_str) = args.first().filter(|a| !a.starts_with('-')) else {
+        return CliOutcome::usage_err("init requires <dir>\n".to_string());
+    };
+    let Some(image) = flag_val(args, "--image") else {
+        return CliOutcome::usage_err("init requires --image REPO@sha256:<64-hex>\n".to_string());
+    };
+    if let Err(e) = validate_immutable_digest_ref(&image) {
+        return CliOutcome::err(format!("rejected mutable or invalid --image: {e}\n"));
+    }
+
+    let pool = flag_val(args, "--pool").unwrap_or_else(|| "isolated-pr-ro".to_string());
+    if pool != "isolated-pr-ro" && pool != "untrusted-sandbox" {
+        return CliOutcome::err(format!(
+            "pool '{pool}' denied for scaffolded modules (expected isolated-pr-ro or untrusted-sandbox)\n"
+        ));
+    }
+
+    let lang = flag_val(args, "--lang").unwrap_or_else(|| "rust".to_string());
+    let (allowed_cmds, starter_rel, starter_body): (Vec<&str>, &str, &str) = match lang.as_str() {
+        "rust" => (
+            vec!["cargo", "rustc"],
+            "src/main.rs",
+            "fn main() {\n    println!(\"ckx-dagger hardened rust module\");\n}\n",
+        ),
+        "go" => (
+            vec!["go", "gofmt"],
+            "main.go",
+            "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"ckx-dagger hardened go module\") }\n",
+        ),
+        "python" => (
+            vec!["python3"],
+            "main.py",
+            "print(\"ckx-dagger hardened python module\")\n",
+        ),
+        "zig" => (
+            vec!["zig"],
+            "src/main.zig",
+            "const std = @import(\"std\");\npub fn main() void {\n    std.debug.print(\"ckx-dagger hardened zig module\\n\", .{});\n}\n",
+        ),
+        other => {
+            return CliOutcome::usage_err(format!(
+                "unsupported --lang '{other}' (expected rust, go, python, or zig)\n"
+            ));
+        }
+    };
+
+    let target_dir = Path::new(dir_str);
+    if target_dir
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return CliOutcome::err("path traversal '..' rejected in init target dir\n".to_string());
+    }
+    let name = flag_val(args, "--name").unwrap_or_else(|| {
+        target_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("ckx-module")
+            .to_string()
+    });
+    if !is_safe_name(&name) {
+        return CliOutcome::err(format!("unsafe module name '{name}'\n"));
+    }
+
+    let manifest_path = target_dir.join("ckx-module.json");
+    if manifest_path.exists() && !force {
+        return CliOutcome::err(format!(
+            "{} already exists; pass --force to overwrite\n",
+            manifest_path.display()
+        ));
+    }
+
+    let denied_patterns = vec![
+        "curl".to_string(),
+        "wget".to_string(),
+        "sudo".to_string(),
+        "docker".to_string(),
+        "ssh".to_string(),
+        "nc".to_string(),
+    ];
+    let policy = AgentSandboxPolicy {
+        allowed_base_images: vec![image.clone()],
+        allow_network: false,
+        forbid_dagger_in_dagger: true,
+        forbid_insecure_root_capabilities: true,
+        allowed_command_prefixes: allowed_cmds.iter().map(|s| (*s).to_string()).collect(),
+        denied_command_patterns: denied_patterns.clone(),
+        writable_workspace_prefix: "/workspace".to_string(),
+        budget: AgentBudget::default(),
+    };
+    if let Err(e) = policy.validate() {
+        return CliOutcome::err(format!("generated sandbox policy invalid: {e}\n"));
+    }
+
+    let starter_path = target_dir.join(starter_rel);
+    if let Some(parent) = starter_path.parent()
+        && let Err(e) = fs::create_dir_all(parent)
+    {
+        return CliOutcome::err(format!("failed creating {}: {e}\n", parent.display()));
+    }
+
+    let dagger_toml = format!(
+        "name = \"{name}\"\nengineVersion = \"v1.0.0-beta.32\"\ndisableDaggerInDagger = true\n\n[env]\nDO_NOT_TRACK = \"1\"\n"
+    );
+    let module_json = serde_json::to_string_pretty(&json!({
+        "module_ref": image,
+        "module_name": name,
+        "version": "0.1.0",
+        "required_pool": pool,
+        "required_secret_schemes": [],
+        "requires_network": false,
+        "required_mounts": ["/workspace"],
+        "sbom_formats": ["cyclonedx-1.7"]
+    }))
+    .unwrap_or_default();
+    let policy_json = serde_json::to_string_pretty(&json!({
+        "allowed_base_images": [image],
+        "allow_network": false,
+        "forbid_dagger_in_dagger": true,
+        "forbid_insecure_root_capabilities": true,
+        "allowed_command_prefixes": allowed_cmds,
+        "denied_command_patterns": denied_patterns,
+        "writable_workspace_prefix": "/workspace",
+        "budget": {
+            "max_steps": policy.budget.max_steps,
+            "max_wall_secs": policy.budget.max_wall_secs,
+            "max_checkpoints": policy.budget.max_checkpoints,
+            "max_branches": policy.budget.max_branches,
+            "max_output_bytes": policy.budget.max_output_bytes,
+            "max_cpu_millicores": policy.budget.max_cpu_millicores,
+            "max_memory_mib": policy.budget.max_memory_mib
+        }
+    }))
+    .unwrap_or_default();
+
+    for (path, content) in [
+        (target_dir.join("dagger.toml"), dagger_toml),
+        (manifest_path, format!("{module_json}\n")),
+        (
+            target_dir.join("ckx-sandbox-policy.json"),
+            format!("{policy_json}\n"),
+        ),
+        (starter_path, starter_body.to_string()),
+    ] {
+        if let Err(e) = fs::write(&path, content) {
+            return CliOutcome::err(format!("failed writing {}: {e}\n", path.display()));
+        }
+    }
+
+    let stdout = if as_json {
+        format!(
+            "{}\n",
+            json!({
+                "ok": true,
+                "name": name,
+                "dir": dir_str,
+                "lang": lang,
+                "pool": pool,
+                "image": image,
+                "files": ["dagger.toml", "ckx-module.json", "ckx-sandbox-policy.json", starter_rel]
+            })
+        )
+    } else {
+        format!(
+            "Initialized hardened {lang} module '{name}' in {dir_str} (pool={pool}, cyclonedx-1.7)\n"
+        )
+    };
+    CliOutcome::ok(stdout)
+}
+
+#[derive(Deserialize)]
+struct MerkleProofFile {
+    leaf_index: usize,
+    tree_size: usize,
+    leaf_hash_hex: String,
+    audit_path_hex: Vec<String>,
+    root_hex: String,
+}
+
+fn cmd_verify(args: &[String]) -> CliOutcome {
+    let as_json = has_flag(args, "--json");
+    let (Some(bundle_path), Some(root_path), Some(expected_ref)) = (
+        flag_val(args, "--bundle"),
+        flag_val(args, "--trusted-root"),
+        flag_val(args, "--expected-ref"),
+    ) else {
+        return CliOutcome::usage_err(
+            "verify requires --bundle, --trusted-root, and --expected-ref\n".to_string(),
+        );
+    };
+    let bundle_bytes = match fs::read(&bundle_path) {
+        Ok(b) => b,
+        Err(e) => return CliOutcome::err(format!("read bundle {bundle_path}: {e}\n")),
+    };
+    let root_bytes = match fs::read(&root_path) {
+        Ok(b) => b,
+        Err(e) => return CliOutcome::err(format!("read trusted-root {root_path}: {e}\n")),
+    };
+
+    if let Err(e) = verify_offline_bundle_and_root(&expected_ref, &bundle_bytes, &root_bytes) {
+        let msg = if as_json {
+            format!("{}\n", json!({ "verified": false, "error": e.to_string() }))
+        } else {
+            format!("VERIFY FAILED: {e}\n")
+        };
+        return CliOutcome {
+            exit_code: 1,
+            stdout: if as_json { msg.clone() } else { String::new() },
+            stderr: if as_json { String::new() } else { msg },
+        };
+    }
+
+    let mut merkle_verified = false;
+    if let Some(proof_path) = flag_val(args, "--merkle-proof") {
+        let Some(leaf_text) = flag_val(args, "--leaf-text") else {
+            return CliOutcome::usage_err("--merkle-proof requires --leaf-text\n".to_string());
+        };
+        let raw_proof = match fs::read_to_string(&proof_path) {
+            Ok(s) => s,
+            Err(e) => return CliOutcome::err(format!("read merkle proof {proof_path}: {e}\n")),
+        };
+        let pf: MerkleProofFile = match serde_json::from_str(&raw_proof) {
+            Ok(p) => p,
+            Err(e) => return CliOutcome::err(format!("invalid merkle proof JSON: {e}\n")),
+        };
+        let dom_proof = MerkleInclusionProof {
+            leaf_index: pf.leaf_index,
+            tree_size: pf.tree_size,
+            leaf_hash_hex: pf.leaf_hash_hex,
+            audit_path_hex: pf.audit_path_hex,
+            root_hex: pf.root_hex,
+        };
+        if let Err(e) = verify_merkle_inclusion_proof(leaf_text.as_bytes(), &dom_proof) {
+            return CliOutcome::err(format!("MERKLE PROOF FAILED: {e}\n"));
+        }
+        merkle_verified = true;
+    }
+
+    let stdout = if as_json {
+        format!(
+            "{}\n",
+            json!({
+                "verified": true,
+                "expected_ref": expected_ref,
+                "algorithm": "ML-DSA-87",
+                "merkle_verified": merkle_verified
+            })
+        )
+    } else {
+        format!("VERIFIED: {expected_ref} (ML-DSA-87, merkle={merkle_verified})\n")
+    };
+    CliOutcome::ok(stdout)
+}
+
+fn cmd_lease(args: &[String]) -> CliOutcome {
+    let sub = args.first().map(String::as_str).unwrap_or("");
+    if sub != "mint" && sub != "attenuate" {
+        return CliOutcome::usage_err("lease requires subcommand: mint or attenuate\n".to_string());
+    }
+    let rest = &args[1..];
+    let as_json = has_flag(rest, "--json");
+    let (Some(gate_addr), Some(subject), Some(pool)) = (
+        flag_val(rest, "--gate-addr"),
+        flag_val(rest, "--subject"),
+        flag_val(rest, "--pool"),
+    ) else {
+        return CliOutcome::usage_err(
+            "lease requires --gate-addr, --subject, and --pool\n".to_string(),
+        );
+    };
+    let mounts = flag_vals(rest, "--mount");
+    if mounts.is_empty() {
+        return CliOutcome::usage_err("lease requires at least one --mount PATH\n".to_string());
+    }
+    let secret_schemes = flag_vals(rest, "--secret-scheme");
+    let allow_network = has_flag(rest, "--allow-network");
+    let now = now_unix_s();
+    let ttl_secs = flag_val(rest, "--ttl-secs")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_TTL_SECS)
+        .max(1);
+    let lease_id = flag_val(rest, "--lease-id").unwrap_or_else(|| format!("ckx-lease-{now}"));
+
+    let parent_lease: Option<Value> = match flag_val(rest, "--parent-lease") {
+        Some(path) => {
+            let raw = match fs::read_to_string(&path) {
+                Ok(s) => s,
+                Err(e) => return CliOutcome::err(format!("read parent lease {path}: {e}\n")),
+            };
+            match serde_json::from_str(&raw) {
+                Ok(v) => Some(v),
+                Err(e) => return CliOutcome::err(format!("invalid parent lease JSON: {e}\n")),
+            }
+        }
+        None if sub == "attenuate" => {
+            return CliOutcome::usage_err(
+                "lease attenuate requires --parent-lease FILE\n".to_string(),
+            );
+        }
+        None => None,
+    };
+
+    let payload = json!({
+        "parent_lease": parent_lease,
+        "requested": {
+            "lease_id": lease_id,
+            "issuer_spiffe_id": "spiffe://ckodex.internal/services/ckodex-gate",
+            "subject_spiffe_id": subject,
+            "allowed_pool": pool,
+            "allowed_secret_schemes": secret_schemes,
+            "allow_network": allow_network,
+            "allowed_mounts": mounts,
+            "issued_at_unix_s": now.saturating_sub(5),
+            "expires_at_unix_s": now.saturating_add(ttl_secs)
+        },
+        "now_unix_s": now
+    });
+    let body = serde_json::to_vec(&payload).unwrap_or_default();
+    let (status, resp_body) = match http_request(
+        &gate_addr,
+        "POST",
+        "/v1/lease/attenuate",
+        &body,
+        &[],
+        HTTP_TIMEOUT,
+    ) {
+        Ok(r) => r,
+        Err(e) => return CliOutcome::err(format!("gate request failed: {e}\n")),
+    };
+
+    if status == 200
+        && let Some(out_path) = flag_val(rest, "--out")
+        && let Ok(parsed) = serde_json::from_str::<Value>(&resp_body)
+        && let Some(lease_val) = parsed.get("lease")
+    {
+        let pretty = serde_json::to_string_pretty(lease_val).unwrap_or_default();
+        if let Err(e) = fs::write(&out_path, format!("{pretty}\n")) {
+            return CliOutcome::err(format!("failed writing lease to {out_path}: {e}\n"));
+        }
+    }
+
+    let stdout = if as_json {
+        format!("{resp_body}\n")
+    } else {
+        format!("HTTP {status}: {resp_body}\n")
+    };
+    CliOutcome {
+        exit_code: if status == 200 { 0 } else { 1 },
+        stdout,
+        stderr: String::new(),
+    }
+}
+
+fn cmd_scope(args: &[String]) -> CliOutcome {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return CliOutcome::usage_err(
+            "scope requires subcommand: register|heartbeat|revoke|reset|status\n".to_string(),
+        );
+    };
+    let rest = &args[1..];
+    let as_json = has_flag(rest, "--json");
+    let Some(gate_addr) = flag_val(rest, "--gate-addr") else {
+        return CliOutcome::usage_err("scope requires --gate-addr H:P\n".to_string());
+    };
+
+    let (method, path, payload, out_file, check_alive): (
+        &str,
+        String,
+        Option<Value>,
+        Option<String>,
+        bool,
+    ) = match sub {
+        "register" => {
+            let (Some(lease_id), Some(scope_urn), Some(subject)) = (
+                flag_val(rest, "--lease-id"),
+                flag_val(rest, "--scope-urn"),
+                flag_val(rest, "--subject"),
+            ) else {
+                return CliOutcome::usage_err(
+                    "scope register requires --lease-id, --scope-urn, and --subject\n".to_string(),
+                );
+            };
+            let parent_lease_id = flag_val(rest, "--parent-lease-id");
+            let revocable_by = flag_vals(rest, "--revocable-by");
+            let heartbeat_interval_ms = flag_val(rest, "--heartbeat-ms")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(500);
+            let deadline_remaining_ms = flag_val(rest, "--deadline-ms")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(30_000);
+            let traceparent = flag_val(rest, "--traceparent").unwrap_or_default();
+            (
+                "POST",
+                "/v1/scope/register".to_string(),
+                Some(json!({
+                    "lease_id": lease_id,
+                    "parent_lease_id": parent_lease_id,
+                    "scope_urn": scope_urn,
+                    "subject_spiffe_id": subject,
+                    "revocable_by": revocable_by,
+                    "heartbeat_interval_ms": heartbeat_interval_ms,
+                    "deadline_remaining_ms": deadline_remaining_ms,
+                    "traceparent": traceparent,
+                })),
+                None,
+                false,
+            )
+        }
+        "heartbeat" => {
+            let Some(lease_id) = flag_val(rest, "--lease-id") else {
+                return CliOutcome::usage_err("scope heartbeat requires --lease-id\n".to_string());
+            };
+            (
+                "POST",
+                "/v1/scope/heartbeat".to_string(),
+                Some(json!({ "lease_id": lease_id })),
+                None,
+                true,
+            )
+        }
+        "revoke" => {
+            let (Some(lease_id), Some(actor)) =
+                (flag_val(rest, "--lease-id"), flag_val(rest, "--actor"))
+            else {
+                return CliOutcome::usage_err(
+                    "scope revoke requires --lease-id and --actor\n".to_string(),
+                );
+            };
+            let cause_kind = flag_val(rest, "--cause").unwrap_or_else(|| "revoked".to_string());
+            let detail = flag_val(rest, "--detail").unwrap_or_default();
+            let level = flag_val(rest, "--level");
+            (
+                "POST",
+                "/v1/scope/revoke".to_string(),
+                Some(json!({
+                    "lease_id": lease_id,
+                    "actor_spiffe_id": actor,
+                    "cause_kind": cause_kind,
+                    "detail": detail,
+                    "level": level,
+                })),
+                None,
+                false,
+            )
+        }
+        "reset" => {
+            let (Some(scope_urn), Some(q_sha), Some(actor), Some(reason)) = (
+                flag_val(rest, "--scope-urn"),
+                flag_val(rest, "--quarantine-receipt"),
+                flag_val(rest, "--actor"),
+                flag_val(rest, "--reason"),
+            ) else {
+                return CliOutcome::usage_err(
+                    "scope reset requires --scope-urn, --quarantine-receipt, --actor, and --reason\n"
+                        .to_string(),
+                );
+            };
+            (
+                "POST",
+                "/v1/scope/reset".to_string(),
+                Some(json!({
+                    "scope_urn": scope_urn,
+                    "quarantined_receipt_sha384": q_sha,
+                    "approved_by_actor": actor,
+                    "reason": reason,
+                })),
+                flag_val(rest, "--out"),
+                false,
+            )
+        }
+        "status" => {
+            let path = match flag_val(rest, "--lease-id") {
+                Some(id) => format!("/v1/scope/status/{id}"),
+                None => "/v1/scope/status".to_string(),
+            };
+            ("GET", path, None, None, false)
+        }
+        other => {
+            return CliOutcome::usage_err(format!("unknown scope subcommand '{other}'\n"));
+        }
+    };
+
+    let body = payload
+        .as_ref()
+        .and_then(|v| serde_json::to_vec(v).ok())
+        .unwrap_or_default();
+    let (status, resp_body) =
+        match http_request(&gate_addr, method, &path, &body, &[], HTTP_TIMEOUT) {
+            Ok(r) => r,
+            Err(e) => return CliOutcome::err(format!("gate request failed: {e}\n")),
+        };
+
+    if status == 200
+        && let Some(out_path) = out_file
+        && let Ok(parsed) = serde_json::from_str::<Value>(&resp_body)
+        && let Some(ev) = parsed.get("reset_evidence")
+    {
+        let pretty = serde_json::to_string_pretty(ev).unwrap_or_default();
+        if let Err(e) = fs::write(&out_path, format!("{pretty}\n")) {
+            return CliOutcome::err(format!(
+                "failed writing reset evidence to {out_path}: {e}\n"
+            ));
+        }
+    }
+
+    let ok = if check_alive {
+        status == 200
+            && serde_json::from_str::<Value>(&resp_body)
+                .ok()
+                .and_then(|v| v.get("alive").and_then(Value::as_bool))
+                .unwrap_or(false)
+    } else {
+        (200..300).contains(&status)
+    };
+    let stdout = if as_json {
+        format!("{resp_body}\n")
+    } else {
+        format!("HTTP {status}: {resp_body}\n")
+    };
+    CliOutcome {
+        exit_code: if ok { 0 } else { 1 },
+        stdout,
+        stderr: String::new(),
+    }
+}
+
+fn cmd_cas(args: &[String]) -> CliOutcome {
+    if args.first().map(String::as_str) != Some("check") {
+        return CliOutcome::usage_err("cas requires subcommand: check\n".to_string());
+    }
+    let rest = &args[1..];
+    let as_json = has_flag(rest, "--json");
+    let (Some(gate_addr), Some(spiffe), Some(tier), Some(mode), Some(object_key)) = (
+        flag_val(rest, "--gate-addr"),
+        flag_val(rest, "--spiffe"),
+        flag_val(rest, "--tier"),
+        flag_val(rest, "--mode"),
+        flag_val(rest, "--object-key"),
+    ) else {
+        return CliOutcome::usage_err(
+            "cas check requires --gate-addr, --spiffe, --tier, --mode, and --object-key\n"
+                .to_string(),
+        );
+    };
+    let policy_epoch =
+        flag_val(rest, "--policy-epoch").unwrap_or_else(|| "epoch-2026-04".to_string());
+    let trust_epoch =
+        flag_val(rest, "--trust-epoch").unwrap_or_else(|| "trust-2026-04".to_string());
+    let entry: Option<Value> = match flag_val(rest, "--entry-file") {
+        Some(path) => {
+            let raw = match fs::read_to_string(&path) {
+                Ok(s) => s,
+                Err(e) => return CliOutcome::err(format!("read entry file {path}: {e}\n")),
+            };
+            match serde_json::from_str(&raw) {
+                Ok(v) => Some(v),
+                Err(e) => return CliOutcome::err(format!("invalid entry JSON: {e}\n")),
+            }
+        }
+        None => None,
+    };
+
+    let payload = json!({
+        "caller_spiffe_id": spiffe,
+        "caller_tier": tier,
+        "mode": mode,
+        "object_key": object_key,
+        "target_capsule_sha384": sha384_hex(b"ckodex-default-capsule"),
+        "input_commitments_sha384": sha384_hex(b"ckodex-default-inputs"),
+        "runtime_sha384": sha384_hex(b"ckodex-default-runtime"),
+        "current_policy_epoch": policy_epoch,
+        "current_trust_epoch": trust_epoch,
+        "now_unix_s": now_unix_s(),
+        "entry": entry
+    });
+    let body = serde_json::to_vec(&payload).unwrap_or_default();
+    let (status, resp_body) = match http_request(
+        &gate_addr,
+        "POST",
+        "/v1/cas/authorize",
+        &body,
+        &[],
+        HTTP_TIMEOUT,
+    ) {
+        Ok(r) => r,
+        Err(e) => return CliOutcome::err(format!("gate request failed: {e}\n")),
+    };
+    let stdout = if as_json {
+        format!("{resp_body}\n")
+    } else {
+        format!("HTTP {status}: {resp_body}\n")
+    };
+    CliOutcome {
+        exit_code: if status == 200 { 0 } else { 1 },
+        stdout,
+        stderr: String::new(),
+    }
+}
+
+fn cmd_sandbox(args: &[String]) -> CliOutcome {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return CliOutcome::usage_err(
+            "sandbox requires subcommand: create|exec|branch|rewind|replay|quarantine\n"
+                .to_string(),
+        );
+    };
+    let rest = &args[1..];
+    let as_json = has_flag(rest, "--json");
+    let (Some(addr), Some(spiffe)) = (flag_val(rest, "--sandbox-addr"), flag_val(rest, "--spiffe"))
+    else {
+        return CliOutcome::usage_err("sandbox requires --sandbox-addr and --spiffe\n".to_string());
+    };
+    let hdrs = [("X-Spiffe-Id", spiffe.as_str())];
+    let now = now_unix_s();
+
+    let (method, path, payload): (&str, String, Option<Value>) = match sub {
+        "create" => {
+            let (Some(sid), Some(image), Some(lease_f), Some(policy_f)) = (
+                flag_val(rest, "--session-id"),
+                flag_val(rest, "--image"),
+                flag_val(rest, "--lease-file"),
+                flag_val(rest, "--policy-file"),
+            ) else {
+                return CliOutcome::usage_err(
+                    "sandbox create requires --session-id, --image, --lease-file, --policy-file\n"
+                        .to_string(),
+                );
+            };
+            let lease_raw = match fs::read_to_string(&lease_f) {
+                Ok(s) => s,
+                Err(e) => return CliOutcome::err(format!("read lease {lease_f}: {e}\n")),
+            };
+            let policy_raw = match fs::read_to_string(&policy_f) {
+                Ok(s) => s,
+                Err(e) => return CliOutcome::err(format!("read policy {policy_f}: {e}\n")),
+            };
+            let lease: Value = match serde_json::from_str(&lease_raw) {
+                Ok(v) => v,
+                Err(e) => return CliOutcome::err(format!("invalid lease JSON: {e}\n")),
+            };
+            let policy: Value = match serde_json::from_str(&policy_raw) {
+                Ok(v) => v,
+                Err(e) => return CliOutcome::err(format!("invalid policy JSON: {e}\n")),
+            };
+            let scope_lease_id = flag_val(rest, "--scope-lease-id");
+            (
+                "POST",
+                "/v1/sessions".to_string(),
+                Some(json!({
+                    "session_id": sid,
+                    "base_image_ref": image,
+                    "lease": lease,
+                    "policy": policy,
+                    "now_unix_s": now,
+                    "scope_lease_id": scope_lease_id
+                })),
+            )
+        }
+        "exec" => {
+            let Some(sid) = flag_val(rest, "--session-id") else {
+                return CliOutcome::usage_err("sandbox exec requires --session-id\n".to_string());
+            };
+            let workdir = flag_val(rest, "--workdir").unwrap_or_else(|| "/workspace".to_string());
+            let Some(sep) = rest.iter().position(|a| a == "--") else {
+                return CliOutcome::usage_err("sandbox exec requires -- <argv...>\n".to_string());
+            };
+            let argv: Vec<String> = rest[sep + 1..].to_vec();
+            if argv.is_empty() {
+                return CliOutcome::usage_err("sandbox exec argv cannot be empty\n".to_string());
+            }
+            (
+                "POST",
+                format!("/v1/sessions/{sid}/exec"),
+                Some(json!({ "argv": argv, "working_dir": workdir, "now_unix_s": now })),
+            )
+        }
+        "branch" => {
+            let (Some(sid), Some(name)) =
+                (flag_val(rest, "--session-id"), flag_val(rest, "--name"))
+            else {
+                return CliOutcome::usage_err(
+                    "sandbox branch requires --session-id and --name\n".to_string(),
+                );
+            };
+            let from_ckpt = flag_val(rest, "--from");
+            (
+                "POST",
+                format!("/v1/sessions/{sid}/branch"),
+                Some(json!({ "branch_name": name, "from_checkpoint_id": from_ckpt })),
+            )
+        }
+        "rewind" => {
+            let (Some(sid), Some(ckpt)) = (
+                flag_val(rest, "--session-id"),
+                flag_val(rest, "--checkpoint"),
+            ) else {
+                return CliOutcome::usage_err(
+                    "sandbox rewind requires --session-id and --checkpoint\n".to_string(),
+                );
+            };
+            (
+                "POST",
+                format!("/v1/sessions/{sid}/rewind"),
+                Some(json!({ "checkpoint_id": ckpt })),
+            )
+        }
+        "replay" => {
+            let Some(sid) = flag_val(rest, "--session-id") else {
+                return CliOutcome::usage_err("sandbox replay requires --session-id\n".to_string());
+            };
+            ("GET", format!("/v1/sessions/{sid}/replay"), None)
+        }
+        "quarantine" => {
+            let Some(sid) = flag_val(rest, "--session-id") else {
+                return CliOutcome::usage_err(
+                    "sandbox quarantine requires --session-id\n".to_string(),
+                );
+            };
+            let reason =
+                flag_val(rest, "--reason").unwrap_or_else(|| "operator quarantine".to_string());
+            (
+                "POST",
+                format!("/v1/sessions/{sid}/quarantine"),
+                Some(json!({ "reason": reason })),
+            )
+        }
+        other => {
+            return CliOutcome::usage_err(format!("unknown sandbox subcommand '{other}'\n"));
+        }
+    };
+
+    let body = payload
+        .map(|v| serde_json::to_vec(&v).unwrap_or_default())
+        .unwrap_or_default();
+    let (status, resp_body) = match http_request(&addr, method, &path, &body, &hdrs, HTTP_TIMEOUT) {
+        Ok(r) => r,
+        Err(e) => return CliOutcome::err(format!("sandbox request failed: {e}\n")),
+    };
+    let ok = (200..300).contains(&status);
+    let stdout = if as_json {
+        format!("{resp_body}\n")
+    } else {
+        format!("HTTP {status}: {resp_body}\n")
+    };
+    CliOutcome {
+        exit_code: if ok { 0 } else { 1 },
+        stdout,
+        stderr: String::new(),
+    }
+}
+
+#[derive(Deserialize)]
+struct TraceSpanFile {
+    span_id: String,
+    #[serde(default)]
+    parent_span_id: Option<String>,
+    operation: String,
+    vertex_digest_sha384: String,
+    input_digest_sha384: String,
+    policy_epoch: String,
+    trust_epoch: String,
+    trust_tier: String,
+    cached: bool,
+    start_ms: u64,
+    end_ms: u64,
+    status_ok: bool,
+    #[serde(default)]
+    error_summary: Option<String>,
+    #[serde(default)]
+    merkle_leaf_index: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct TraceRunFile {
+    run_id: String,
+    trace_id: String,
+    workspace: String,
+    policy_epoch: String,
+    trust_epoch: String,
+    spans: Vec<TraceSpanFile>,
+    #[serde(default)]
+    evidence_merkle_root_sha384: Option<String>,
+}
+
+fn load_trace_run(path: &str) -> Result<TraceRunSnapshot, String> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("read trace {path}: {e}"))?;
+    let dto: TraceRunFile =
+        serde_json::from_str(&raw).map_err(|e| format!("parse trace {path}: {e}"))?;
+    let mut spans = Vec::with_capacity(dto.spans.len());
+    for sp in dto.spans {
+        let tier = match sp.trust_tier.as_str() {
+            "protected-rw" | "protected" => CacheTrustTier::ProtectedRw,
+            "isolated-pr-ro" | "pr" => CacheTrustTier::IsolatedPrRo,
+            "untrusted-sandbox" => CacheTrustTier::UntrustedSandbox,
+            other => return Err(format!("invalid trust_tier '{other}'")),
+        };
+        spans.push(TraceSpanRecord {
+            span_id: sp.span_id,
+            parent_span_id: sp.parent_span_id,
+            operation: sp.operation,
+            vertex_digest_sha384: sp.vertex_digest_sha384,
+            input_digest_sha384: sp.input_digest_sha384,
+            policy_epoch: sp.policy_epoch,
+            trust_epoch: sp.trust_epoch,
+            trust_tier: tier,
+            cached: sp.cached,
+            start_ms: sp.start_ms,
+            end_ms: sp.end_ms,
+            status_ok: sp.status_ok,
+            error_summary: sp.error_summary,
+            merkle_leaf_index: sp.merkle_leaf_index,
+        });
+    }
+    Ok(TraceRunSnapshot {
+        run_id: dto.run_id,
+        trace_id: dto.trace_id,
+        workspace: dto.workspace,
+        policy_epoch: dto.policy_epoch,
+        trust_epoch: dto.trust_epoch,
+        spans,
+        evidence_merkle_root_sha384: dto.evidence_merkle_root_sha384,
+    })
+}
+
+fn cmd_trace(args: &[String]) -> CliOutcome {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return CliOutcome::usage_err("trace requires subcommand: analyze|diff|push\n".to_string());
+    };
+    let rest = &args[1..];
+    let as_json = has_flag(rest, "--json");
+
+    match sub {
+        "analyze" => {
+            let Some(file) = rest.first().filter(|a| !a.starts_with('-')) else {
+                return CliOutcome::usage_err("trace analyze requires <file>\n".to_string());
+            };
+            let run = match load_trace_run(file) {
+                Ok(r) => r,
+                Err(e) => return CliOutcome::err(format!("{e}\n")),
+            };
+            let sum = match analyze_trace_critical_path(&run) {
+                Ok(s) => s,
+                Err(e) => return CliOutcome::err(format!("{e}\n")),
+            };
+            let pct_whole = sum.cache_hit_ratio_bps / 100;
+            let pct_frac = sum.cache_hit_ratio_bps % 100;
+            let stdout = if as_json {
+                format!(
+                    "{}\n",
+                    json!({
+                        "ok": true,
+                        "total_wall_ms": sum.total_wall_ms,
+                        "critical_path_ms": sum.critical_path_ms,
+                        "critical_span_ids": sum.critical_span_ids,
+                        "cache_hit_count": sum.cache_hit_count,
+                        "cache_miss_count": sum.cache_miss_count,
+                        "cache_hit_ratio_bps": sum.cache_hit_ratio_bps,
+                        "failed_span_count": sum.failed_span_count,
+                        "trace_digest_sha384": sum.trace_digest_sha384
+                    })
+                )
+            } else {
+                format!(
+                    "Trace {}: wall={}ms critical={}ms path={} hit_ratio={pct_whole}.{pct_frac:02}% digest={}\n",
+                    run.run_id,
+                    sum.total_wall_ms,
+                    sum.critical_path_ms,
+                    sum.critical_span_ids.join(" -> "),
+                    sum.trace_digest_sha384
+                )
+            };
+            CliOutcome::ok(stdout)
+        }
+        "diff" => {
+            let pos: Vec<&str> = rest
+                .iter()
+                .filter(|a| !a.starts_with('-'))
+                .map(String::as_str)
+                .collect();
+            if pos.len() < 2 {
+                return CliOutcome::usage_err(
+                    "trace diff requires <baseline> <candidate>\n".to_string(),
+                );
+            }
+            let base = match load_trace_run(pos[0]) {
+                Ok(r) => r,
+                Err(e) => return CliOutcome::err(format!("{e}\n")),
+            };
+            let cand = match load_trace_run(pos[1]) {
+                Ok(r) => r,
+                Err(e) => return CliOutcome::err(format!("{e}\n")),
+            };
+            let rep = match diff_trace_runs(&base, &cand) {
+                Ok(r) => r,
+                Err(e) => return CliOutcome::err(format!("{e}\n")),
+            };
+            let root_json: Vec<Value> = rep
+                .root_cause_misses
+                .iter()
+                .map(|m| {
+                    json!({
+                        "operation": m.operation,
+                        "cause": m.cause.as_str(),
+                        "delta_duration_ms": m.delta_duration_ms,
+                        "explanation": m.explanation
+                    })
+                })
+                .collect();
+            let stdout = if as_json {
+                format!(
+                    "{}\n",
+                    json!({
+                        "ok": true,
+                        "baseline_run_id": rep.baseline_run_id,
+                        "candidate_run_id": rep.candidate_run_id,
+                        "root_cause_misses": root_json,
+                        "state_vector": {
+                            "valence": format!("{:?}", rep.state_vector.valence),
+                            "coherence": format!("{:?}", rep.state_vector.coherence)
+                        }
+                    })
+                )
+            } else {
+                let mut lines = vec![format!(
+                    "Diff {} -> {}: {} root-cause miss(es), coherence={:?}",
+                    rep.baseline_run_id,
+                    rep.candidate_run_id,
+                    rep.root_cause_misses.len(),
+                    rep.state_vector.coherence
+                )];
+                for m in &rep.root_cause_misses {
+                    lines.push(format!(
+                        "  - {}: {} (delta={}ms) {}",
+                        m.operation,
+                        m.cause.as_str(),
+                        m.delta_duration_ms,
+                        m.explanation
+                    ));
+                }
+                format!("{}\n", lines.join("\n"))
+            };
+            CliOutcome::ok(stdout)
+        }
+        "push" => {
+            let Some(file) = rest.first().filter(|a| !a.starts_with('-')) else {
+                return CliOutcome::usage_err(
+                    "trace push requires <file> --studio-addr H:P\n".to_string(),
+                );
+            };
+            let Some(studio_addr) = flag_val(rest, "--studio-addr") else {
+                return CliOutcome::usage_err(
+                    "trace push requires --studio-addr H:P\n".to_string(),
+                );
+            };
+            let body = match fs::read(file) {
+                Ok(b) => b,
+                Err(e) => return CliOutcome::err(format!("read trace {file}: {e}\n")),
+            };
+            let (status, resp_body) = match http_request(
+                &studio_addr,
+                "POST",
+                "/v1/traces",
+                &body,
+                &[("X-Ckodex-Studio", "1")],
+                HTTP_TIMEOUT,
+            ) {
+                Ok(r) => r,
+                Err(e) => return CliOutcome::err(format!("studio push failed: {e}\n")),
+            };
+            let ok = (200..300).contains(&status);
+            CliOutcome {
+                exit_code: if ok { 0 } else { 1 },
+                stdout: if as_json {
+                    format!("{resp_body}\n")
+                } else {
+                    format!("HTTP {status}: {resp_body}\n")
+                },
+                stderr: String::new(),
+            }
+        }
+        other => CliOutcome::usage_err(format!("unknown trace subcommand '{other}'\n")),
+    }
+}
+
+#[derive(Deserialize)]
+struct CheckFileDto {
+    name: String,
+    module: String,
+    passed: bool,
+    required: bool,
+    duration_ms: u64,
+    #[serde(default)]
+    error: Option<String>,
+    receipt_sha384: String,
+}
+
+#[derive(Deserialize)]
+struct ChangesetFileDto {
+    changeset_id: String,
+    #[serde(default)]
+    added_paths: Vec<String>,
+    #[serde(default)]
+    modified_paths: Vec<String>,
+    #[serde(default)]
+    removed_paths: Vec<String>,
+    #[serde(default)]
+    patch_bytes: usize,
+    #[serde(default)]
+    patch_sha384: String,
+    #[serde(default = "default_conflict_mode")]
+    conflict_mode: String,
+}
+
+fn default_conflict_mode() -> String {
+    "FAIL_EARLY".to_string()
+}
+
+fn load_manifest_files(path: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let val: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?;
+    let files = val
+        .get("files")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("missing 'files' object in {}", path.display()))?;
+    let mut out = std::collections::BTreeMap::new();
+    for (k, v) in files {
+        let digest = v
+            .as_str()
+            .ok_or_else(|| format!("non-string digest for '{k}' in {}", path.display()))?;
+        out.insert(k.clone(), digest.to_string());
+    }
+    Ok(out)
+}
+
+fn cmd_check(args: &[String]) -> CliOutcome {
+    let as_json = has_flag(args, "--json");
+    let outcomes: Vec<DaggerCheckOutcome> = if let Some(suite_file) = flag_val(args, "--suite-file")
+    {
+        let raw = match fs::read_to_string(&suite_file) {
+            Ok(s) => s,
+            Err(e) => return CliOutcome::err(format!("read suite file {suite_file}: {e}\n")),
+        };
+        let dtos: Vec<CheckFileDto> = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => return CliOutcome::err(format!("parse suite file JSON: {e}\n")),
+        };
+        dtos.into_iter()
+            .map(|d| DaggerCheckOutcome {
+                name: d.name,
+                module: d.module,
+                passed: d.passed,
+                required: d.required,
+                duration_ms: d.duration_ms,
+                error: d.error,
+                receipt_sha384: d.receipt_sha384,
+            })
+            .collect()
+    } else {
+        let root_str = flag_val(args, "--repo-root").unwrap_or_else(|| ".".to_string());
+        let root = Path::new(&root_str);
+        let mut list = Vec::new();
+
+        // 1. Frozen Zone Z0 manifest SHA-384 integrity check
+        let manifest_path = root.join("specs/formal/manifest.sha384.json");
+        let z0_check = match load_manifest_files(&manifest_path) {
+            Ok(files) => {
+                let mut mismatches = Vec::new();
+                for (rel, expected_sha) in &files {
+                    let full = root.join(rel);
+                    match fs::read(&full) {
+                        Ok(bytes) => {
+                            let actual = sha384_hex(&bytes);
+                            if actual != *expected_sha {
+                                mismatches.push(format!("{rel} digest mismatch"));
+                            }
+                        }
+                        Err(e) => mismatches.push(format!("{rel} unreadable: {e}")),
+                    }
+                }
+                let ok = !files.is_empty() && mismatches.is_empty();
+                let rcpt = sha384_hex(format!("z0-integrity|{}|{}", files.len(), ok).as_bytes());
+                DaggerCheckOutcome {
+                    name: "z0-manifest-integrity".to_string(),
+                    module: "formal-spec".to_string(),
+                    passed: ok,
+                    required: true,
+                    duration_ms: 1,
+                    error: if ok {
+                        None
+                    } else {
+                        Some(mismatches.join("; "))
+                    },
+                    receipt_sha384: rcpt,
+                }
+            }
+            Err(e) => DaggerCheckOutcome {
+                name: "z0-manifest-integrity".to_string(),
+                module: "formal-spec".to_string(),
+                passed: false,
+                required: true,
+                duration_ms: 1,
+                error: Some(e),
+                receipt_sha384: sha384_hex(b"z0-integrity-missing"),
+            },
+        };
+        list.push(z0_check);
+
+        // 2. Verify all registered CI modules in ci/dagger.toml against UPSTREAM_PROVENANCE.json
+        let prov_path = root.join("specs/upstream/UPSTREAM_PROVENANCE.json");
+        let dagger_toml_path = root.join("ci/dagger.toml");
+        let (schema_sha, engine_ver) = match fs::read_to_string(&prov_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        {
+            Some(v) => (
+                v.get("schema_sha384")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("upstream_tag")
+                    .and_then(Value::as_str)
+                    .unwrap_or("v1.0.0-beta.32")
+                    .to_string(),
+            ),
+            None => (String::new(), "v1.0.0-beta.32".to_string()),
+        };
+
+        let module_names: Vec<String> = fs::read_to_string(&dagger_toml_path)
+            .map(|txt| {
+                txt.lines()
+                    .filter_map(|line| {
+                        let t = line.trim();
+                        let rest = t.strip_prefix("[modules.")?.strip_suffix(']')?;
+                        if rest.contains('.') || rest.is_empty() {
+                            None
+                        } else {
+                            Some(rest.to_string())
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        for name in module_names {
+            let mod_dir = root.join("ci/modules").join(&name);
+            let mut errs = Vec::new();
+            let toml_ok = fs::read_to_string(mod_dir.join("dagger-module.toml"))
+                .is_ok_and(|t| t.contains(&format!("engineVersion = \"{engine_ver}\"")));
+            if !toml_ok {
+                errs.push(format!(
+                    "dagger-module.toml missing engineVersion={engine_ver}"
+                ));
+            }
+            for req_file in ["main.go", "go.mod"] {
+                if !mod_dir.join(req_file).is_file() {
+                    errs.push(format!("missing {req_file}"));
+                }
+            }
+            let gen_ok = !schema_sha.is_empty()
+                && fs::read_to_string(mod_dir.join("dagger.gen.go"))
+                    .is_ok_and(|g| g.contains(&format!("schema_sha384={schema_sha}")));
+            if !gen_ok {
+                errs.push("dagger.gen.go missing provenance schema_sha384 stamp".to_string());
+            }
+            let passed = errs.is_empty();
+            list.push(DaggerCheckOutcome {
+                name: "module-provenance".to_string(),
+                module: name.clone(),
+                passed,
+                required: true,
+                duration_ms: 1,
+                error: if passed { None } else { Some(errs.join("; ")) },
+                receipt_sha384: sha384_hex(format!("mod|{name}|{passed}|{schema_sha}").as_bytes()),
+            });
+        }
+        list
+    };
+
+    let summary = match evaluate_check_suite(&outcomes) {
+        Ok(s) => s,
+        Err(e) => return CliOutcome::err(format!("check suite evaluation failed: {e}\n")),
+    };
+
+    let checks_json: Vec<Value> = outcomes
+        .iter()
+        .map(|c| {
+            json!({
+                "module": c.module,
+                "name": c.name,
+                "passed": c.passed,
+                "required": c.required,
+                "error": c.error,
+                "receipt_sha384": c.receipt_sha384
+            })
+        })
+        .collect();
+
+    let stdout = if as_json {
+        format!(
+            "{}\n",
+            json!({
+                "passed": summary.passed,
+                "total_checks": summary.total_checks,
+                "passed_checks": summary.passed_checks,
+                "failed_required_checks": summary.failed_required_checks,
+                "failed_optional_checks": summary.failed_optional_checks,
+                "suite_digest_sha384": summary.suite_digest_sha384,
+                "state_vector": {
+                    "valence": format!("{:?}", summary.state_vector.valence),
+                    "coherence": format!("{:?}", summary.state_vector.coherence),
+                    "lifecycle": format!("{:?}", summary.state_vector.lifecycle)
+                },
+                "checks": checks_json
+            })
+        )
+    } else {
+        let mut lines = vec![format!(
+            "Checks: {}/{} passed (overall={}, coherence={:?})",
+            summary.passed_checks,
+            summary.total_checks,
+            if summary.passed { "PASS" } else { "FAIL" },
+            summary.state_vector.coherence
+        )];
+        for c in &outcomes {
+            lines.push(format!(
+                "  - [{}] {}::{}",
+                if c.passed { "PASS" } else { "FAIL" },
+                c.module,
+                c.name
+            ));
+        }
+        format!("{}\n", lines.join("\n"))
+    };
+
+    CliOutcome {
+        exit_code: if summary.passed { 0 } else { 1 },
+        stdout,
+        stderr: String::new(),
+    }
+}
+
+fn cmd_changeset(args: &[String]) -> CliOutcome {
+    if args.first().map(String::as_str) != Some("check") {
+        return CliOutcome::usage_err("changeset requires subcommand: check\n".to_string());
+    }
+    let rest = &args[1..];
+    let as_json = has_flag(rest, "--json");
+    let Some(cs_file) = flag_val(rest, "--changeset-file") else {
+        return CliOutcome::usage_err(
+            "changeset check requires --changeset-file FILE\n".to_string(),
+        );
+    };
+    let raw = match fs::read_to_string(&cs_file) {
+        Ok(s) => s,
+        Err(e) => return CliOutcome::err(format!("read changeset {cs_file}: {e}\n")),
+    };
+    let dto: ChangesetFileDto = match serde_json::from_str(&raw) {
+        Ok(d) => d,
+        Err(e) => return CliOutcome::err(format!("parse changeset JSON: {e}\n")),
+    };
+
+    let mut policy = ChangesetPathPolicy {
+        allowed_prefixes: flag_vals(rest, "--allow-prefix"),
+        ..ChangesetPathPolicy::default()
+    };
+    if let Some(mpath) = flag_val(rest, "--manifest") {
+        match load_manifest_files(Path::new(&mpath)) {
+            Ok(files) => policy.protected_paths = files.into_keys().collect(),
+            Err(e) => return CliOutcome::err(format!("{e}\n")),
+        }
+    } else if Path::new("specs/formal/manifest.sha384.json").is_file()
+        && let Ok(files) = load_manifest_files(Path::new("specs/formal/manifest.sha384.json"))
+    {
+        policy.protected_paths = files.into_keys().collect();
+    }
+
+    let summary = ChangesetSummary {
+        changeset_id: dto.changeset_id,
+        added_paths: dto.added_paths,
+        modified_paths: dto.modified_paths,
+        removed_paths: dto.removed_paths,
+        patch_bytes: dto.patch_bytes,
+        patch_sha384: if dto.patch_sha384.is_empty() {
+            sha384_hex(raw.as_bytes())
+        } else {
+            dto.patch_sha384
+        },
+        conflict_mode: dto.conflict_mode,
+    };
+    let eval = evaluate_changeset(&summary, &policy);
+
+    let stdout = if as_json {
+        format!(
+            "{}\n",
+            json!({
+                "admitted": eval.admitted,
+                "frozen_zone_violation": eval.frozen_zone_violation,
+                "violations": eval.violations,
+                "changeset_digest_sha384": eval.changeset_digest_sha384,
+                "state_vector": {
+                    "valence": format!("{:?}", eval.state_vector.valence),
+                    "coherence": format!("{:?}", eval.state_vector.coherence),
+                    "lifecycle": format!("{:?}", eval.state_vector.lifecycle)
+                }
+            })
+        )
+    } else {
+        format!(
+            "Changeset {}: admitted={} frozen_zone_violation={} lifecycle={:?}\n",
+            summary.changeset_id,
+            eval.admitted,
+            eval.frozen_zone_violation,
+            eval.state_vector.lifecycle
+        )
+    };
+
+    CliOutcome {
+        exit_code: if eval.admitted { 0 } else { 1 },
+        stdout,
+        stderr: String::new(),
+    }
+}
+
+fn validate_allowed_flags(
+    args: &[String],
+    value_flags: &[&str],
+    bool_flags: &[&str],
+) -> Result<(), String> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if bool_flags.contains(&a) {
+            i += 1;
+        } else if value_flags.contains(&a) {
+            if i + 1 >= args.len() {
+                return Err(format!("missing value for flag '{a}'"));
+            }
+            i += 2;
+        } else {
+            return Err(format!("unknown or unexpected argument '{a}'"));
+        }
+    }
+    Ok(())
+}
+
+fn cmd_query(args: &[String]) -> CliOutcome {
+    if let Err(err) = validate_allowed_flags(
+        args,
+        &[
+            "--endpoint",
+            "--token",
+            "--gql",
+            "--tls-ca",
+            "--tls-cert",
+            "--tls-key",
+            "--tls-profile",
+            "--server-name",
+            "--lease-token",
+            "--lease-id",
+            "--traceparent",
+            "--lease-deadline-ms",
+        ],
+        &["--version", "--json"],
+    ) {
+        return CliOutcome::usage_err(format!("ckx-dagger query: {err}\n"));
+    }
+    let as_json = has_flag(args, "--json");
+    let endpoint = flag_val(args, "--endpoint").or_else(|| {
+        std::env::var("DAGGER_SESSION_PORT")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|p| format!("http://127.0.0.1:{}", p.trim()))
+    });
+    let Some(endpoint) = endpoint else {
+        return CliOutcome::err(
+            "missing --endpoint or DAGGER_SESSION_PORT (launch via dagger api with-session)\n"
+                .to_string(),
+        );
+    };
+    let token = flag_val(args, "--token")
+        .or_else(|| std::env::var("DAGGER_SESSION_TOKEN").ok())
+        .unwrap_or_default();
+    let gql = if has_flag(args, "--version") {
+        "{version}".to_string()
+    } else if let Some(q) = flag_val(args, "--gql") {
+        q
+    } else {
+        "{version}".to_string()
+    };
+
+    let tls_ca = flag_val(args, "--tls-ca");
+    let tls_cert = flag_val(args, "--tls-cert");
+    let tls_key = flag_val(args, "--tls-key");
+    let tls_profile = match flag_val(args, "--tls-profile").as_deref() {
+        None | Some("strict") | Some("cnsa2") => Cnsa2TlsProfile::Strict,
+        Some("transitional") => Cnsa2TlsProfile::TransitionalX509,
+        Some(other) => {
+            return CliOutcome::usage_err(format!(
+                "unsupported --tls-profile '{other}' (expected strict or transitional)\n"
+            ));
+        }
+    };
+
+    let lease_token_b64 = flag_val(args, "--lease-token");
+    let lease_id = flag_val(args, "--lease-id");
+    let traceparent = flag_val(args, "--traceparent");
+    let lease_deadline_ms = match flag_val(args, "--lease-deadline-ms") {
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(v) => Some(v),
+            Err(e) => {
+                return CliOutcome::usage_err(format!(
+                    "invalid --lease-deadline-ms '{raw}': {e}\n"
+                ));
+            }
+        },
+        None => None,
+    };
+
+    let scope_headers = if lease_token_b64.is_some()
+        || lease_id.is_some()
+        || traceparent.is_some()
+        || lease_deadline_ms.is_some()
+    {
+        Some(WireScopeHeaders {
+            traceparent: traceparent.unwrap_or_else(|| {
+                "00-00000000000000000000000000000000-0000000000000001-01".to_string()
+            }),
+            lease_id: lease_id.unwrap_or_else(|| "ckx-dagger-cli".to_string()),
+            deadline_remaining_ms: lease_deadline_ms.unwrap_or(15_000),
+            lease_token_b64,
+        })
+    } else {
+        None
+    };
+
+    let use_tls =
+        endpoint.starts_with("https://") || endpoint.starts_with("tls://") || tls_ca.is_some();
+
+    if use_tls {
+        let stripped = endpoint
+            .strip_prefix("https://")
+            .or_else(|| endpoint.strip_prefix("tls://"))
+            .unwrap_or(&endpoint);
+        let (host_port, path) = match stripped.split_once('/') {
+            Some((hp, rest)) => (
+                hp.to_string(),
+                format!("/{}", rest.split('?').next().unwrap_or(rest)),
+            ),
+            None => (stripped.to_string(), "/query".to_string()),
+        };
+        let default_sni = host_port
+            .split(':')
+            .next()
+            .unwrap_or("localhost")
+            .to_string();
+        let server_name = flag_val(args, "--server-name").unwrap_or(default_sni);
+        let cfg = TlsEngineConfig {
+            host_port,
+            server_name,
+            path,
+            ca_path: tls_ca.map(std::path::PathBuf::from),
+            cert_path: tls_cert.map(std::path::PathBuf::from),
+            key_path: tls_key.map(std::path::PathBuf::from),
+        };
+        let client = TlsSessionClient {
+            config: cfg,
+            profile: tls_profile,
+            session_token: token,
+            timeout: Duration::from_secs(30),
+        };
+        let res = match scope_headers.as_ref() {
+            Some(h) => client.execute_graphql_scoped(&gql, h, None),
+            None => client.execute_graphql(&gql, None),
+        };
+        return match res {
+            Ok((resp, info)) => {
+                if as_json {
+                    let parsed_resp: Value =
+                        serde_json::from_str(&resp).unwrap_or_else(|_| Value::String(resp.clone()));
+                    let out = json!({
+                        "response": parsed_resp,
+                        "negotiated_tls": {
+                            "protocol": format!("{:?}", info.protocol),
+                            "cipher_suite": format!("{:?}", info.cipher_suite),
+                            "kex_group": format!("{:?}", info.kx_group),
+                        }
+                    });
+                    CliOutcome::ok(format!("{out}\n"))
+                } else {
+                    CliOutcome::ok(format!("{resp}\n"))
+                }
+            }
+            Err(e) => CliOutcome::err(format!("TLS query failed: {e}\n")),
+        };
+    }
+
+    let client = match LoopbackSessionClient::from_http_uri(&endpoint, token) {
+        Ok(c) => c,
+        Err(e) => return CliOutcome::err(format!("invalid session endpoint: {e}\n")),
+    };
+    let res = match scope_headers.as_ref() {
+        Some(h) => client.execute_graphql_scoped(&gql, h, None),
+        None => client.execute_graphql(&gql, None),
+    };
+    match res {
+        Ok(resp) => CliOutcome::ok(format!("{resp}\n")),
+        Err(e) => CliOutcome::err(format!("query failed: {e}\n")),
+    }
+}
+
+fn parse_oras_layer_specs(
+    specs: &[String],
+) -> Result<Vec<libdagger_adapters::OciLayerInput>, String> {
+    let mut out = Vec::with_capacity(specs.len());
+    for raw in specs {
+        let (path_str, media_type) = match raw.split_once(':') {
+            Some((p, mt)) if !mt.trim().is_empty() => (p, mt.trim().to_string()),
+            _ => (raw.as_str(), "application/octet-stream".to_string()),
+        };
+        let data = fs::read(path_str).map_err(|e| format!("read layer file '{path_str}': {e}"))?;
+        let mut annotations = std::collections::BTreeMap::new();
+        if let Some(name) = Path::new(path_str).file_name().and_then(|n| n.to_str()) {
+            annotations.insert(
+                "org.opencontainers.image.title".to_string(),
+                name.to_string(),
+            );
+        }
+        out.push(libdagger_adapters::OciLayerInput {
+            media_type,
+            data,
+            annotations,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_oras_annotations(
+    raw: &[String],
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut map = std::collections::BTreeMap::new();
+    for entry in raw {
+        let Some((k, v)) = entry.split_once('=') else {
+            return Err(format!("invalid --annotation '{entry}' (expected K=V)"));
+        };
+        map.insert(k.to_string(), v.to_string());
+    }
+    Ok(map)
+}
+
+fn build_oras_client(args: &[String]) -> Result<libdagger_adapters::Cnsa2OrasClient, String> {
+    let reg =
+        flag_val(args, "--registry").ok_or_else(|| "missing required --registry".to_string())?;
+    let profile = match flag_val(args, "--tls-profile").as_deref() {
+        Some("transitional") => Cnsa2TlsProfile::TransitionalX509,
+        Some("strict") | None => Cnsa2TlsProfile::Strict,
+        Some(other) => {
+            return Err(format!(
+                "invalid --tls-profile '{other}' (strict|transitional)"
+            ));
+        }
+    };
+    let mut cfg = if reg.starts_with("https://") {
+        let ca = flag_val(args, "--tls-ca")
+            .ok_or_else(|| "https:// registry requires --tls-ca <file>".to_string())?;
+        let mut c = libdagger_adapters::OciTransportConfig::https(
+            reg,
+            profile,
+            std::path::PathBuf::from(ca),
+        );
+        c.cert_path = flag_val(args, "--tls-cert").map(std::path::PathBuf::from);
+        c.key_path = flag_val(args, "--tls-key").map(std::path::PathBuf::from);
+        c.server_name = flag_val(args, "--server-name");
+        c
+    } else {
+        libdagger_adapters::OciTransportConfig::loopback_http(reg)
+    };
+    cfg.bearer_token = std::env::var("CKX_OCI_BEARER_TOKEN").ok();
+    libdagger_adapters::Cnsa2OrasClient::new(cfg).map_err(|e| e.to_string())
+}
+
+fn parse_optional_subject(
+    args: &[String],
+) -> Result<Option<libdagger_adapters::OciDescriptor>, String> {
+    let Some(dig) = flag_val(args, "--subject-digest") else {
+        return Ok(None);
+    };
+    let size_raw = flag_val(args, "--subject-size")
+        .ok_or_else(|| "--subject-digest requires --subject-size <bytes>".to_string())?;
+    let size = size_raw
+        .parse::<u64>()
+        .map_err(|_| format!("invalid --subject-size '{size_raw}'"))?;
+    let media_type = flag_val(args, "--subject-media-type")
+        .unwrap_or_else(|| libdagger_adapters::OCI_IMAGE_MANIFEST_MEDIA_TYPE.to_string());
+    Ok(Some(libdagger_adapters::OciDescriptor {
+        media_type,
+        digest: dig,
+        size,
+        annotations: None,
+        artifact_type: None,
+    }))
+}
+
+fn cmd_oras(args: &[String]) -> CliOutcome {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return CliOutcome::usage_err(
+            "ckx-dagger oras requires subcommand: attach | discover | pull | layout-pack | layout-verify | layout-push\n"
+                .to_string(),
+        );
+    };
+    let sargs = &args[1..];
+    let as_json = has_flag(sargs, "--json");
+
+    match sub {
+        "attach" => {
+            if let Err(err) = validate_allowed_flags(
+                sargs,
+                &[
+                    "--registry",
+                    "--repo",
+                    "--subject-digest",
+                    "--subject-size",
+                    "--subject-media-type",
+                    "--artifact-type",
+                    "--file",
+                    "--annotation",
+                    "--tls-ca",
+                    "--tls-cert",
+                    "--tls-key",
+                    "--tls-profile",
+                    "--server-name",
+                ],
+                &["--json"],
+            ) {
+                return CliOutcome::usage_err(format!("ckx-dagger oras attach: {err}\n"));
+            }
+            let (Some(repo), Some(artifact_type)) = (
+                flag_val(sargs, "--repo"),
+                flag_val(sargs, "--artifact-type"),
+            ) else {
+                return CliOutcome::usage_err(
+                    "ckx-dagger oras attach requires --repo and --artifact-type\n".to_string(),
+                );
+            };
+            let client = match build_oras_client(sargs) {
+                Ok(c) => c,
+                Err(e) => return CliOutcome::err(format!("oras attach failed: {e}\n")),
+            };
+            let subject = match parse_optional_subject(sargs) {
+                Ok(Some(s)) => s,
+                Ok(None) => {
+                    return CliOutcome::usage_err(
+                        "ckx-dagger oras attach requires --subject-digest and --subject-size\n"
+                            .to_string(),
+                    );
+                }
+                Err(e) => return CliOutcome::usage_err(format!("oras attach: {e}\n")),
+            };
+            let layers = match parse_oras_layer_specs(&flag_vals(sargs, "--file")) {
+                Ok(l) => l,
+                Err(e) => return CliOutcome::err(format!("oras attach failed: {e}\n")),
+            };
+            let anns = match parse_oras_annotations(&flag_vals(sargs, "--annotation")) {
+                Ok(a) => a,
+                Err(e) => return CliOutcome::usage_err(format!("oras attach: {e}\n")),
+            };
+            match client.attach_referrer(&repo, subject, &artifact_type, &layers, anns) {
+                Ok(res) => {
+                    let out = if as_json {
+                        serde_json::to_string_pretty(&res).unwrap_or_default()
+                    } else {
+                        format!(
+                            "ATTACHED {repo}@{} (referrers_applied={})",
+                            res.manifest_digest, res.referrers_applied
+                        )
+                    };
+                    CliOutcome::ok(format!("{out}\n"))
+                }
+                Err(e) => CliOutcome::err(format!("oras attach failed: {e}\n")),
+            }
+        }
+        "discover" => {
+            if let Err(err) = validate_allowed_flags(
+                sargs,
+                &[
+                    "--registry",
+                    "--repo",
+                    "--subject-digest",
+                    "--artifact-type",
+                    "--tls-ca",
+                    "--tls-cert",
+                    "--tls-key",
+                    "--tls-profile",
+                    "--server-name",
+                ],
+                &["--json"],
+            ) {
+                return CliOutcome::usage_err(format!("ckx-dagger oras discover: {err}\n"));
+            }
+            let (Some(repo), Some(dig)) = (
+                flag_val(sargs, "--repo"),
+                flag_val(sargs, "--subject-digest"),
+            ) else {
+                return CliOutcome::usage_err(
+                    "ckx-dagger oras discover requires --repo and --subject-digest\n".to_string(),
+                );
+            };
+            let client = match build_oras_client(sargs) {
+                Ok(c) => c,
+                Err(e) => return CliOutcome::err(format!("oras discover failed: {e}\n")),
+            };
+            let filter = flag_val(sargs, "--artifact-type");
+            match client.discover_referrers(&repo, &dig, filter.as_deref()) {
+                Ok(idx) => {
+                    let out = if as_json {
+                        serde_json::to_string_pretty(&idx).unwrap_or_default()
+                    } else {
+                        format!("REFERRERS count={}", idx.manifests.len())
+                    };
+                    CliOutcome::ok(format!("{out}\n"))
+                }
+                Err(e) => CliOutcome::err(format!("oras discover failed: {e}\n")),
+            }
+        }
+        "pull" => {
+            if let Err(err) = validate_allowed_flags(
+                sargs,
+                &[
+                    "--registry",
+                    "--repo",
+                    "--ref",
+                    "--out-layout",
+                    "--tls-ca",
+                    "--tls-cert",
+                    "--tls-key",
+                    "--tls-profile",
+                    "--server-name",
+                ],
+                &["--include-referrers", "--json"],
+            ) {
+                return CliOutcome::usage_err(format!("ckx-dagger oras pull: {err}\n"));
+            }
+            let (Some(repo), Some(reference), Some(out_dir)) = (
+                flag_val(sargs, "--repo"),
+                flag_val(sargs, "--ref"),
+                flag_val(sargs, "--out-layout"),
+            ) else {
+                return CliOutcome::usage_err(
+                    "ckx-dagger oras pull requires --repo, --ref, and --out-layout\n".to_string(),
+                );
+            };
+            let client = match build_oras_client(sargs) {
+                Ok(c) => c,
+                Err(e) => return CliOutcome::err(format!("oras pull failed: {e}\n")),
+            };
+            let layout = match libdagger_adapters::OciLayoutStore::init(Path::new(&out_dir)) {
+                Ok(l) => l,
+                Err(e) => return CliOutcome::err(format!("oras pull init layout failed: {e}\n")),
+            };
+            match layout.pull_from_registry(
+                &client,
+                &repo,
+                &reference,
+                has_flag(sargs, "--include-referrers"),
+            ) {
+                Ok(pulled) => {
+                    let out = if as_json {
+                        json!({ "layout": out_dir, "manifests": pulled }).to_string()
+                    } else {
+                        format!("PULLED {} manifest(s) into {out_dir}", pulled.len())
+                    };
+                    CliOutcome::ok(format!("{out}\n"))
+                }
+                Err(e) => CliOutcome::err(format!("oras pull failed: {e}\n")),
+            }
+        }
+        "layout-pack" => {
+            if let Err(err) = validate_allowed_flags(
+                sargs,
+                &[
+                    "--layout",
+                    "--artifact-type",
+                    "--file",
+                    "--subject-digest",
+                    "--subject-size",
+                    "--subject-media-type",
+                    "--annotation",
+                ],
+                &["--json"],
+            ) {
+                return CliOutcome::usage_err(format!("ckx-dagger oras layout-pack: {err}\n"));
+            }
+            let (Some(layout_dir), Some(artifact_type)) = (
+                flag_val(sargs, "--layout"),
+                flag_val(sargs, "--artifact-type"),
+            ) else {
+                return CliOutcome::usage_err(
+                    "ckx-dagger oras layout-pack requires --layout and --artifact-type\n"
+                        .to_string(),
+                );
+            };
+            let p = Path::new(&layout_dir);
+            let layout = if p.join("oci-layout").is_file() {
+                libdagger_adapters::OciLayoutStore::open(p)
+            } else {
+                libdagger_adapters::OciLayoutStore::init(p)
+            };
+            let layout = match layout {
+                Ok(l) => l,
+                Err(e) => return CliOutcome::err(format!("oras layout-pack failed: {e}\n")),
+            };
+            let subject = match parse_optional_subject(sargs) {
+                Ok(s) => s,
+                Err(e) => return CliOutcome::usage_err(format!("oras layout-pack: {e}\n")),
+            };
+            let layers = match parse_oras_layer_specs(&flag_vals(sargs, "--file")) {
+                Ok(l) => l,
+                Err(e) => return CliOutcome::err(format!("oras layout-pack failed: {e}\n")),
+            };
+            let anns = match parse_oras_annotations(&flag_vals(sargs, "--annotation")) {
+                Ok(a) => a,
+                Err(e) => return CliOutcome::usage_err(format!("oras layout-pack: {e}\n")),
+            };
+            match layout.pack_artifact(&artifact_type, subject, &layers, anns) {
+                Ok(res) => {
+                    let out = if as_json {
+                        serde_json::to_string_pretty(&res).unwrap_or_default()
+                    } else {
+                        format!("PACKED {} ({})", res.manifest_digest, res.manifest_sha384)
+                    };
+                    CliOutcome::ok(format!("{out}\n"))
+                }
+                Err(e) => CliOutcome::err(format!("oras layout-pack failed: {e}\n")),
+            }
+        }
+        "layout-verify" => {
+            if let Err(err) = validate_allowed_flags(sargs, &["--layout"], &["--json"]) {
+                return CliOutcome::usage_err(format!("ckx-dagger oras layout-verify: {err}\n"));
+            }
+            let Some(layout_dir) = flag_val(sargs, "--layout") else {
+                return CliOutcome::usage_err(
+                    "ckx-dagger oras layout-verify requires --layout\n".to_string(),
+                );
+            };
+            let layout = match libdagger_adapters::OciLayoutStore::open(Path::new(&layout_dir)) {
+                Ok(l) => l,
+                Err(e) => return CliOutcome::err(format!("oras layout-verify failed: {e}\n")),
+            };
+            match layout.verify_all() {
+                Ok(audit) => {
+                    let out = if as_json {
+                        serde_json::to_string_pretty(&audit).unwrap_or_default()
+                    } else {
+                        format!(
+                            "LAYOUT VERIFIED: manifests={} blobs={} bytes={}",
+                            audit.manifests_verified, audit.blobs_verified, audit.total_bytes
+                        )
+                    };
+                    CliOutcome::ok(format!("{out}\n"))
+                }
+                Err(e) => CliOutcome::err(format!("oras layout-verify failed: {e}\n")),
+            }
+        }
+        "layout-push" => {
+            if let Err(err) = validate_allowed_flags(
+                sargs,
+                &[
+                    "--layout",
+                    "--registry",
+                    "--repo",
+                    "--tls-ca",
+                    "--tls-cert",
+                    "--tls-key",
+                    "--tls-profile",
+                    "--server-name",
+                ],
+                &["--json"],
+            ) {
+                return CliOutcome::usage_err(format!("ckx-dagger oras layout-push: {err}\n"));
+            }
+            let (Some(layout_dir), Some(repo)) =
+                (flag_val(sargs, "--layout"), flag_val(sargs, "--repo"))
+            else {
+                return CliOutcome::usage_err(
+                    "ckx-dagger oras layout-push requires --layout and --repo\n".to_string(),
+                );
+            };
+            let layout = match libdagger_adapters::OciLayoutStore::open(Path::new(&layout_dir)) {
+                Ok(l) => l,
+                Err(e) => return CliOutcome::err(format!("oras layout-push failed: {e}\n")),
+            };
+            let client = match build_oras_client(sargs) {
+                Ok(c) => c,
+                Err(e) => return CliOutcome::err(format!("oras layout-push failed: {e}\n")),
+            };
+            match layout.push_to_registry(&client, &repo) {
+                Ok(pushed) => {
+                    let out = if as_json {
+                        json!({ "repo": repo, "manifests": pushed }).to_string()
+                    } else {
+                        format!("PUSHED {} manifest(s) to {repo}", pushed.len())
+                    };
+                    CliOutcome::ok(format!("{out}\n"))
+                }
+                Err(e) => CliOutcome::err(format!("oras layout-push failed: {e}\n")),
+            }
+        }
+        other => CliOutcome::usage_err(format!("unknown oras subcommand '{other}'\n")),
+    }
+}
+
+#[cfg(test)]
+mod oras_cli_tests {
+    use super::*;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn oras_layout_pack_verify_and_tamper_detection() {
+        let dir = std::env::temp_dir().join(format!("ckx-dagger-oras-cli-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let sbom_path = dir.join("sbom.cdx.json");
+        fs::write(
+            &sbom_path,
+            br#"{"bomFormat":"CycloneDX","specVersion":"1.7"}"#,
+        )
+        .unwrap();
+        let layout_dir = dir.join("layout");
+
+        let pack = run_cli(&s(&[
+            "oras",
+            "layout-pack",
+            "--layout",
+            layout_dir.to_str().unwrap(),
+            "--artifact-type",
+            "application/vnd.cyclonedx+json",
+            "--file",
+            &format!("{}:application/vnd.cyclonedx+json", sbom_path.display()),
+            "--json",
+        ]));
+        assert_eq!(pack.exit_code, 0, "stderr={}", pack.stderr);
+        let parsed: Value = serde_json::from_str(&pack.stdout).unwrap();
+        let layer_dig = parsed["layer_digests"][0].as_str().unwrap().to_string();
+
+        let ver = run_cli(&s(&[
+            "oras",
+            "layout-verify",
+            "--layout",
+            layout_dir.to_str().unwrap(),
+            "--json",
+        ]));
+        assert_eq!(ver.exit_code, 0, "stderr={}", ver.stderr);
+
+        // Tamper blob and assert exit code 1
+        let hex_part = layer_dig.strip_prefix("sha256:").unwrap();
+        fs::write(layout_dir.join("blobs/sha256").join(hex_part), b"tampered").unwrap();
+        let bad = run_cli(&s(&[
+            "oras",
+            "layout-verify",
+            "--layout",
+            layout_dir.to_str().unwrap(),
+        ]));
+        assert_eq!(bad.exit_code, 1);
+
+        // Unknown flag rejected with exit code 2
+        let unk = run_cli(&s(&["oras", "layout-verify", "--layout", "x", "--bogus"]));
+        assert_eq!(unk.exit_code, 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

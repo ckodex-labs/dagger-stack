@@ -1,0 +1,25 @@
+[package]
+name = "libdagger-ffi"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[features]
+default = []
+fips = ["libdagger-adapters/fips"]
+
+[dependencies]
+hex = "0.4.3"
+libdagger-domain = { path = "../libdagger-domain" }
+libdagger-adapters = { path = "../libdagger-adapters" }
+serde_json = "1.0.157"
+zeroize = { version = "1.9.2", features = ["derive"] }
+
+[dev-dependencies]
+rcgen = { version = "0.14.12", default-features = false, features = ["pem", "aws_lc_rs"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls-pki-types = "1.16.0"

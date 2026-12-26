@@ -1,0 +1,180 @@
+{
+  "catalog": {
+    "uuid": "8c3b1b75-3a5d-4d42-92c8-1d9f9c49e010",
+    "metadata": {
+      "title": "NIST SP 800-53 Rev. 5 Offline Air-Gap Control Subset (ckodex-dagger-platform)",
+      "last-modified": "2026-12-24T22:00:00-05:00",
+      "version": "5.1.1",
+      "oscal-version": "1.2.3",
+      "remarks": "Self-contained offline subset covering all 22 controls referenced by ckodex-fedramp-high-cnsa2-profile.json."
+    },
+    "groups": [
+      {
+        "id": "ac",
+        "title": "Access Control",
+        "controls": [
+          {
+            "id": "ac-6",
+            "title": "Least Privilege",
+            "parts": [{ "id": "ac-6_smt", "name": "statement", "prose": "Employ the principle of least privilege, allowing only authorized accesses for users and processes necessary to accomplish assigned organizational tasks." }],
+            "controls": [
+              {
+                "id": "ac-6.4",
+                "class": "SP800-53-enhancement",
+                "title": "Separate Privileged Accounts",
+                "parts": [{ "id": "ac-6.4_smt", "name": "statement", "prose": "Separate privileged accounts from non-privileged accounts and enforce distinct execution identities." }]
+              },
+              {
+                "id": "ac-6.8",
+                "class": "SP800-53-enhancement",
+                "title": "Privilege Levels for Code Execution",
+                "parts": [{ "id": "ac-6.8_smt", "name": "statement", "prose": "Prevent non-privileged users and workloads from executing privileged functions without explicit authorization." }]
+              },
+              {
+                "id": "ac-6.9",
+                "class": "SP800-53-enhancement",
+                "title": "Log Use of Privileged Functions",
+                "parts": [{ "id": "ac-6.9_smt", "name": "statement", "prose": "Log the execution of privileged functions in tamper-evident audit records." }]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "au",
+        "title": "Audit and Accountability",
+        "controls": [
+          {
+            "id": "au-12",
+            "title": "Audit Record Generation",
+            "parts": [{ "id": "au-12_smt", "name": "statement", "prose": "Provide audit record generation capability for auditable events across system components." }]
+          }
+        ]
+      },
+      {
+        "id": "cm",
+        "title": "Configuration Management",
+        "controls": [
+          {
+            "id": "cm-7",
+            "title": "Least Functionality",
+            "parts": [{ "id": "cm-7_smt", "name": "statement", "prose": "Configure the system to provide only mission-essential capabilities and prohibit unnecessary functions, ports, protocols, and software." }]
+          },
+          {
+            "id": "cm-14",
+            "title": "Signed Components",
+            "parts": [{ "id": "cm-14_smt", "name": "statement", "prose": "Prevent the installation or execution of organization-defined software and firmware components without verification that the component has been digitally signed using a recognized certificate." }]
+          }
+        ]
+      },
+      {
+        "id": "ia",
+        "title": "Identification and Authentication",
+        "controls": [
+          {
+            "id": "ia-2",
+            "title": "Identification and Authentication (Organizational Users)",
+            "parts": [{ "id": "ia-2_smt", "name": "statement", "prose": "Uniquely identify and authenticate organizational users and associate identities with processes acting on their behalf." }]
+          },
+          {
+            "id": "ia-3",
+            "title": "Device Identification and Authentication",
+            "parts": [{ "id": "ia-3_smt", "name": "statement", "prose": "Uniquely identify and authenticate devices and workloads before establishing a local, remote, or network connection." }]
+          },
+          {
+            "id": "ia-5",
+            "title": "Authenticator Management",
+            "parts": [{ "id": "ia-5_smt", "name": "statement", "prose": "Manage system authenticators through bounded custody, rotation, zeroization, and protection against unauthorized disclosure." }]
+          }
+        ]
+      },
+      {
+        "id": "sa",
+        "title": "System and Services Acquisition",
+        "controls": [
+          {
+            "id": "sa-11",
+            "title": "Developer Testing and Evaluation",
+            "parts": [{ "id": "sa-11_smt", "name": "statement", "prose": "Require security testing, formal verification, and evaluation prior to release and promotion." }]
+          }
+        ]
+      },
+      {
+        "id": "sc",
+        "title": "System and Communications Protection",
+        "controls": [
+          {
+            "id": "sc-7",
+            "title": "Boundary Protection",
+            "parts": [{ "id": "sc-7_smt", "name": "statement", "prose": "Monitor and control communications at external and key internal managed boundaries using default-deny policies." }]
+          },
+          {
+            "id": "sc-8",
+            "title": "Transmission Confidentiality and Integrity",
+            "parts": [{ "id": "sc-8_smt", "name": "statement", "prose": "Protect the confidentiality and integrity of transmitted information across all network hops." }],
+            "controls": [
+              {
+                "id": "sc-8.1",
+                "class": "SP800-53-enhancement",
+                "title": "Cryptographic Protection",
+                "parts": [{ "id": "sc-8.1_smt", "name": "statement", "prose": "Implement cryptographic mechanisms (TLS 1.3 with approved post-quantum key exchange and 256-bit AEAD) to prevent unauthorized disclosure and detect modification during transmission." }]
+              }
+            ]
+          },
+          {
+            "id": "sc-12",
+            "title": "Cryptographic Key Establishment and Management",
+            "parts": [{ "id": "sc-12_smt", "name": "statement", "prose": "Establish and manage cryptographic keys in accordance with approved requirements for key generation, distribution, storage, access, and destruction." }]
+          },
+          {
+            "id": "sc-13",
+            "title": "Cryptographic Protection",
+            "parts": [{ "id": "sc-13_smt", "name": "statement", "prose": "Determine and implement cryptographic uses in accordance with applicable laws, executive orders, directives, regulations, policies, and FIPS/CNSA 2.0 standards." }]
+          },
+          {
+            "id": "sc-28",
+            "title": "Protection of Information at Rest",
+            "parts": [{ "id": "sc-28_smt", "name": "statement", "prose": "Protect the confidentiality and integrity of information at rest." }]
+          },
+          {
+            "id": "sc-39",
+            "title": "Process Isolation",
+            "parts": [{ "id": "sc-39_smt", "name": "statement", "prose": "Maintain a separate execution domain for each executing system process and workload." }]
+          }
+        ]
+      },
+      {
+        "id": "si",
+        "title": "System and Information Integrity",
+        "controls": [
+          {
+            "id": "si-7",
+            "title": "Software, Firmware, and Information Integrity",
+            "parts": [{ "id": "si-7_smt", "name": "statement", "prose": "Employ integrity verification tools to detect unauthorized changes to software, firmware, and information." }]
+          },
+          {
+            "id": "si-10",
+            "title": "Information Input Validation",
+            "parts": [{ "id": "si-10_smt", "name": "statement", "prose": "Check the validity of information inputs before processing or forwarding." }]
+          },
+          {
+            "id": "si-16",
+            "title": "Memory Protection",
+            "parts": [{ "id": "si-16_smt", "name": "statement", "prose": "Implement memory-safety controls and protections against unauthorized code execution and memory corruption." }]
+          }
+        ]
+      },
+      {
+        "id": "sr",
+        "title": "Supply Chain Risk Management",
+        "controls": [
+          {
+            "id": "sr-11",
+            "title": "Component Authenticity",
+            "parts": [{ "id": "sr-11_smt", "name": "statement", "prose": "Develop and implement anti-counterfeit and supply-chain provenance controls including SBOMs, CBOMs, and signed attestations." }]
+          }
+        ]
+      }
+    ]
+  }
+}

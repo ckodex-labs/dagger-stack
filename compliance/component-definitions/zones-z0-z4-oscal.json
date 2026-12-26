@@ -1,0 +1,219 @@
+{
+  "component-definition": {
+    "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d010",
+    "metadata": {
+      "title": "ckodex-dagger-platform Trust Zones Z0-Z4 Component Definition",
+      "last-modified": "2026-12-24T19:30:00-05:00",
+      "version": "1.0.0",
+      "oscal-version": "1.2.3",
+      "roles": [
+        { "id": "security-architect", "title": "CKODEX Security Architecture Board" },
+        { "id": "platform-owner", "title": "ckodex-dagger-platform Engineering" }
+      ],
+      "parties": [
+        {
+          "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38f001",
+          "type": "organization",
+          "name": "CKODEX Sovereign Platform Engineering"
+        }
+      ]
+    },
+    "components": [
+      {
+        "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d000",
+        "type": "software",
+        "title": "Zone Z0 Normative Contracts (specs/)",
+        "description": "Single source of truth for C11 ABI (dagger.h), Buf v2 Protobufs, Lean 4 (37/37 theorems) + Z3 (10/10 unsat) formal parity proofs, upstream schema drift diffs, deterministic ML-DSA-87 offline fixtures, and OPA/Rego (18/18 tests) CNSA 2.0 + supply-chain gates.",
+        "props": [
+          { "name": "zone-id", "ns": "https://ckodex.internal/ns/oscal", "value": "Z0-specs" },
+          { "name": "signing-spiffe-id", "ns": "https://ckodex.internal/ns/oscal", "value": "spiffe://ckodex.internal/ci/signer/specs" },
+          { "name": "crypto-profile", "ns": "https://ckodex.internal/ns/oscal", "value": "CNSA-2.0-Sovereign-Strict" },
+          { "name": "slsa-build-level", "ns": "https://ckodex.internal/ns/oscal", "value": "3" }
+        ],
+        "control-implementations": [
+          {
+            "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38c000",
+            "source": "../profiles/ckodex-fedramp-high-cnsa2-profile.json",
+            "description": "Normative formal contracts, policy-as-code, and cryptographic test vectors.",
+            "implemented-requirements": [
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a001",
+                "control-id": "sa-11",
+                "description": "Lean 4 (37/37 theorems, 0 forbidden axioms), Z3 (10/10 unsat), and OPA/Rego (18/18) proofs with negative tamper gates verify specification coherence."
+              },
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a002",
+                "control-id": "cm-7",
+                "description": "Zero-debt, zero-unsafe, and policy-as-code allowlists prevent unauthorized primitives and drift."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d001",
+        "type": "software",
+        "title": "Zone Z1 Runtime (../ckodex-libcontainer & runtime/rust/ckx-zygote)",
+        "description": "Canonical Apache-2.0 zero-unsafe OCI runtime (ckx-container, ckx-oci, ckx-dagger-shim mounted read-only at /usr/bin/crun and /usr/local/bin/runc) consumed from sibling repo ../ckodex-libcontainer, paired with runtime/rust/ckx-zygote UDS adapter enforcing Mode B anti-host-root uid_map (AP-22), pure-std peer UID policy gating (host UDS wrapper enforces OS SO_PEERCRED), and a zero-LGPL pure-Rust cBPF seccomp compiler.",
+        "props": [
+          { "name": "zone-id", "ns": "https://ckodex.internal/ns/oscal", "value": "Z1-runtime" },
+          { "name": "signing-spiffe-id", "ns": "https://ckodex.internal/ns/oscal", "value": "spiffe://ckodex.internal/ci/signer/runtime" },
+          { "name": "crypto-profile", "ns": "https://ckodex.internal/ns/oscal", "value": "CNSA-2.0-Sovereign-Strict" },
+          { "name": "slsa-build-level", "ns": "https://ckodex.internal/ns/oscal", "value": "3" }
+        ],
+        "control-implementations": [
+          {
+            "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38c001",
+            "source": "../profiles/ckodex-fedramp-high-cnsa2-profile.json",
+            "description": "Process isolation, seccomp filtering, and anti-host-root container runtime controls.",
+            "implemented-requirements": [
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a003",
+                "control-id": "sc-39",
+                "description": "Kata Cloud Hypervisor microVMs paired with ckx-dagger-shim enforce CapEff=0, CapBnd=0, NoNewPrivs=1, Seccomp=2, and block Dagger-in-Dagger and insecureRootCapabilities."
+              },
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a004",
+                "control-id": "ac-6.9",
+                "description": "All privileged runtime transitions are intercepted by ckx-dagger-shim and recorded with signed evidence receipts."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d002",
+        "type": "software",
+        "title": "Zone Z2 FIPS Client Core (libdagger-rs & libdagger-zig)",
+        "description": "Audited FIPS 140-3 C ABI core (AWS-LC FIPS v3 CMVP #5314 via --features fips) implementing CNSA 2.0 (TLSv1.3, TLS_AES_256_GCM_SHA384, MLKEM1024/SecP384r1MLKEM1024, ML-DSA-87 receipts), verify_cert_spki_cnsa2 SPKI enforcement, DSSE v1 SLSA L3 verification, SPIFFE X.509-SVID hot rotation, RFC 8615 OIDC, SHA-384 CachePartition, RFC 9162 MerkleFlightRecorder, and fail-closed offline verification.",
+        "props": [
+          { "name": "zone-id", "ns": "https://ckodex.internal/ns/oscal", "value": "Z2-client-core" },
+          { "name": "signing-spiffe-id", "ns": "https://ckodex.internal/ns/oscal", "value": "spiffe://ckodex.internal/ci/signer/client-core" },
+          { "name": "crypto-profile", "ns": "https://ckodex.internal/ns/oscal", "value": "CNSA-2.0-Sovereign-Strict" },
+          { "name": "fips-cmvp-certificate", "ns": "https://ckodex.internal/ns/oscal", "value": "5314" },
+          { "name": "slsa-build-level", "ns": "https://ckodex.internal/ns/oscal", "value": "3" }
+        ],
+        "control-implementations": [
+          {
+            "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38c002",
+            "source": "../profiles/ckodex-fedramp-high-cnsa2-profile.json",
+            "description": "FIPS 140-3 cryptography, CNSA 2.0 transport, secret hygiene, and offline SLSA L3 verification.",
+            "implemented-requirements": [
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a005",
+                "control-id": "sc-13",
+                "description": "Live aws-lc-rs try_fips_mode() / fips_version() verified under --features fips; release builds fail closed without FIPS; zero active 256-bit ECC or TLS 1.2."
+              },
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a006",
+                "control-id": "sc-12",
+                "description": "ML-KEM-1024 / SecP384r1MLKEM1024 key exchange, ML-DSA-87 zeroized seed custody, and verify_cert_spki_cnsa2 SPKI pinning on roots, local chains, and peer certs."
+              },
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a007",
+                "control-id": "ia-5",
+                "description": "11 validated <provider>:// secret schemes capped at 128000 bytes with Zeroizing / ZeroMemory scrubbing and zero static secrets."
+              },
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a008",
+                "control-id": "si-7",
+                "description": "DSSE v1 PAE + ML-DSA-87 SLSA v1.0 verification and offline Private Sigstore bundle verification fail closed on tamper or algorithm downgrade."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d003",
+        "type": "service",
+        "title": "Zone Z3 Polyglot SDKs & L7 Services (sdks/ & services/)",
+        "description": "Zero-crypto polyglot SDKs (Rust typed Dagger 1.0 builders + C ABI with --features fips, canonical Zig SDK + C ABI bridge, Swift 6 DaggerClient, C# .NET pure-BCL zero-NuGet Ckodex.Dagger, Python CFFI, CGO_ENABLED=0 Go purego, Browser wasm32 kernel + hardened cockpit bridge) alongside session-affine L7 load balancers (dagger-lb-rs and dagger-lb-zig with HTTP/1.1 smuggling hardening, raw binary framing, CNSA 2.0 mTLS, ckodex-gate consultation, and -Dfips parity) and ckodex-gate 6D state vector admission sidecar.",
+        "props": [
+          { "name": "zone-id", "ns": "https://ckodex.internal/ns/oscal", "value": "Z3-sdks-services" },
+          { "name": "signing-spiffe-id", "ns": "https://ckodex.internal/ns/oscal", "value": "spiffe://ckodex.internal/ci/signer/apps" },
+          { "name": "crypto-profile", "ns": "https://ckodex.internal/ns/oscal", "value": "CNSA-2.0-Sovereign-Strict" },
+          { "name": "slsa-build-level", "ns": "https://ckodex.internal/ns/oscal", "value": "3" }
+        ],
+        "control-implementations": [
+          {
+            "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38c003",
+            "source": "../profiles/ckodex-fedramp-high-cnsa2-profile.json",
+            "description": "L7 HTTP/1.1 hardening, polyglot input sanitization, and Leased Scope enforcement.",
+            "implemented-requirements": [
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a009",
+                "control-id": "sc-8",
+                "description": "HTTP/1.1 TE.0, duplicate Content-Length, CRLF/NUL smuggling rejection, raw binary body preservation, and nosniff/no-store headers across all services."
+              },
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a010",
+                "control-id": "si-10",
+                "description": "Strict CLI flag allowlists, embedded-NUL FFI rejection, GraphQL control-char escaping, and 28/28 C# universal C ABI adversarial checks."
+              },
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a011",
+                "control-id": "si-16",
+                "description": "SafeHandle RAII disposal, double-dispose idempotency, Use-After-Dispose ObjectDisposedException, and Rust #![forbid(unsafe_code)] across 11/14 non-FFI/non-WASM-shim crate packages (plus sdks/wasm-browser/kernel/src/kernel.rs)."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d004",
+        "type": "infrastructure",
+        "title": "Zone Z4 Enclave Infrastructure & CI (ci/, deploy/, compliance/, third_party/)",
+        "description": "Six Dagger 1.0 Go-hosted offline CI modules (rust-ci, zig-ci, build-fips, verify-parity, release-bundle, parity-watch), self-hosting ckx-release SLSA L3 DSSE + CycloneDX 1.7 CBOM pipeline, ckx-verify governance CLI (fips-audit, slsa-verify, oscal-check, audit-cnsa2, zero-debt, formal), immutable digest-pinned Dockerfiles, Kata Cloud Hypervisor StatefulSets, default-deny NetworkPolicies, and zero-uid0 SPIRE registrations.",
+        "props": [
+          { "name": "zone-id", "ns": "https://ckodex.internal/ns/oscal", "value": "Z4-ci-deploy" },
+          { "name": "signing-spiffe-id", "ns": "https://ckodex.internal/ns/oscal", "value": "spiffe://ckodex.internal/ci/signer/platform" },
+          { "name": "crypto-profile", "ns": "https://ckodex.internal/ns/oscal", "value": "CNSA-2.0-Sovereign-Strict" },
+          { "name": "slsa-build-level", "ns": "https://ckodex.internal/ns/oscal", "value": "3" }
+        ],
+        "control-implementations": [
+          {
+            "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38c004",
+            "source": "../profiles/ckodex-fedramp-high-cnsa2-profile.json",
+            "description": "Offline air-gapped CI/CD, SLSA Build Level 3 provenance, and enclave deployment hardening.",
+            "implemented-requirements": [
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a012",
+                "control-id": "cm-14",
+                "description": "All OCI images and toolchain base images are pinned by immutable non-synthetic @sha256 digests and verified by ckx-verify validate-manifests and slsa-verify."
+              },
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a013",
+                "control-id": "sr-11",
+                "description": "Dual CycloneDX 1.7 (with CBOM) + SPDX 2.3 SBOMs, DSSE v1 SLSA v1.0 provenance, and RFC 9162 Merkle stage proofs emitted offline."
+              },
+              {
+                "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a014",
+                "control-id": "sc-7",
+                "description": "Default-deny Kubernetes NetworkPolicies, isolated engine pools (protected-rw, isolated-pr-ro, untrusted-sandbox), and hostUsers=false."
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "back-matter": {
+      "resources": [
+        {
+          "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38e001",
+          "title": "Cyber Security Scrutiny & Red-Team Readiness Package",
+          "rlinks": [{ "href": "../../docs/security/CYBER-SECURITY-SCRUTINY-PACKAGE.md" }]
+        },
+        {
+          "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38e002",
+          "title": "AWS-LC FIPS v3 DMZ Manifest (CMVP #5314)",
+          "rlinks": [{ "href": "../../third_party/aws-lc-fips/MANIFEST.json" }]
+        },
+        {
+          "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38e003",
+          "title": "Formal Verification Spec Manifest (SHA-384)",
+          "rlinks": [{ "href": "../../specs/formal/manifest.sha384.json" }]
+        }
+      ]
+    }
+  }
+}

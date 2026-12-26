@@ -1,0 +1,6 @@
+name = "parity-watch"
+engineVersion = "v1.0.0-beta.32"
+source = "."
+
+[runtime]
+source = "go"

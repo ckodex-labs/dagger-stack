@@ -1,0 +1,90 @@
+syntax = "proto3";
+
+package ckx.zygote.v1;
+
+enum ContainerState {
+  CONTAINER_STATE_UNSPECIFIED = 0;
+  CONTAINER_STATE_CREATING = 1;
+  CONTAINER_STATE_CREATED = 2;
+  CONTAINER_STATE_RUNNING = 3;
+  CONTAINER_STATE_STOPPED = 4;
+}
+
+message KernelCapabilities {
+  bool openat2 = 1;
+  bool clone3_into_cgroup = 2;
+  bool open_tree_namespace = 3;
+  bool fsmount_namespace = 4;
+  bool close_range = 5;
+  bool pidfd_get_info = 6;
+  bool mount_setattr = 7;
+  bool fsopen_proc = 8;
+}
+
+message MountPolicy {
+  bool private_dev_tmpfs = 1;
+  bool require_openat2_no_symlinks = 2;
+  bool mnt_detach_on_ebusy = 3;
+  bool preserve_snapshot_lease_until_unmounted = 4;
+}
+
+message ProbeCapabilitiesRequest {}
+
+message ProbeCapabilitiesResponse {
+  KernelCapabilities capabilities = 1;
+  string kernel_release = 2;
+}
+
+message SpawnContainerRequest {
+  string container_id = 1;
+  string cgroup_v2_path = 2;
+  string seccomp_policy_sha384 = 3;
+  MountPolicy mount_policy = 4;
+  repeated string argv = 5;
+}
+
+message SpawnContainerResponse {
+  string container_id = 1;
+  int32 pid = 2;
+  ContainerState state = 3;
+}
+
+message WaitContainerRequest {
+  string container_id = 1;
+}
+
+message WaitContainerResponse {
+  string container_id = 1;
+  int32 exit_code = 2;
+  ContainerState state = 3;
+}
+
+message KillContainerRequest {
+  string container_id = 1;
+  int32 signal = 2;
+}
+
+message KillContainerResponse {
+  string container_id = 1;
+  ContainerState state = 2;
+}
+
+message CleanupMountsRequest {
+  string container_id = 1;
+  bool allow_mnt_detach = 2;
+}
+
+message CleanupMountsResponse {
+  string container_id = 1;
+  uint32 unmounted_count = 2;
+  uint32 detached_fallback_count = 3;
+  uint32 leaked_mount_count = 4;
+}
+
+service ZygoteService {
+  rpc ProbeCapabilities(ProbeCapabilitiesRequest) returns (ProbeCapabilitiesResponse);
+  rpc SpawnContainer(SpawnContainerRequest) returns (SpawnContainerResponse);
+  rpc WaitContainer(WaitContainerRequest) returns (WaitContainerResponse);
+  rpc KillContainer(KillContainerRequest) returns (KillContainerResponse);
+  rpc CleanupMounts(CleanupMountsRequest) returns (CleanupMountsResponse);
+}

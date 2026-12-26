@@ -1,0 +1,58 @@
+apiVersion: ckodex.io/v1alpha1
+kind: MonorepoTrustManifest
+metadata:
+  name: ckodex-dagger-platform
+  oscalVersion: "1.2.3"
+  cryptoProfile: "CNSA-2.0-Sovereign-Zero-256bit-ECC"
+  licensePolicy:
+    allowed: ["Apache-2.0", "MIT", "ISC", "BSD-3-Clause", "Unicode-3.0"]
+    denied: ["GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0-only", "GPL-3.0-or-later", "LGPL-2.1-only", "LGPL-2.1-or-later", "AGPL-3.0-only"]
+zones:
+  - id: Z0-specs
+    paths: ["specs/**"]
+    blastRadius: fleet-level
+    approversRequired: 2
+    allowedDependencies: []
+    signingIdentity: "spiffe://ckodex.internal/ci/signer/specs"
+    releaseCadence: "semver-strict-abi"
+  - id: Z1-runtime
+    paths: ["runtime/**"]
+    blastRadius: regulated/irreversible
+    approversRequired: 2
+    securityTeamRequired: true
+    allowedDependencies: ["Z0-specs"]
+    signingIdentity: "spiffe://ckodex.internal/ci/signer/runtime"
+    gates: ["hermetic-offline", "license-sca", "oci-conformance", "cve-symlink-suite"]
+  - id: Z2-client-core
+    paths: ["client-core/**"]
+    blastRadius: regulated/irreversible
+    approversRequired: 2
+    cryptoReviewRequired: true
+    allowedDependencies: ["Z0-specs"]
+    fipsBoundary:
+      clientModule: "AWS-LC-FIPS-3"
+      cmvpCertificate: "5314"
+      postRequired: true
+      tlsVersion: "TLSv1.3"
+      tlsCipher: "TLS_AES_256_GCM_SHA384"
+      kexGroups: ["MLKEM1024", "SecP384r1MLKEM1024"]
+      nativeSignature: "ML-DSA-87"
+      transitionalX509OidcDerogation: ["ECDSA-P384-SHA384", "RSA-PSS-SHA384", "RSA-PSS-SHA512"]
+    signingIdentity: "spiffe://ckodex.internal/ci/signer/client-core"
+    gates: ["hermetic-offline", "license-sca", "abi-diff", "rust-zig-parity", "fips-post-audit"]
+  - id: Z3-sdks-services
+    paths: ["sdks/**", "services/**"]
+    blastRadius: tenant-level
+    approversRequired: 2
+    allowedDependencies: ["Z0-specs", "Z2-client-core"]
+    loadBalancers:
+      primary: "services/dagger-lb-rs"
+      mirror: "services/dagger-lb-zig"
+      tlsPolicy: "TLSv1.3 + TLS_AES_256_GCM_SHA384 + MLKEM1024/SecP384r1MLKEM1024"
+    signingIdentity: "spiffe://ckodex.internal/ci/signer/apps"
+  - id: Z4-ci-deploy
+    paths: ["ci/**", "deploy/**", "compliance/**", "third_party/**", "docs/**"]
+    blastRadius: fleet-level
+    approversRequired: 2
+    allowedDependencies: ["Z0-specs", "Z1-runtime", "Z2-client-core", "Z3-sdks-services"]
+    signingIdentity: "spiffe://ckodex.internal/ci/signer/platform"

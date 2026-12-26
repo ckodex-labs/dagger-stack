@@ -1,0 +1,15 @@
+{
+  "profile": "CNSA2_TRANSITIONAL_OIDC_X509_DEROGATION",
+  "note": "Test fixture only: P-384 ES384 key; zero 256-bit ECC (no P-256 / ES256 / Ed25519)",
+  "keys": [
+    {
+      "kty": "EC",
+      "crv": "P-384",
+      "alg": "ES384",
+      "use": "sig",
+      "kid": "enclave-vault-oidc-p384-2026-12",
+      "x": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "y": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ]
+}

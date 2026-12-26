@@ -1,0 +1,13 @@
+# Air-gapped Cargo configuration template for vendored offline builds.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+
+[net]
+offline = true
+git-fetch-with-cli = false
+
+[cache]
+auto-clean-frequency = "never"

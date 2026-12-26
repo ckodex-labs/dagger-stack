@@ -1,0 +1,125 @@
+# SPIRE Workload Registration Entries (Zero unix:uid:0 selectors)
+# Every Trust Zone receives an attenuated, revocable, short-lived SPIFFE ID
+# (1h X.509-SVID, 5m JWT-SVID) attested via K8s ServiceAccount + container digest
+# or host binary SHA-256 hash.
+
+entries:
+  - spiffe_id: "spiffe://ckodex.internal/ci/signer/runtime"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:ci-zone-z1"
+      - "k8s:sa:z1-runtime-signer"
+
+  - spiffe_id: "spiffe://ckodex.internal/ci/signer/client-core"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:ci-zone-z2"
+      - "k8s:sa:z2-crypto-signer"
+
+  - spiffe_id: "spiffe://ckodex.internal/services/dagger-lb"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:dagger-lb-system"
+      - "k8s:sa:dagger-lb"
+
+  - spiffe_id: "spiffe://ckodex.internal/engines/protected-rw"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:dagger-system"
+      - "k8s:sa:dagger-engine-protected"
+
+  - spiffe_id: "spiffe://ckodex.internal/engines/isolated-pr-ro"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:dagger-system"
+      - "k8s:sa:dagger-engine-pr"
+
+  - spiffe_id: "spiffe://ckodex.internal/services/ckodex-gate"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:dagger-lb-system"
+      - "k8s:sa:dagger-lb"
+
+  - spiffe_id: "spiffe://ckodex.internal/services/ckx-cas-proxy"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:dagger-lb-system"
+      - "k8s:sa:ckx-cas-proxy"
+
+  - spiffe_id: "spiffe://ckodex.internal/services/ckx-agent-sandbox"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:dagger-lb-system"
+      - "k8s:sa:ckx-agent-sandbox"
+
+  - spiffe_id: "spiffe://ckodex.internal/engines/untrusted-sandbox"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:dagger-system"
+      - "k8s:sa:dagger-engine-sandbox"
+
+  - spiffe_id: "spiffe://ckodex.internal/agents/coder"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:agent-runners"
+      - "k8s:sa:agent-coder"
+
+  - spiffe_id: "spiffe://ckodex.internal/ci/signer/specs"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:ci-zone-z0"
+      - "k8s:sa:z0-specs-signer"
+
+  - spiffe_id: "spiffe://ckodex.internal/ci/signer/apps"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:ci-zone-z3"
+      - "k8s:sa:z3-apps-signer"
+
+  - spiffe_id: "spiffe://ckodex.internal/ci/signer/platform"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:ci-zone-z4"
+      - "k8s:sa:z4-platform-signer"
+
+  - spiffe_id: "spiffe://ckodex.internal/ci/protected/main"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:ci-runners"
+      - "k8s:sa:protected-runner"
+
+  - spiffe_id: "spiffe://ckodex.internal/ci/pr/runner"
+    parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
+    x509_svid_ttl: 3600
+    jwt_svid_ttl: 300
+    selectors:
+      - "k8s:ns:ci-runners"
+      - "k8s:sa:pr-runner"

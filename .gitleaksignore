@@ -1,0 +1,5 @@
+# Public ML-DSA-87 verifying key in deterministic offline air-gap test fixture (not a secret).
+specs/conformance/airgap-fixtures/signed-bundle-mldsa87.json:generic-api-key:5
+# Public ML-DSA-87 verifying key and its SHA-384 digest pinned in offline trusted-root fixture (not secrets).
+specs/conformance/airgap-fixtures/trusted-root.json:generic-api-key:47
+specs/conformance/airgap-fixtures/trusted-root.json:generic-api-key:48

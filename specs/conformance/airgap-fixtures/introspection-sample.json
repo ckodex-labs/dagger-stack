@@ -1,0 +1,37 @@
+{
+  "__schema": {
+    "types": [
+      {
+        "kind": "OBJECT",
+        "name": "Query",
+        "fields": [
+          { "name": "rustCi", "args": [] },
+          { "name": "container", "args": [] }
+        ]
+      },
+      {
+        "kind": "OBJECT",
+        "name": "RustCi",
+        "fields": [
+          {
+            "name": "build",
+            "args": [
+              { "name": "target", "type": { "kind": "NON_NULL", "ofType": { "kind": "SCALAR", "name": "String" } } },
+              { "name": "binaryName", "type": { "kind": "NON_NULL", "ofType": { "kind": "SCALAR", "name": "String" } } }
+            ]
+          },
+          {
+            "name": "securityGate",
+            "args": [
+              { "name": "advisoryDb", "type": { "kind": "NON_NULL", "ofType": { "kind": "SCALAR", "name": "String" } } }
+            ]
+          },
+          {
+            "name": "generateSbom",
+            "args": []
+          }
+        ]
+      }
+    ]
+  }
+}

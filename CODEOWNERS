@@ -1,0 +1,35 @@
+# Trust-Zone Partitioned CODEOWNERS (aligned with compliance/repo-manifest.yaml)
+# Mapped to active github.com/ckodex-labs maintainer (@MChorfa) until dedicated
+# @ckodex-labs/<team> groups are provisioned for each trust zone.
+
+# Zone Z0: Normative Contracts (future: @ckodex-labs/architecture-council @ckodex-labs/security-engineering)
+/specs/                    @MChorfa
+
+# Zone Z1: Privileged OCI Runtime & Zygote Daemon (future: @ckodex-labs/runtime-security @ckodex-labs/kernel-engineering)
+/runtime/                  @MChorfa
+
+# Zone Z2: FIPS 140-3 C ABI Client Core (future: @ckodex-labs/crypto-engineering @ckodex-labs/security-engineering)
+/client-core/              @MChorfa
+
+# Zone Z3: Thin Polyglot Bindings & Control Plane Services (future: @ckodex-labs/sdk-maintainers @ckodex-labs/platform-services)
+/sdks/                     @MChorfa
+/services/                 @MChorfa
+
+# Zone Z4: Hermetic Dagger 1.0 CI, Air-Gap GitOps, Vendor Root & Compliance
+/ci/                       @MChorfa
+/deploy/                   @MChorfa
+/third_party/              @MChorfa
+/compliance/               @MChorfa
+/docs/                     @MChorfa
+
+# Root governance & CI files
+/.github/                  @MChorfa
+/Makefile                  @MChorfa
+/RELEASE_VERSION           @MChorfa
+/LICENSE                   @MChorfa
+/NOTICE                    @MChorfa
+/SECURITY.md               @MChorfa
+/CONTRIBUTING.md           @MChorfa
+/CHANGELOG.md              @MChorfa
+/CODEOWNERS                @MChorfa
+/deny.toml                 @MChorfa

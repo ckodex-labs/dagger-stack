@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zig C ABI cuts FFI roundtrip latency and boosts status throughput on Apple M3 Max</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #FFFFFF;
+    color: #111111;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+  .canvas {
+    width: 960px;
+    height: 640px;
+    margin: 0 auto;
+    padding: 22px 32px 14px;
+    background: #FFFFFF;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 24px;
+    margin-bottom: 14px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 18.5px;
+    font-weight: 650;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+    color: #111111;
+  }
+  .legend {
+    display: flex;
+    gap: 16px;
+    flex-shrink: 0;
+    font-size: 12px;
+    color: #575B5F;
+  }
+  .legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .swatch {
+    width: 10px;
+    height: 10px;
+    display: inline-block;
+  }
+  svg {
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    max-height: 100%;
+    display: block;
+    flex: 1 1 auto;
+  }
+  .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  @media (max-width: 980px) {
+    .canvas {
+      width: 100%;
+      height: auto;
+      padding: 20px;
+    }
+    .head {
+      flex-direction: column;
+      gap: 8px;
+    }
+  }
+</style>
+</head>
+<body>
+<main class="canvas">
+  <div class="head">
+    <h1>Zig C ABI cuts FFI roundtrip latency and boosts status throughput on Apple M3 Max</h1>
+    <div class="legend" aria-label="Backend series">
+      <span><i class="swatch" style="background:#0F5C6E"></i>rust-ffi</span>
+      <span><i class="swatch" style="background:#B45309"></i>zig-cabi</span>
+    </div>
+  </div>
+
+  <svg viewBox="0 0 888 548" role="img" aria-label="Three-panel Apple M3 Max benchmark chart comparing query_builder_roundtrip p50 and p99 microseconds, fips_status throughput in million operations per second, and wasm32 offline verification kernel latency.">
+    <!-- LEFT PANEL: query_builder_roundtrip (µs, 0 to 9) -->
+    <!-- Panel x=12..424, plot x=120..366 (width=246, scale=27.333 px/µs), y=58..480 -->
+    <text x="12" y="24" font-size="13" font-weight="650" fill="#111111" class="mono">query_builder_roundtrip</text>
+    <text x="12" y="42" font-size="11.5" fill="#575B5F">p50 bar with p99 whisker (µs, lower is faster)</text>
+
+    <!-- Gridlines & ticks (0, 3, 6, 9) -->
+    <line x1="120" y1="62" x2="120" y2="486" stroke="#111111" stroke-width="1"/>
+    <line x1="202" y1="62" x2="202" y2="486" stroke="#E8ECEF" stroke-width="1"/>
+    <line x1="284" y1="62" x2="284" y2="486" stroke="#E8ECEF" stroke-width="1"/>
+    <line x1="366" y1="62" x2="366" y2="486" stroke="#E8ECEF" stroke-width="1"/>
+    <text x="120" y="504" text-anchor="middle" font-size="11" fill="#575B5F">0</text>
+    <text x="202" y="504" text-anchor="middle" font-size="11" fill="#575B5F">3</text>
+    <text x="284" y="504" text-anchor="middle" font-size="11" fill="#575B5F">6</text>
+    <text x="366" y="504" text-anchor="middle" font-size="11" fill="#575B5F">9 µs</text>
+
+    <!-- Row 1: C# (.NET 11) | rust 0.834/2.166 | zig 0.750/1.750 -->
+    <text x="110" y="103" text-anchor="end" font-size="12" font-weight="550" fill="#111111">C# (.NET 11)</text>
+    <rect x="120" y="79" width="22.8" height="16" fill="#0F5C6E"/>
+    <line x1="142.8" y1="87" x2="179.2" y2="87" stroke="#0F5C6E" stroke-width="1.5"/>
+    <line x1="179.2" y1="83" x2="179.2" y2="91" stroke="#0F5C6E" stroke-width="1.5"/>
+    <text x="186" y="91" font-size="11" fill="#111111">0.83 (p99 2.17)</text>
+    <rect x="120" y="99" width="20.5" height="16" fill="#B45309"/>
+    <line x1="140.5" y1="107" x2="167.8" y2="107" stroke="#B45309" stroke-width="1.5"/>
+    <line x1="167.8" y1="103" x2="167.8" y2="111" stroke="#B45309" stroke-width="1.5"/>
+    <text x="175" y="111" font-size="11" fill="#111111">0.75 (p99 1.75)</text>
+
+    <!-- Row 2: Rust SDK | rust 0.916/0.959 -->
+    <text x="110" y="182" text-anchor="end" font-size="12" font-weight="550" fill="#111111">Rust SDK</text>
+    <text x="110" y="197" text-anchor="end" font-size="10.5" fill="#575B5F">rust-ffi only</text>
+    <rect x="120" y="173" width="25.0" height="16" fill="#0F5C6E"/>
+    <line x1="145.0" y1="181" x2="146.2" y2="181" stroke="#0F5C6E" stroke-width="1.5"/>
+    <line x1="146.2" y1="177" x2="146.2" y2="185" stroke="#0F5C6E" stroke-width="1.5"/>
+    <text x="154" y="185" font-size="11" fill="#111111">0.92 (p99 0.96)</text>
+
+    <!-- Row 3: C11 harness | rust 1.000/2.000 | zig 1.000/1.000 -->
+    <text x="110" y="268" text-anchor="end" font-size="12" font-weight="550" fill="#111111">C11 harness</text>
+    <rect x="120" y="244" width="27.3" height="16" fill="#0F5C6E"/>
+    <line x1="147.3" y1="252" x2="174.7" y2="252" stroke="#0F5C6E" stroke-width="1.5"/>
+    <line x1="174.7" y1="248" x2="174.7" y2="256" stroke="#0F5C6E" stroke-width="1.5"/>
+    <text x="182" y="256" font-size="11" fill="#111111">1.00 (p99 2.00)</text>
+    <rect x="120" y="264" width="27.3" height="16" fill="#B45309"/>
+    <text x="154" y="276" font-size="11" fill="#111111">1.00 (p99 1.00)</text>
+
+    <!-- Row 4: Go purego | rust 3.542/5.959 | zig 2.583/4.958 -->
+    <text x="110" y="356" text-anchor="end" font-size="12" font-weight="550" fill="#111111">Go purego</text>
+    <rect x="120" y="332" width="96.8" height="16" fill="#0F5C6E"/>
+    <line x1="216.8" y1="340" x2="282.9" y2="340" stroke="#0F5C6E" stroke-width="1.5"/>
+    <line x1="282.9" y1="336" x2="282.9" y2="344" stroke="#0F5C6E" stroke-width="1.5"/>
+    <text x="290" y="344" font-size="11" fill="#111111">3.54 (p99 5.96)</text>
+    <rect x="120" y="352" width="70.6" height="16" fill="#B45309"/>
+    <line x1="190.6" y1="360" x2="255.5" y2="360" stroke="#B45309" stroke-width="1.5"/>
+    <line x1="255.5" y1="356" x2="255.5" y2="364" stroke="#B45309" stroke-width="1.5"/>
+    <text x="263" y="364" font-size="11" fill="#111111">2.58 (p99 4.96)</text>
+
+    <!-- Row 5: Python CFFI | rust 6.416/8.292 | zig 6.125/7.959 -->
+    <text x="110" y="444" text-anchor="end" font-size="12" font-weight="550" fill="#111111">Python CFFI</text>
+    <rect x="120" y="420" width="175.4" height="16" fill="#0F5C6E"/>
+    <line x1="295.4" y1="428" x2="346.6" y2="428" stroke="#0F5C6E" stroke-width="1.5"/>
+    <line x1="346.6" y1="424" x2="346.6" y2="432" stroke="#0F5C6E" stroke-width="1.5"/>
+    <text x="354" y="432" font-size="11" fill="#111111">6.42 (8.29)</text>
+    <rect x="120" y="440" width="167.4" height="16" fill="#B45309"/>
+    <line x1="287.4" y1="448" x2="337.5" y2="448" stroke="#B45309" stroke-width="1.5"/>
+    <line x1="337.5" y1="444" x2="337.5" y2="452" stroke="#B45309" stroke-width="1.5"/>
+    <text x="345" y="452" font-size="11" fill="#111111">6.13 (7.96)</text>
+
+    <!-- Quiet vertical divider between left and right columns -->
+    <line x1="448" y1="12" x2="448" y2="516" stroke="#D8DCE0" stroke-width="1"/>
+
+    <!-- TOP-RIGHT PANEL: fips_status throughput (M ops/s, 0 to 15 uniform) -->
+    <!-- Panel x=472..876, plot x=570..780 (width=210, scale=14 px/M), y=58..318 -->
+    <text x="472" y="24" font-size="13" font-weight="650" fill="#111111" class="mono">fips_status</text>
+    <text x="472" y="42" font-size="11.5" fill="#575B5F">Throughput (M ops/s, higher is faster)</text>
+
+    <!-- Uniform gridlines & ticks (0, 5, 10, 15) -->
+    <line x1="570" y1="58" x2="570" y2="306" stroke="#111111" stroke-width="1"/>
+    <line x1="640" y1="58" x2="640" y2="306" stroke="#E8ECEF" stroke-width="1"/>
+    <line x1="710" y1="58" x2="710" y2="306" stroke="#E8ECEF" stroke-width="1"/>
+    <line x1="780" y1="58" x2="780" y2="306" stroke="#E8ECEF" stroke-width="1"/>
+    <text x="570" y="322" text-anchor="middle" font-size="11" fill="#575B5F">0</text>
+    <text x="640" y="322" text-anchor="middle" font-size="11" fill="#575B5F">5M</text>
+    <text x="710" y="322" text-anchor="middle" font-size="11" fill="#575B5F">10M</text>
+    <text x="780" y="322" text-anchor="middle" font-size="11" fill="#575B5F">15M</text>
+
+    <!-- C# | rust 8.26 | zig 12.10 (1.46x) -->
+    <text x="560" y="88" text-anchor="end" font-size="11.5" font-weight="550" fill="#111111">C# (.NET 11)</text>
+    <rect x="570" y="68" width="115.6" height="13" fill="#0F5C6E"/>
+    <text x="692" y="79" font-size="10.5" fill="#111111">8.26M</text>
+    <rect x="570" y="84" width="169.4" height="13" fill="#B45309"/>
+    <text x="746" y="95" font-size="10.5" fill="#111111">12.10M (1.46x)</text>
+
+    <!-- C11 harness | rust 2.10 | zig 9.71 (4.62x) -->
+    <text x="560" y="138" text-anchor="end" font-size="11.5" font-weight="550" fill="#111111">C11 harness</text>
+    <rect x="570" y="118" width="29.4" height="13" fill="#0F5C6E"/>
+    <text x="606" y="129" font-size="10.5" fill="#111111">2.10M</text>
+    <rect x="570" y="134" width="135.9" height="13" fill="#B45309"/>
+    <text x="712" y="145" font-size="10.5" fill="#111111">9.71M (4.62x)</text>
+
+    <!-- Rust SDK | rust 5.13 -->
+    <text x="560" y="185" text-anchor="end" font-size="11.5" font-weight="550" fill="#111111">Rust SDK</text>
+    <rect x="570" y="174" width="71.8" height="13" fill="#0F5C6E"/>
+    <text x="648" y="185" font-size="10.5" fill="#111111">5.13M</text>
+
+    <!-- Python CFFI | rust 1.39 | zig 1.49 (1.07x) -->
+    <text x="560" y="232" text-anchor="end" font-size="11.5" font-weight="550" fill="#111111">Python CFFI</text>
+    <rect x="570" y="212" width="19.5" height="13" fill="#0F5C6E"/>
+    <text x="596" y="223" font-size="10.5" fill="#111111">1.39M</text>
+    <rect x="570" y="228" width="20.9" height="13" fill="#B45309"/>
+    <text x="597" y="239" font-size="10.5" fill="#111111">1.49M (1.07x)</text>
+
+    <!-- Go purego | rust 0.62 | zig 1.08 (1.74x) -->
+    <text x="560" y="282" text-anchor="end" font-size="11.5" font-weight="550" fill="#111111">Go purego</text>
+    <rect x="570" y="262" width="8.7" height="13" fill="#0F5C6E"/>
+    <text x="585" y="273" font-size="10.5" fill="#111111">0.62M</text>
+    <rect x="570" y="278" width="15.1" height="13" fill="#B45309"/>
+    <text x="592" y="289" font-size="10.5" fill="#111111">1.08M (1.74x)</text>
+
+    <!-- Quiet horizontal divider on right column -->
+    <line x1="472" y1="344" x2="876" y2="344" stroke="#D8DCE0" stroke-width="1"/>
+
+    <!-- BOTTOM-RIGHT PANEL: wasm32 offline verification kernel (p50 µs, 0 to 360) -->
+    <!-- plot x=578..776 (width=198, scale=0.55 px/µs), y=390..486 -->
+    <text x="472" y="368" font-size="13" font-weight="650" fill="#111111" class="mono">wasm32 kernel</text>
+    <text x="472" y="385" font-size="11.5" fill="#575B5F">Release 2.03 MB, p50 latency (µs, offline)</text>
+
+    <line x1="578" y1="398" x2="578" y2="486" stroke="#111111" stroke-width="1"/>
+    <line x1="644" y1="398" x2="644" y2="486" stroke="#E8ECEF" stroke-width="1"/>
+    <line x1="710" y1="398" x2="710" y2="486" stroke="#E8ECEF" stroke-width="1"/>
+    <line x1="776" y1="398" x2="776" y2="486" stroke="#E8ECEF" stroke-width="1"/>
+    <text x="578" y="504" text-anchor="middle" font-size="11" fill="#575B5F">0</text>
+    <text x="644" y="504" text-anchor="middle" font-size="11" fill="#575B5F">120</text>
+    <text x="710" y="504" text-anchor="middle" font-size="11" fill="#575B5F">240</text>
+    <text x="776" y="504" text-anchor="middle" font-size="11" fill="#575B5F">360 µs</text>
+
+    <!-- verify_merkle: 6.33 µs -->
+    <text x="568" y="418" text-anchor="end" font-size="11" fill="#111111" class="mono">verify_merkle</text>
+    <rect x="578" y="406" width="3.5" height="16" fill="#575B5F"/>
+    <text x="589" y="418" font-size="10.5" fill="#111111">6.33 µs (148.7k/s)</text>
+
+    <!-- eval_rego_fips: 67.25 µs -->
+    <text x="568" y="446" text-anchor="end" font-size="11" fill="#111111" class="mono">eval_rego_fips</text>
+    <rect x="578" y="434" width="37.0" height="16" fill="#575B5F"/>
+    <text x="622" y="446" font-size="10.5" fill="#111111">67.25 µs (13.8k/s)</text>
+
+    <!-- verify_mldsa87: 320.29 µs -->
+    <text x="568" y="474" text-anchor="end" font-size="11" fill="#111111" class="mono">verify_mldsa87</text>
+    <rect x="578" y="462" width="176.2" height="16" fill="#0F5C6E"/>
+    <text x="761" y="474" font-size="10.5" fill="#111111">320.29 µs (3.08k/s)</text>
+
+    <!-- Quiet artifact size strip at bottom -->
+    <line x1="12" y1="522" x2="876" y2="522" stroke="#D8DCE0" stroke-width="1"/>
+    <text x="12" y="540" font-size="11" fill="#575B5F">Debug C ABI libraries: liblibdagger_ffi.dylib 10.01 MB, libdagger_zig.dylib 2.64 MB. WARMUP=100, SAMPLES=1000 (verify_mldsa87: 200).</text>
+  </svg>
+</main>
+</body>
+</html>

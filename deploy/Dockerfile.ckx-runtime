@@ -1,0 +1,34 @@
+# syntax=docker/dockerfile:1.7
+# Minimal air-gapped runtime packager for prebuilt host/CI FIPS 140-3 binaries.
+# Zero RUN layers, zero shell usage, non-root 65532:65532, DO_NOT_TRACK=1.
+ARG RUNTIME_IMAGE=registry.internal.corp/base/debian-trixie-slim:13.0@sha256:e032c0c6c03392b7397dd779a30a70cc881d93803400c96a1974f07bd55454bd
+
+FROM ${RUNTIME_IMAGE} AS ckodex-gate
+ENV DO_NOT_TRACK=1
+COPY --chown=65532:65532 --chmod=0555 dist/ckodex-gate /usr/local/bin/ckodex-gate
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/ckodex-gate"]
+
+FROM ${RUNTIME_IMAGE} AS dagger-lb-rs
+ENV DO_NOT_TRACK=1
+COPY --chown=65532:65532 --chmod=0555 dist/dagger-lb-rs /usr/local/bin/dagger-lb-rs
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/dagger-lb-rs"]
+
+FROM ${RUNTIME_IMAGE} AS ckx-cas-proxy
+ENV DO_NOT_TRACK=1
+COPY --chown=65532:65532 --chmod=0555 dist/ckx-cas-proxy /usr/local/bin/ckx-cas-proxy
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/ckx-cas-proxy"]
+
+FROM ${RUNTIME_IMAGE} AS ckx-agent-sandbox
+ENV DO_NOT_TRACK=1
+COPY --chown=65532:65532 --chmod=0555 dist/ckx-agent-sandbox /usr/local/bin/ckx-agent-sandbox
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/ckx-agent-sandbox"]
+
+FROM ${RUNTIME_IMAGE} AS ckx-dagger
+ENV DO_NOT_TRACK=1
+COPY --chown=65532:65532 --chmod=0555 dist/ckx-dagger /usr/local/bin/ckx-dagger
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/ckx-dagger"]

@@ -1,0 +1,57 @@
+# cargo-deny configuration for ckodex-dagger-platform
+# Enforces Apache-2.0 compatible licensing, zero active 256-bit ECC / non-FIPS crypto,
+# and strictly offline/vendored sources.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+ignore = []
+
+[licenses]
+version = 2
+unused-allowed-license = "allow"
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "ISC",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "Zlib",
+    "OpenSSL",
+    "MPL-2.0",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+deny = [
+    # FORBIDDEN: 256-bit ECC and non-FIPS cryptographic crates (CKODEX Cardinal Rule)
+    { name = "ed25519", wrappers = [] },
+    { name = "ed25519-dalek", wrappers = [] },
+    { name = "curve25519-dalek", wrappers = [] },
+    { name = "x25519-dalek", wrappers = [] },
+    { name = "p256", wrappers = [] },
+    { name = "chacha20", wrappers = [] },
+    { name = "chacha20poly1305", wrappers = [] },
+    { name = "poly1305", wrappers = [] },
+    { name = "x-wing", wrappers = [] },
+    { name = "ring", wrappers = [] },
+    # FORBIDDEN: GPL/LGPL system bindings in static air-gap binaries
+    { name = "libseccomp-sys", wrappers = [] },
+    # FORBIDDEN: unmaintained/non-standard datetime crates (use jiff)
+    { name = "chrono", wrappers = [] },
+    { name = "chrono-tz", wrappers = [] },
+    { name = "time-tz", wrappers = [] },
+    { name = "temporal", wrappers = [] },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = []
+allow-git = []

@@ -1,0 +1,42 @@
+{
+  "logLevel": "info",
+  "security": {
+    "insecureRootCapabilities": false
+  },
+  "registries": {
+    "docker.io": {
+      "mirrors": ["registry.internal.corp/dockerhub-mirror"]
+    },
+    "ghcr.io": {
+      "mirrors": ["registry.internal.corp/ghcr-mirror"]
+    },
+    "registry.dagger.io": {
+      "mirrors": ["registry.internal.corp/dagger-mirror"]
+    },
+    "quay.io": {
+      "mirrors": ["registry.internal.corp/quay-mirror"]
+    }
+  },
+  "gc": {
+    "dagqlCache": {
+      "maxEstimatedBytes": 2147483648,
+      "targetEstimatedBytes": 1073741824
+    },
+    "policies": [
+      {
+        "keepDuration": "72h",
+        "maxUsedSpace": "75%",
+        "minFreeSpace": "20%"
+      },
+      {
+        "all": true,
+        "maxUsedSpace": "75%",
+        "reservedSpace": "10GB",
+        "minFreeSpace": "20%"
+      }
+    ]
+  },
+  "telemetry": {
+    "resourceMetrics": true
+  }
+}

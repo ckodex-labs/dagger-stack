@@ -1,0 +1,67 @@
+syntax = "proto3";
+
+package ckx.check.v1;
+
+option go_package = "github.com/ckodex-labs/dagger-stack/gen/ckx/check/v1;checkv1";
+
+message ChangesetPathPolicy {
+  repeated string protected_paths = 1;
+  repeated string allowed_prefixes = 2;
+  uint64 max_changed_files = 3;
+  uint64 max_patch_bytes = 4;
+  bool forbid_conflict_override = 5;
+}
+
+message ChangesetSummary {
+  string changeset_id = 1;
+  repeated string added_paths = 2;
+  repeated string modified_paths = 3;
+  repeated string removed_paths = 4;
+  uint64 patch_bytes = 5;
+  string patch_sha384 = 6;
+  string conflict_mode = 7;
+}
+
+message EvaluateChangesetRequest {
+  ChangesetSummary changeset = 1;
+  ChangesetPathPolicy policy = 2;
+}
+
+message EvaluateChangesetResponse {
+  bool admitted = 1;
+  bool frozen_zone_violation = 2;
+  repeated string violations = 3;
+  string changeset_digest_sha384 = 4;
+  string coherence = 5;
+  string lifecycle = 6;
+}
+
+message DaggerCheckOutcome {
+  string name = 1;
+  string module = 2;
+  bool passed = 3;
+  bool required = 4;
+  uint64 duration_ms = 5;
+  string error = 6;
+  string receipt_sha384 = 7;
+}
+
+message EvaluateCheckSuiteRequest {
+  repeated DaggerCheckOutcome checks = 1;
+}
+
+message EvaluateCheckSuiteResponse {
+  bool passed = 1;
+  uint64 total_checks = 2;
+  uint64 passed_checks = 3;
+  repeated string failed_required_checks = 4;
+  repeated string failed_optional_checks = 5;
+  uint64 total_duration_ms = 6;
+  string suite_digest_sha384 = 7;
+  string coherence = 8;
+}
+
+service CheckGovernanceService {
+  rpc EvaluateChangeset(EvaluateChangesetRequest) returns (EvaluateChangesetResponse);
+  rpc EvaluateCheckSuite(EvaluateCheckSuiteRequest) returns (EvaluateCheckSuiteResponse);
+}

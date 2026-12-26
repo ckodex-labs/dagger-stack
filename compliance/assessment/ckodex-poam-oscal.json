@@ -1,0 +1,178 @@
+{
+  "plan-of-action-and-milestones": {
+    "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8da001",
+    "metadata": {
+      "title": "ckodex-dagger-platform Plan of Action and Milestones (POA&M)",
+      "last-modified": "2026-12-25T21:15:00-05:00",
+      "version": "1.0.1",
+      "oscal-version": "1.2.3"
+    },
+    "import-ssp": {
+      "href": "../ssp/ckodex-dagger-ssp-oscal.json"
+    },
+    "observations": [
+      {
+        "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001",
+        "title": "AWS-LC FIPS #5314 Verified + Transitional X.509 Derogation Recorded",
+        "description": "Live FIPS 140-3 POST verified on Rust crates via --features fips; open items track native ML-DSA-87 X.509 OIDs, ML-DSA-87 CMVP inclusion, and OpenSSL FIPS provider activation for Zig containers.",
+        "methods": ["EXAMINE", "TEST"],
+        "collected": "2026-12-23T18:45:00-05:00"
+      }
+    ],
+    "risks": [
+      {
+        "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2001",
+        "title": "POAM-2026-01 (DER-2026-01): Transitional X.509 ECDSA-P384 / RSA>=3072",
+        "description": "Native ML-DSA-87 X.509 certificates are not yet universally supported by external IdPs / verifier stacks.",
+        "statement": "Low residual risk with offline HSM P-384/RSA>=3072 roots, ML-DSA-87 receipt dual-signing, and TLS 1.3 + MLKEM1024 KEX.",
+        "status": "open",
+        "remediations": [
+          {
+            "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d4001",
+            "lifecycle": "planned",
+            "title": "Retire DER-2026-01 Transitional X.509 Derogation",
+            "description": "Transition all X.509 and OIDC verifier stacks to native ML-DSA-87 OIDs before 2027-12-31.",
+            "tasks": [
+              {
+                "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d5001",
+                "type": "milestone",
+                "title": "Evaluate AWS-LC / OpenSSL native ML-DSA-87 X.509 GA",
+                "timing": {
+                  "within-date-range": {
+                    "start": "2026-12-23T00:00:00Z",
+                    "end": "2027-06-30T00:00:00Z"
+                  }
+                }
+              },
+              {
+                "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d5002",
+                "type": "milestone",
+                "title": "Cut over SPIRE/Vault roots and close DER-2026-01",
+                "timing": {
+                  "within-date-range": {
+                    "start": "2027-07-01T00:00:00Z",
+                    "end": "2027-12-31T00:00:00Z"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2002",
+        "title": "POAM-2026-02: ML-DSA-87 CMVP Boundary Migration",
+        "description": "Migrate ML-DSA-87 receipt and SLSA DSSE signing from RustCrypto ml-dsa to CMVP-validated AWS-LC FIPS provider once GA.",
+        "statement": "Moderate assurance tracking item; algorithm itself is FIPS 204 compliant.",
+        "status": "open",
+        "remediations": [
+          {
+            "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d4002",
+            "lifecycle": "planned",
+            "title": "Migrate ML-DSA-87 Signer to CMVP-Validated Module",
+            "description": "Track CMVP #5314 successor certificate listing for ML-DSA-87.",
+            "tasks": [
+              {
+                "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d5003",
+                "type": "milestone",
+                "title": "Track CMVP #5314 successor certificate listing",
+                "timing": {
+                  "within-date-range": {
+                    "start": "2026-12-23T00:00:00Z",
+                    "end": "2027-09-30T00:00:00Z"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2003",
+        "title": "POAM-2026-03: Zig / OpenSSL FIPS Provider Enclave Container Rollout",
+        "description": "Ensure production enclave container images ship configured OpenSSL FIPS provider for libdagger-zig and dagger-lb-zig -Dfips=true.",
+        "statement": "Low operational risk while primary TLS termination runs on dagger-lb-rs with --features fips.",
+        "status": "open",
+        "remediations": [
+          {
+            "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d4003",
+            "lifecycle": "planned",
+            "title": "Ship Configured OpenSSL FIPS Provider for Zig Targets",
+            "description": "Bundle and validate openssl.cnf FIPS provider in enclave container images hosting libdagger-zig / dagger-lb-zig.",
+            "tasks": [
+              {
+                "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d5004",
+                "type": "milestone",
+                "title": "Verify EVP_default_properties_is_fips_enabled()==1 in enclave image",
+                "timing": {
+                  "within-date-range": {
+                    "start": "2026-12-23T00:00:00Z",
+                    "end": "2027-03-31T00:00:00Z"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2004",
+        "title": "POAM-2026-04: Enclave Registry-Side ML-DSA-87 Image Signature Enforcement (CM-14)",
+        "description": "Enforce live registry-side ML-DSA-87 admission signature verification in the operator enclave registry (tracks SSP cm-14 partial status).",
+        "statement": "Moderate residual risk while offline build/manifest attestation verification runs via ckx-verify and OciLayoutStore.",
+        "status": "open",
+        "remediations": [
+          {
+            "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d4004",
+            "lifecycle": "planned",
+            "title": "Enable Registry-Side ML-DSA-87 Admission Enforcement",
+            "description": "Integrate live operator enclave registry admission hooks enforcing ML-DSA-87 image signatures.",
+            "tasks": [
+              {
+                "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d5005",
+                "type": "milestone",
+                "title": "Deploy and verify registry-side ML-DSA-87 admission gate",
+                "timing": {
+                  "within-date-range": {
+                    "start": "2026-12-25T00:00:00Z",
+                    "end": "2027-06-30T00:00:00Z"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "poam-items": [
+      {
+        "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d3001",
+        "title": "POAM-2026-01: Retire DER-2026-01 Transitional X.509 Derogation",
+        "description": "Transition all X.509 and OIDC verifier stacks to native ML-DSA-87 OIDs before expiry.",
+        "related-observations": [{ "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001" }],
+        "related-risks": [{ "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2001" }]
+      },
+      {
+        "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d3002",
+        "title": "POAM-2026-02: Migrate ML-DSA-87 Signer to CMVP-Validated Module",
+        "description": "Replace RustCrypto ml-dsa signing backend in libdagger-adapters/src/receipt.rs when CMVP-validated ML-DSA-87 lands in AWS-LC FIPS.",
+        "related-observations": [{ "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001" }],
+        "related-risks": [{ "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2002" }]
+      },
+      {
+        "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d3003",
+        "title": "POAM-2026-03: Ship Configured OpenSSL FIPS Provider for Zig Targets",
+        "description": "Bundle and validate openssl.cnf FIPS provider in enclave container images hosting libdagger-zig / dagger-lb-zig.",
+        "related-observations": [{ "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001" }],
+        "related-risks": [{ "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2003" }]
+      },
+      {
+        "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d3004",
+        "title": "POAM-2026-04: Enclave Registry-Side ML-DSA-87 Image Signature Enforcement (CM-14)",
+        "description": "Integrate live registry-side ML-DSA-87 image signature enforcement in the operator enclave registry.",
+        "related-observations": [{ "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001" }],
+        "related-risks": [{ "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2004" }]
+      }
+    ]
+  }
+}

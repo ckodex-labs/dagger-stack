@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CKODEX Dagger 1.0 — Air-Gapped WASM Verification Cockpit</title>
+  <style>
+    :root { color-scheme: dark; --bg: #0b1017; --card: #121a24; --line: #233246; --accent: #38bdf8; --ok: #22c55e; --bad: #ef4444; --fg: #e2e8f0; --muted: #94a3b8; }
+    body { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; background: var(--bg); color: var(--fg); padding: 24px; line-height: 1.45; }
+    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 14px; margin-bottom: 20px; }
+    h1 { font-size: 18px; margin: 0; }
+    .badge { padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: #0f172a; font-size: 12px; color: var(--accent); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+    h2 { font-size: 14px; margin: 0 0 10px; color: var(--accent); text-transform: uppercase; letter-spacing: 0.05em; }
+    button, select, input, textarea { font-family: inherit; font-size: 12px; background: #0b121c; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; }
+    button { cursor: pointer; background: #0c4a6e; border-color: #0284c7; }
+    button:hover { background: #0369a1; }
+    textarea { width: 100%; min-height: 120px; box-sizing: border-box; resize: vertical; }
+    pre { background: #080c12; border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow-x: auto; font-size: 11px; max-height: 260px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+    .status-ok { color: var(--ok); }
+    .status-bad { color: var(--bad); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>CKODEX Dagger 1.0 — In-Browser WASM Assurance &amp; Live Engine Cockpit</h1>
+    <div class="badge" id="kernel-badge">Loading wasm32-unknown-unknown kernel...</div>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <h2>1. Live Dagger Engine Job Runner</h2>
+      <p style="font-size:12px;color:var(--muted)">Query compiled inside WASM, executed via authenticated local session bridge (<code>/graphql</code>).</p>
+      <div class="row">
+        <button id="btn-live-version">Run query().version()</button>
+        <button id="btn-live-dir">Write &amp; Read Directory File</button>
+      </div>
+      <div class="row">
+        <input id="live-path" value="browser-wasm.txt" style="flex:1" />
+        <input id="live-contents" value="hello-from-wasm32" style="flex:2" />
+      </div>
+      <pre id="live-out">Ready.</pre>
+    </section>
+
+    <section class="card">
+      <h2>2. Embedded Microsoft Regorus (Zone Z0)</h2>
+      <div class="row">
+        <select id="rego-preset">
+          <option value="crypto-ok">CNSA 2.0 Crypto (Valid)</option>
+          <option value="crypto-tls12">CNSA 2.0 Violation (TLSv1.2)</option>
+          <option value="cdx-17-ok">Supply Chain (CycloneDX 1.7 + SPDX 2.3 Valid)</option>
+          <option value="cdx-15">Supply Chain Violation (CycloneDX 1.5)</option>
+          <option value="zone-bad">SPIFFE Escalation Violation</option>
+          <option value="scope-ok">Leased Scope (I1-I12 Valid)</option>
+          <option value="scope-quarantine-i9">Leased Scope Violation (I9 Quarantine)</option>
+          <option value="scope-derive-i1-i4">Leased Scope Violation (I1/I4 Derive)</option>
+        </select>
+        <button id="btn-eval-rego">Evaluate in WASM</button>
+      </div>
+      <textarea id="rego-input"></textarea>
+      <pre id="rego-out">Waiting for Rego evaluation...</pre>
+    </section>
+
+    <section class="card">
+      <h2>3. Offline ML-DSA-87 &amp; RFC 9162 Merkle Verifier</h2>
+      <p style="font-size:12px;color:var(--muted)">Load <code>artifacts/release/release-manifest.json</code> or <code>bundle.mldsa87.json</code> to verify offline inside V8.</p>
+      <div class="row">
+        <input type="file" id="bundle-file" accept=".json" />
+        <button id="btn-verify-bundle">Verify ML-DSA-87 Signature</button>
+      </div>
+      <textarea id="bundle-json" placeholder="Paste verify_mldsa87_bundle JSON payload..."></textarea>
+      <pre id="verify-out">Waiting for bundle...</pre>
+    </section>
+
+    <section class="card" style="grid-column: 1 / -1;">
+      <h2>4. Sovereign Trace &amp; Cache-Diff Studio (Offline WASM)</h2>
+      <p style="font-size:12px;color:var(--muted)">Critical-path analysis and semantic cache-miss root-cause attribution (zero external egress, zero WebSockets). Ingest traces via local OTLP/HTTP JSON (<code>POST /v1/traces</code>).</p>
+      <div class="row">
+        <select id="trace-preset">
+          <option value="input-cascade">Input Digest Change + Cascade Miss</option>
+          <option value="policy-epoch-rotation">Policy Epoch Rotation (CacheHit != ReuseAuthorized)</option>
+          <option value="leased-scope-quarantine">Leased Scope Quarantine (4 Truth Channels)</option>
+        </select>
+        <button id="btn-load-traces">Load Latest from /v1/traces</button>
+        <button id="btn-analyze-trace">Analyze Critical Path (WASM)</button>
+        <button id="btn-diff-traces">Diff Baseline vs Candidate (WASM)</button>
+        <button id="btn-inspect-scope">Inspect Leased Scope (4 Channels)</button>
+      </div>
+      <textarea id="trace-input" style="min-height:150px"></textarea>
+      <pre id="trace-out">Waiting for trace analysis...</pre>
+    </section>
+  </div>
+
+  <script type="module" src="./cockpit.mjs"></script>
+</body>
+</html>

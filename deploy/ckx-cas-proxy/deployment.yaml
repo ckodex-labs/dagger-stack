@@ -1,0 +1,209 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ckx-cas-proxy
+  namespace: dagger-lb-system
+  labels:
+    app.kubernetes.io/name: ckx-cas-proxy
+    ckodex.io/zone: Z3-sdks-services
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ckx-cas-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ckx-cas-proxy
+    spec:
+      serviceAccountName: ckx-cas-proxy
+      hostUsers: false
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: ckx-cas-proxy
+                topologyKey: kubernetes.io/hostname
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ckx-cas-proxy
+          image: registry.internal.corp/ckodex/ckx-cas-proxy:0.1.0@sha256:d781af0b42dc4c446047d8fd9fc5655a05473cadfdd16e7cb81e9503f88c3e84
+          args:
+            - "--listen"
+            - "0.0.0.0:8444"
+            - "--upstream"
+            - "registry.internal.corp:443"
+            - "--gate-addr"
+            - "127.0.0.1:9090"
+            - "--tls-ca"
+            - "/run/spire/svid/bundle.pem"
+            - "--tls-cert"
+            - "/run/spire/svid/tls.crt"
+            - "--tls-key"
+            - "/run/spire/svid/tls.key"
+            - "--tls-profile"
+            - "transitional"
+            - "--svid-reload-secs"
+            - "30"
+          env:
+            - name: DO_NOT_TRACK
+              value: "1"
+          ports:
+            - name: cnsa2-cas-mtls
+              containerPort: 8444
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "2"
+              memory: "2Gi"
+          readinessProbe:
+            tcpSocket:
+              port: cnsa2-cas-mtls
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: cnsa2-cas-mtls
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: spire-svid
+              mountPath: /run/spire/svid
+              readOnly: true
+        - name: ckodex-gate
+          image: registry.internal.corp/ckodex/ckodex-gate:0.1.0@sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646
+          args:
+            - "--listen"
+            - "127.0.0.1:9090"
+            - "--ca-bundle"
+            - "/run/spire/svid/bundle.pem"
+          env:
+            - name: DO_NOT_TRACK
+              value: "1"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "64Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 9090
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 9090
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: spire-svid
+              mountPath: /run/spire/svid
+              readOnly: true
+      volumes:
+        - name: spire-svid
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ckx-cas-proxy
+  namespace: dagger-lb-system
+spec:
+  type: ClusterIP
+  sessionAffinity: None
+  selector:
+    app.kubernetes.io/name: ckx-cas-proxy
+  ports:
+    - name: cnsa2-cas-mtls
+      port: 8444
+      targetPort: 8444
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ckx-cas-proxy-airgap-netpol
+  namespace: dagger-lb-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ckx-cas-proxy
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: dagger-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: dagger-engine
+      ports:
+        - protocol: TCP
+          port: 8444
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              ckodex.io/enclave-infra: "true"
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 4318
+        - protocol: TCP
+          port: 8200
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ckx-cas-proxy-pdb
+  namespace: dagger-lb-system
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ckx-cas-proxy

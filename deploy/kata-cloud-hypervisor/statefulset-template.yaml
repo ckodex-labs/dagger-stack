@@ -1,0 +1,165 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: dagger-engine-protected-rw
+  namespace: dagger-system
+  labels:
+    app.kubernetes.io/name: dagger-engine
+    ckodex.io/pool: protected-rw
+spec:
+  serviceName: dagger-engine-protected-rw
+  replicas: 4
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dagger-engine
+      ckodex.io/pool: protected-rw
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dagger-engine
+        ckodex.io/pool: protected-rw
+    spec:
+      runtimeClassName: kata-clh
+      serviceAccountName: dagger-engine-protected
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: dagger-engine
+                    ckodex.io/pool: protected-rw
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: dagger-engine
+          image: registry.internal.corp/dagger/engine-fips:v1.0.0-beta.32@sha256:ac2122a679df84de06ab841a92a4255580e6b1262538a8b684b3087b4c483ee3
+          args:
+            - "--addr"
+            - "tls://0.0.0.0:1234"
+            - "--tlscert=/run/spire/svid/tls.crt"
+            - "--tlskey=/run/spire/svid/tls.key"
+            - "--tlscacert=/run/spire/svid/bundle.pem"
+          env:
+            - name: GODEBUG
+              value: "fips140=only"
+            - name: DO_NOT_TRACK
+              value: "1"
+            - name: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
+              value: "https://otel-collector.internal.corp:4318/v1/metrics"
+            - name: OTEL_EXPORTER_OTLP_METRICS_PROTOCOL
+              value: "http/protobuf"
+            - name: OTEL_METRIC_EXPORT_INTERVAL
+              value: "60000"
+            - name: CKX_OCI_BINARY
+              value: "/usr/local/bin/ckx-oci"
+            - name: CKX_TRUST_KEY_FILE
+              value: "/run/ckx-custody-root/root.pub"
+            - name: CKX_DAGGER_SIGNER_SOCKET
+              value: "/run/ckx-custody/lease-signerd.sock"
+            - name: CKX_WITNESS_SIGNER_SOCKET
+              value: "/run/ckx-custody/witness-signerd.sock"
+            - name: CKX_LEDGER_FILE
+              value: "/run/ckx-custody/dagger-ledger.jsonl"
+          securityContext:
+            # Isolated inside Kata Cloud Hypervisor guest VM kernel (SC-39)
+            privileged: true
+          ports:
+            - name: tls-grpc
+              containerPort: 1234
+          resources:
+            requests:
+              cpu: "2"
+              memory: "4Gi"
+            limits:
+              cpu: "8"
+              memory: "16Gi"
+          readinessProbe:
+            tcpSocket:
+              port: tls-grpc
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: tls-grpc
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          volumeMounts:
+            - name: engine-config
+              mountPath: /etc/dagger/engine.json
+              subPath: engine.json
+              readOnly: true
+            - name: engine-config
+              mountPath: /etc/dagger/engine.toml
+              subPath: engine.toml
+              readOnly: true
+            - name: corp-ca
+              mountPath: /usr/local/share/ca-certificates/corp-root-ca.crt
+              subPath: corp-root-ca.pem
+              readOnly: true
+            - name: spire-svid
+              mountPath: /run/spire/svid
+              readOnly: true
+            - name: ckx-runtime-bins
+              mountPath: /usr/local/bin/runc
+              subPath: ckx-dagger-shim
+              readOnly: true
+            - name: ckx-runtime-bins
+              mountPath: /usr/bin/crun
+              subPath: ckx-dagger-shim
+              readOnly: true
+            - name: ckx-runtime-bins
+              mountPath: /usr/local/bin/ckx-oci
+              subPath: ckx-oci
+              readOnly: true
+            - name: ckx-custody-public
+              mountPath: /run/ckx-custody-root
+              readOnly: true
+            - name: ckx-custody
+              mountPath: /run/ckx-custody
+            - name: nvme-cache
+              mountPath: /var/lib/dagger
+      volumes:
+        - name: engine-config
+          configMap:
+            name: dagger-engine-config
+        - name: corp-ca
+          configMap:
+            name: corp-root-ca
+        - name: spire-svid
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true
+        - name: ckx-runtime-bins
+          hostPath:
+            path: /opt/ckodex/bin
+            type: Directory
+        - name: ckx-custody-public
+          hostPath:
+            path: /run/ckx-custody/public
+            type: Directory
+        - name: ckx-custody
+          hostPath:
+            path: /run/ckx-custody/protected-rw
+            type: DirectoryOrCreate
+  volumeClaimTemplates:
+    - metadata:
+        name: nvme-cache
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: local-nvme-xfs
+        resources:
+          requests:
+            storage: 200Gi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: dagger-engine-protected-rw-pdb
+  namespace: dagger-system
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dagger-engine
+      ckodex.io/pool: protected-rw

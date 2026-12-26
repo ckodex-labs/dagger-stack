@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Five isolated trust zones converge on one audited C11 choke point</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #FFFFFF;
+    color: #111111;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+  .canvas {
+    width: 960px;
+    height: 640px;
+    margin: 0 auto;
+    padding: 22px 32px 14px;
+    background: #FFFFFF;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  h1 {
+    margin: 0 0 12px;
+    font-size: 19px;
+    font-weight: 650;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+    color: #111111;
+  }
+  svg {
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    max-height: 100%;
+    display: block;
+    flex: 1 1 auto;
+  }
+  .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  .halo {
+    paint-order: stroke;
+    stroke: #FFFFFF;
+    stroke-width: 4px;
+    stroke-linejoin: round;
+  }
+  @media (max-width: 980px) {
+    .canvas {
+      width: 100%;
+      height: auto;
+      padding: 20px;
+    }
+  }
+</style>
+</head>
+<body>
+<main class="canvas">
+  <h1>Five isolated trust zones converge on one audited C11 choke point</h1>
+  <svg viewBox="0 0 888 552" role="img" aria-label="Trust zone cutaway showing Z0 normative specs, Z3 zero-crypto SDKs converging on the Z2 C11 choke point, the separate WASM offline branch, Z3 L7 control plane with fail-closed ckodex-gate, and Z4 Kata microVM enclave pools running on Z1 runtime substrate.">
+    <defs>
+      <marker id="arr-dark" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M1 1.5L8.5 5L1 8.5z" fill="#111111"/>
+      </marker>
+      <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M1 1.5L8.5 5L1 8.5z" fill="#0F5C6E"/>
+      </marker>
+      <marker id="arr-ochre" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M1 1.5L8.5 5L1 8.5z" fill="#B45309"/>
+      </marker>
+      <marker id="arr-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M1 1.5L8.5 5L1 8.5z" fill="#575B5F"/>
+      </marker>
+    </defs>
+
+    <!-- Z0: Normative Contracts -->
+    <rect x="16" y="14" width="856" height="66" fill="#F8F9FA" stroke="#D8DCE0" stroke-width="1"/>
+    <line x1="16" y1="14" x2="16" y2="80" stroke="#111111" stroke-width="2.5"/>
+    <text x="32" y="40" font-size="13" font-weight="650" fill="#111111">Z0 Normative contracts</text>
+    <text x="32" y="60" font-size="11.5" fill="#575B5F" class="mono">specs/</text>
+
+    <line x1="230" y1="26" x2="230" y2="68" stroke="#D8DCE0" stroke-width="1"/>
+    <text x="248" y="40" font-size="12" font-weight="600" fill="#111111" class="mono">dagger.h</text>
+    <text x="248" y="59" font-size="11.5" fill="#575B5F">LIBDAGGER_1.1, 32 C11 exports</text>
+
+    <line x1="456" y1="26" x2="456" y2="68" stroke="#D8DCE0" stroke-width="1"/>
+    <text x="474" y="40" font-size="12" font-weight="600" fill="#111111">Formal proofs</text>
+    <text x="474" y="59" font-size="11.5" fill="#575B5F">Lean 4 37/37, Z3 10/10, 9 pinned files</text>
+
+    <line x1="704" y1="26" x2="704" y2="68" stroke="#D8DCE0" stroke-width="1"/>
+    <text x="722" y="40" font-size="12" font-weight="600" fill="#111111">OPA/Rego policy</text>
+    <text x="722" y="59" font-size="11.5" fill="#575B5F">18/18 tests, CNSA 2.0</text>
+
+    <!-- Downward normative constraint arrows (dashed) -->
+    <line x1="160" y1="80" x2="160" y2="108" stroke="#575B5F" stroke-width="1" stroke-dasharray="3 3" marker-end="url(#arr-muted)"/>
+    <line x1="639" y1="80" x2="639" y2="232" stroke="#575B5F" stroke-width="1" stroke-dasharray="3 3"/>
+    <line x1="639" y1="232" x2="629" y2="232" stroke="#575B5F" stroke-width="1" marker-end="url(#arr-muted)"/>
+    <line x1="756" y1="80" x2="756" y2="108" stroke="#575B5F" stroke-width="1" stroke-dasharray="3 3" marker-end="url(#arr-muted)"/>
+    <text x="646" y="99" font-size="10.5" fill="#575B5F" class="halo">Normative rules</text>
+
+    <!-- Z3: Polyglot SDKs (left) -->
+    <text x="16" y="122" font-size="12.5" font-weight="650" fill="#111111">Z3 Zero-crypto SDKs</text>
+    <text x="150" y="122" font-size="11" fill="#575B5F" class="mono">sdks/</text>
+    <line x1="16" y1="129" x2="626" y2="129" stroke="#D8DCE0" stroke-width="1"/>
+
+    <!-- 6 native SDKs -->
+    <rect x="16" y="140" width="94" height="36" fill="#FFFFFF" stroke="#D8DCE0" stroke-width="1"/>
+    <text x="63" y="162" text-anchor="middle" font-size="11.5" font-weight="550" fill="#111111">Rust</text>
+
+    <rect x="118" y="140" width="94" height="36" fill="#FFFFFF" stroke="#D8DCE0" stroke-width="1"/>
+    <text x="165" y="162" text-anchor="middle" font-size="11.5" font-weight="550" fill="#111111">Zig</text>
+
+    <rect x="220" y="140" width="94" height="36" fill="#FFFFFF" stroke="#D8DCE0" stroke-width="1"/>
+    <text x="267" y="162" text-anchor="middle" font-size="11.5" font-weight="550" fill="#111111">Go purego</text>
+
+    <rect x="322" y="140" width="94" height="36" fill="#FFFFFF" stroke="#D8DCE0" stroke-width="1"/>
+    <text x="369" y="162" text-anchor="middle" font-size="11.5" font-weight="550" fill="#111111">Swift 6</text>
+
+    <rect x="424" y="140" width="94" height="36" fill="#FFFFFF" stroke="#D8DCE0" stroke-width="1"/>
+    <text x="471" y="162" text-anchor="middle" font-size="11.5" font-weight="550" fill="#111111">C# .NET</text>
+
+    <rect x="526" y="140" width="100" height="36" fill="#FFFFFF" stroke="#D8DCE0" stroke-width="1"/>
+    <text x="576" y="162" text-anchor="middle" font-size="11.5" font-weight="550" fill="#111111">Python CFFI</text>
+
+    <!-- Collector rail from 6 native SDKs into Z2 -->
+    <line x1="63" y1="176" x2="63" y2="188" stroke="#0F5C6E" stroke-width="1.2"/>
+    <line x1="165" y1="176" x2="165" y2="188" stroke="#0F5C6E" stroke-width="1.2"/>
+    <line x1="267" y1="176" x2="267" y2="188" stroke="#0F5C6E" stroke-width="1.2"/>
+    <line x1="369" y1="176" x2="369" y2="188" stroke="#0F5C6E" stroke-width="1.2"/>
+    <line x1="471" y1="176" x2="471" y2="188" stroke="#0F5C6E" stroke-width="1.2"/>
+    <line x1="576" y1="176" x2="576" y2="188" stroke="#0F5C6E" stroke-width="1.2"/>
+    <line x1="63" y1="188" x2="576" y2="188" stroke="#0F5C6E" stroke-width="1.2"/>
+    <line x1="321" y1="188" x2="321" y2="206" stroke="#0F5C6E" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+
+    <!-- Separate WASM offline lane (right, ochre accent) -->
+    <text x="652" y="122" font-size="12.5" font-weight="650" fill="#B45309">Offline WASM branch</text>
+    <line x1="652" y1="129" x2="872" y2="129" stroke="#B45309" stroke-width="1"/>
+    <rect x="652" y="140" width="220" height="148" fill="#FFFDF9" stroke="#B45309" stroke-width="1.25" stroke-dasharray="4 3"/>
+    <text x="668" y="164" font-size="12" font-weight="650" fill="#111111">wasm-browser cockpit</text>
+    <text x="668" y="182" font-size="11" fill="#575B5F" class="mono">wasm32-unknown-unknown</text>
+    <line x1="668" y1="194" x2="856" y2="194" stroke="#E8DCCB" stroke-width="1"/>
+    <text x="668" y="213" font-size="11.5" fill="#111111">Standalone kernel (2.03 MB)</text>
+    <text x="668" y="231" font-size="11" fill="#575B5F">forbid(unsafe_code), zero network</text>
+    <text x="668" y="249" font-size="11" fill="#575B5F">regorus 0.15.0 + ml-dsa 0.1.3</text>
+    <text x="668" y="272" font-size="11" font-weight="600" fill="#B45309">Does not bind the C ABI</text>
+
+    <!-- Z2: Focal Choke Point -->
+    <rect x="16" y="209" width="610" height="79" fill="#EEF5F7" stroke="#0F5C6E" stroke-width="1.8"/>
+    <text x="32" y="232" font-size="13" font-weight="650" fill="#0F5C6E">Z2 Cryptographic choke point (LIBDAGGER_1.1)</text>
+    <text x="32" y="249" font-size="11" fill="#575B5F" class="mono">client-core/</text>
+
+    <line x1="210" y1="255" x2="210" y2="278" stroke="#BDD6DC" stroke-width="1"/>
+    <text x="32" y="272" font-size="11.5" font-weight="600" fill="#111111">libdagger-ffi</text>
+    <text x="112" y="272" font-size="11" fill="#575B5F">AWS-LC #5314</text>
+
+    <text x="226" y="272" font-size="11.5" font-weight="600" fill="#111111">libdagger-zig</text>
+    <text x="312" y="272" font-size="11" fill="#575B5F">OpenSSL 3.5+</text>
+
+    <line x1="408" y1="255" x2="408" y2="278" stroke="#BDD6DC" stroke-width="1"/>
+    <text x="422" y="272" font-size="11" fill="#111111">TLS 1.3 + ML-KEM-1024, ML-DSA-87</text>
+
+    <!-- Z2 -> Z3 L7 control plane arrow -->
+    <line x1="254" y1="288" x2="254" y2="322" stroke="#0F5C6E" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+    <text x="266" y="309" font-size="10.5" fill="#0F5C6E" class="halo">mTLS + x-ckx-lease-id</text>
+
+    <!-- Z3: L7 Control Plane -->
+    <text x="16" y="336" font-size="12.5" font-weight="650" fill="#111111">Z3 L7 control plane</text>
+    <text x="148" y="336" font-size="11" fill="#575B5F" class="mono">services/</text>
+    <line x1="16" y1="343" x2="872" y2="343" stroke="#D8DCE0" stroke-width="1"/>
+
+    <!-- dagger-lb -->
+    <rect x="16" y="355" width="236" height="48" fill="#FFFFFF" stroke="#111111" stroke-width="1.2"/>
+    <text x="30" y="376" font-size="12" font-weight="650" fill="#111111">dagger-lb-rs / dagger-lb-zig</text>
+    <text x="30" y="393" font-size="11" fill="#575B5F">Session-affine L7 mTLS proxy</text>
+
+    <!-- arrow dagger-lb -> ckodex-gate -->
+    <line x1="252" y1="379" x2="294" y2="379" stroke="#111111" stroke-width="1.2" marker-end="url(#arr-dark)"/>
+
+    <!-- ckodex-gate -->
+    <rect x="297" y="355" width="218" height="48" fill="#F8F9FA" stroke="#0F5C6E" stroke-width="1.3"/>
+    <text x="311" y="376" font-size="12" font-weight="650" fill="#111111">ckodex-gate</text>
+    <text x="311" y="393" font-size="10.5" fill="#575B5F">Fail-closed unknown/revoked lease</text>
+
+    <!-- ckx-cas-proxy -->
+    <rect x="530" y="355" width="138" height="48" fill="#FFFFFF" stroke="#D8DCE0" stroke-width="1"/>
+    <text x="544" y="376" font-size="12" font-weight="600" fill="#111111">ckx-cas-proxy</text>
+    <text x="544" y="393" font-size="11" fill="#575B5F">SHA-384 cache</text>
+
+    <!-- ckx-agent-sandbox -->
+    <rect x="684" y="355" width="188" height="48" fill="#FFFDF9" stroke="#B45309" stroke-width="1.3"/>
+    <text x="698" y="376" font-size="12" font-weight="650" fill="#111111">ckx-agent-sandbox</text>
+    <text x="698" y="393" font-size="11" fill="#575B5F">Untrusted agent airlock</text>
+
+    <!-- Pool-scoped NetworkPolicy routing arrows -->
+    <path d="M100 403 L100 426 L146 426 L146 442" fill="none" stroke="#0F5C6E" stroke-width="1.4" marker-end="url(#arr-teal)"/>
+    <path d="M170 403 L170 426 L444 426 L444 442" fill="none" stroke="#0F5C6E" stroke-width="1.4" marker-end="url(#arr-teal)"/>
+    <line x1="778" y1="403" x2="778" y2="442" stroke="#B45309" stroke-width="1.4" marker-end="url(#arr-ochre)"/>
+    <text x="306" y="421" text-anchor="middle" font-size="10.5" fill="#0F5C6E" class="halo">NetworkPolicy TCP 1234</text>
+    <text x="778" y="427" text-anchor="middle" font-size="10.5" fill="#B45309" class="halo">TCP 1234 only</text>
+
+    <!-- Z4 Enclave Engine Pools -->
+    <rect x="16" y="445" width="276" height="42" fill="#FFFFFF" stroke="#0F5C6E" stroke-width="1.2"/>
+    <text x="30" y="465" font-size="12" font-weight="650" fill="#111111">protected-rw pool</text>
+    <text x="30" y="480" font-size="10.5" fill="#575B5F">Z4 Kata CLH StatefulSet, main CI</text>
+
+    <rect x="306" y="445" width="276" height="42" fill="#FFFFFF" stroke="#0F5C6E" stroke-width="1.2"/>
+    <text x="320" y="465" font-size="12" font-weight="650" fill="#111111">isolated-pr-ro pool</text>
+    <text x="320" y="480" font-size="10.5" fill="#575B5F">Z4 Kata CLH StatefulSet, PR read-only</text>
+
+    <rect x="596" y="445" width="276" height="42" fill="#FFFDF9" stroke="#B45309" stroke-width="1.2"/>
+    <text x="610" y="465" font-size="12" font-weight="650" fill="#111111">untrusted-sandbox pool</text>
+    <text x="610" y="480" font-size="10.5" fill="#575B5F">Z4 Kata CLH StatefulSet, isolated</text>
+
+    <!-- Z1 Runtime Substrate -->
+    <rect x="16" y="497" width="856" height="48" fill="#F5F5F7" stroke="#D8DCE0" stroke-width="1"/>
+    <line x1="16" y1="497" x2="872" y2="497" stroke="#111111" stroke-width="1.5"/>
+    <text x="32" y="518" font-size="12" font-weight="650" fill="#111111">Z1 Runtime substrate</text>
+    <text x="32" y="535" font-size="10.5" fill="#575B5F" class="mono">runtime/</text>
+    <text x="200" y="517" font-size="11.2" fill="#111111">Kata kata-clh microVM, read-only ckx-dagger-shim (/usr/bin/crun, /usr/local/bin/runc), ckx-zygote UDS</text>
+    <text x="200" y="535" font-size="10.8" fill="#575B5F">CapEff=0, CapBnd=0, NoNewPrivs=1, Seccomp=2, default-deny air-gap egress</text>
+  </svg>
+</main>
+</body>
+</html>

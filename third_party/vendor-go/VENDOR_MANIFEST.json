@@ -1,0 +1,18 @@
+{
+  "ci_modules": [
+    "rust-ci",
+    "zig-ci",
+    "build-fips",
+    "verify-parity",
+    "release-bundle",
+    "parity-watch"
+  ],
+  "ci_modules_zero_external_deps": true,
+  "go_version": "1.27.5",
+  "gofips140": "v1.26.0",
+  "schema": "ckodex.dmz.vendor-go-manifest.v1",
+  "sdks_go_purego_checksums": [
+    "github.com/ebitengine/purego v0.11.2 h1:WWiTx8rD8zYdOwSj8O/NiNbsOvSAgJMTlyV1XlbUSeU=",
+    "github.com/ebitengine/purego v0.11.2/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ="
+  ]
+}

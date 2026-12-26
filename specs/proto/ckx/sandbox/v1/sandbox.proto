@@ -1,0 +1,130 @@
+syntax = "proto3";
+
+package ckx.sandbox.v1;
+
+option go_package = "github.com/ckodex-labs/dagger-stack/gen/ckx/sandbox/v1;sandboxv1";
+
+message AgentBudget {
+  uint32 max_steps = 1;
+  uint64 max_wall_secs = 2;
+  uint32 max_checkpoints = 3;
+  uint32 max_branches = 4;
+  uint64 max_output_bytes = 5;
+  uint32 max_cpu_millicores = 6;
+  uint32 max_memory_mib = 7;
+}
+
+message AgentSandboxPolicy {
+  repeated string allowed_base_images = 1;
+  bool allow_network = 2;
+  bool forbid_dagger_in_dagger = 3;
+  bool forbid_insecure_root_capabilities = 4;
+  repeated string allowed_command_prefixes = 5;
+  repeated string denied_command_patterns = 6;
+  string writable_workspace_prefix = 7;
+  AgentBudget budget = 8;
+}
+
+message AgentCheckpoint {
+  string checkpoint_id = 1;
+  string parent_checkpoint_id = 2;
+  string branch_name = 3;
+  uint32 step_index = 4;
+  repeated string command = 5;
+  string working_dir = 6;
+  string container_id_digest_sha384 = 7;
+  string stdout_sha384 = 8;
+  string stderr_sha384 = 9;
+  int32 exit_code = 10;
+  uint64 created_at_unix_s = 11;
+  string checkpoint_sha384 = 12;
+}
+
+message CreateSessionRequest {
+  string session_id = 1;
+  string base_image_ref = 2;
+  string signed_lease_json = 3;
+  AgentSandboxPolicy policy = 4;
+  uint64 now_unix_s = 5;
+}
+
+message CreateSessionResponse {
+  string session_id = 1;
+  string active_branch = 2;
+  string genesis_checkpoint_id = 3;
+  string operational_mode = 4;
+}
+
+message ExecStepRequest {
+  string session_id = 1;
+  repeated string argv = 2;
+  string working_dir = 3;
+  uint64 now_unix_s = 4;
+}
+
+message ExecStepResponse {
+  string checkpoint_id = 1;
+  string checkpoint_sha384 = 2;
+  string branch_name = 3;
+  uint32 step_index = 4;
+  int32 exit_code = 5;
+  string stdout = 6;
+  string stderr = 7;
+  string merkle_root_sha384 = 8;
+  string gate_signature_hex = 9;
+}
+
+message ForkBranchRequest {
+  string session_id = 1;
+  string branch_name = 2;
+  string from_checkpoint_id = 3;
+}
+
+message ForkBranchResponse {
+  string branch_name = 1;
+  string head_checkpoint_id = 2;
+}
+
+message RewindSessionRequest {
+  string session_id = 1;
+  string checkpoint_id = 2;
+}
+
+message RewindSessionResponse {
+  string branch_name = 1;
+  string checkpoint_id = 2;
+  string checkpoint_sha384 = 3;
+}
+
+message ReplaySessionRequest {
+  string session_id = 1;
+}
+
+message ReplaySessionResponse {
+  string session_id = 1;
+  string active_branch = 2;
+  map<string, string> branches = 3;
+  uint32 total_steps = 4;
+  string lifecycle = 5;
+  bool dag_integrity_verified = 6;
+  repeated AgentCheckpoint checkpoints = 7;
+}
+
+message QuarantineSessionRequest {
+  string session_id = 1;
+  string reason = 2;
+}
+
+message QuarantineSessionResponse {
+  string operational_mode = 1;
+  bool quarantined = 2;
+}
+
+service AgentSandboxService {
+  rpc CreateSession(CreateSessionRequest) returns (CreateSessionResponse);
+  rpc ExecStep(ExecStepRequest) returns (ExecStepResponse);
+  rpc ForkBranch(ForkBranchRequest) returns (ForkBranchResponse);
+  rpc RewindSession(RewindSessionRequest) returns (RewindSessionResponse);
+  rpc ReplaySession(ReplaySessionRequest) returns (ReplaySessionResponse);
+  rpc QuarantineSession(QuarantineSessionRequest) returns (QuarantineSessionResponse);
+}

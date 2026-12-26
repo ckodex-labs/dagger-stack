@@ -1,0 +1,87 @@
+{
+  "assessment-plan": {
+    "uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6bf001",
+    "metadata": {
+      "title": "ckodex-dagger-platform Security Assessment Plan (FedRAMP High / CNSA 2.0 / SLSA L3)",
+      "last-modified": "2026-12-24T19:30:00-05:00",
+      "version": "1.0.0",
+      "oscal-version": "1.2.3"
+    },
+    "import-ssp": {
+      "href": "../ssp/ckodex-dagger-ssp-oscal.json"
+    },
+    "local-definitions": {
+      "activities": [
+        {
+          "uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6ba001",
+          "title": "Offline Normative, Formal, Crypto, Zero-Debt & OSCAL Verification",
+          "description": "Execute `make verify` covering schema-diff-test, sdk-coverage, formal (Lean 4 + Z3), negative-tamper, audit-cnsa2, zero-debt, fips-audit, slsa-verify, sbom-audit (sbom-tools CycloneDX 1.7 + OSCAL 1.2.3), oscal-check, buf lint, OPA test, validate-manifests, dmz-stage, and json-check.",
+          "props": [{ "name": "method", "value": "TEST" }]
+        },
+        {
+          "uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6ba002",
+          "title": "Live FIPS 140-3 Build & POST Verification",
+          "description": "Execute `make test-fips` verifying AWS-LC FIPS v3 (CMVP #5314) live try_fips_mode() / fips_version() across all Rust crypto crates and services plus Zig -Dfips=true builds.",
+          "props": [{ "name": "method", "value": "TEST" }]
+        },
+        {
+          "uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6ba003",
+          "title": "7-SDK Universal C11 ABI Regression & Adversarial Testing",
+          "description": "Execute `make test-all`, `make test-csharp-sdk`, and `make test-python-sdk` proving parity across Rust and Zig shared libraries.",
+          "props": [{ "name": "method", "value": "TEST" }]
+        },
+        {
+          "uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6ba004",
+          "title": "Bare-Metal Linux MicroVM & Runtime Isolation Stress Suite",
+          "description": "Execute Tiers 1-4 on linux-dev verifying live engine:v1.0.0-beta.32 with ckx-dagger-shim, CapEff=0, NoNewPrivs=1, Seccomp=2, Dagger-in-Dagger blocking, and breakout quarantine.",
+          "props": [{ "name": "method", "value": "TEST" }]
+        }
+      ]
+    },
+    "reviewed-controls": {
+      "control-selections": [
+        {
+          "include-all": {}
+        }
+      ]
+    },
+    "assessment-subjects": [
+      {
+        "type": "component",
+        "include-all": {}
+      }
+    ],
+    "tasks": [
+      {
+        "uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6bc001",
+        "type": "action",
+        "title": "Execute Offline Verification & Compliance Gates",
+        "associated-activities": [
+          {
+            "activity-uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6ba001",
+            "subjects": [{ "type": "component", "include-all": {} }]
+          },
+          {
+            "activity-uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6ba002",
+            "subjects": [{ "type": "component", "include-all": {} }]
+          },
+          {
+            "activity-uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6ba003",
+            "subjects": [{ "type": "component", "include-all": {} }]
+          }
+        ]
+      },
+      {
+        "uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6bc002",
+        "type": "action",
+        "title": "Execute Bare-Metal Linux Runtime Stress Verification",
+        "associated-activities": [
+          {
+            "activity-uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6ba004",
+            "subjects": [{ "type": "component", "include-all": {} }]
+          }
+        ]
+      }
+    ]
+  }
+}

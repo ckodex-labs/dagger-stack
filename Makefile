@@ -1,0 +1,292 @@
+RELEASE_VERSION ?= $(shell tr -d '[:space:]' < RELEASE_VERSION)
+OPA ?= $(shell if [ -x /opt/homebrew/bin/opa ]; then echo /opt/homebrew/bin/opa; else command -v opa; fi)
+CKX_VERIFY = cargo run --offline --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml --
+WINDOWS_TARGET ?= x86_64-pc-windows-gnu
+WINDOWS_FIPS ?= 0
+WINDOWS_PROFILE ?= $(if $(filter 1,$(WINDOWS_FIPS)),release,debug)
+WIN_TARGET_DIR ?= $(CURDIR)/.win-target
+WIN_OUT_DIR ?= $(CURDIR)/artifacts/windows-x86_64
+WIN_CARGO_ENV = AWS_LC_SYS_PREBUILT_NASM=1
+WIN_FIPS_FLAGS = $(if $(filter 1,$(WINDOWS_FIPS)),--features fips,)
+WIN_CARGO_FLAGS = --offline --locked --target $(WINDOWS_TARGET) --target-dir $(WIN_TARGET_DIR) $(if $(filter release,$(WINDOWS_PROFILE)),--release,) $(WIN_FIPS_FLAGS)
+WIN_PROFILE_DIR = $(if $(filter release,$(WINDOWS_PROFILE)),release,debug)
+
+export CARGO_NET_OFFLINE := true
+export CARGO_NET_GIT_FETCH_WITH_CLI := false
+export DO_NOT_TRACK := 1
+export DOTNET_CLI_TELEMETRY_OPTOUT := 1
+export DOTNET_NOLOGO := 1
+export SBOM_TOOLS_OFFLINE := 1
+AIRGAP_STANDALONE ?= 0
+SIBLING_LIBCONTAINER := $(wildcard ../ckodex-libcontainer/crates/ckx-container/Cargo.toml)
+SIBLING_ZIG_SDK := $(wildcard ../ckodex-dagger-sdk-zig/dagger.zig/sdk/lib/build.zig)
+STANDALONE_MODE := $(if $(filter 1,$(AIRGAP_STANDALONE)),1,$(if $(SIBLING_LIBCONTAINER),0,1))
+RUST_CORE_WORKSPACES := client-core/rust client-core/codegen/dagger-cabi-gen sdks/rust/dagger-client services/ckodex-gate services/dagger-lb-rs services/ckx-cas-proxy services/ckx-agent-sandbox services/ckx-dagger ci/ssdlc-pipeline ci/ckx-verify sdks/wasm-browser/kernel
+RUST_WORKSPACES := $(if $(filter 1,$(STANDALONE_MODE)),$(RUST_CORE_WORKSPACES),runtime/rust $(RUST_CORE_WORKSPACES))
+
+.PHONY: verify lint test-all test-fips scrutiny-bundle publish-audit airgap-bundle test-python-sdk test-csharp-sdk build-windows parity-check parity-live parity-live-python parity-live-csharp parity-sync release-dogfood release-gates freeze-manifest sbom-audit sdk-audit sdk-bench sdk-package dogfood-ci module-package rust-qualify clean
+
+verify:
+	cd ci/ckx-verify && cargo build --offline --locked
+	$(CKX_VERIFY) schema-diff-test
+	$(CKX_VERIFY) sdk-coverage
+	$(CKX_VERIFY) formal
+	$(CKX_VERIFY) negative-tamper
+	$(CKX_VERIFY) audit-cnsa2
+	$(CKX_VERIFY) fips-audit
+	$(CKX_VERIFY) slsa-verify
+	$(CKX_VERIFY) sbom-audit
+	$(CKX_VERIFY) oscal-check
+	$(CKX_VERIFY) publish-audit
+	$(CKX_VERIFY) zero-debt
+	(cd specs/proto && buf lint)
+	$(OPA) test -v specs/policy
+	$(CKX_VERIFY) validate-manifests --strict-enclave-release
+	$(CKX_VERIFY) dmz-stage --check --strict-enclave-release
+	$(CKX_VERIFY) json-check
+
+lint:
+	@if [ "$(STANDALONE_MODE)" = "1" ]; then \
+		echo "note: standalone mode active (skipping runtime/rust; requires sibling ../ckodex-libcontainer)"; \
+	fi
+	@for ws in $(RUST_WORKSPACES); do \
+		echo "fmt+clippy $$ws"; \
+		(cd "$$ws" && cargo fmt --check && cargo clippy --offline --locked --all-targets -- -D warnings) || exit 1; \
+	done
+	@if command -v cargo-deny >/dev/null 2>&1; then \
+		for ws in $(RUST_WORKSPACES); do \
+			echo "cargo-deny $$ws"; \
+			(cd "$$ws" && cargo deny --offline check --config "$(CURDIR)/deny.toml" advisories bans licenses >/dev/null) || exit 1; \
+		done; \
+	fi
+	@for zp in client-core/zig/libdagger-zig services/dagger-lb-zig sdks/zig; do \
+		echo "zig fmt --check $$zp"; \
+		(cd "$$zp" && zig fmt --check build.zig src/) || exit 1; \
+	done
+	@unfmt="$$(gofmt -l sdks/go-purego ci/modules)"; test -z "$$unfmt" || { echo "gofmt drift: $$unfmt" >&2; exit 1; }
+	(cd sdks/go-purego && GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./...)
+	(cd sdks/go-purego && GOOS=windows GOARCH=amd64 GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./...)
+	(cd sdks/go-purego && tmpbin="$$(mktemp -t ckx-gopurego-win.XXXXXX)" && trap 'rm -f "$$tmpbin"' EXIT && GOOS=windows GOARCH=amd64 GOPROXY=off CGO_ENABLED=0 GOWORK=off go test -c -o "$$tmpbin" ./...)
+	@for mod in ci/modules/*; do \
+		echo "go vet $$mod"; \
+		(cd "$$mod" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./... && GOOS=windows GOARCH=amd64 GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./...) || exit 1; \
+	done
+	@for f in sdks/wasm-browser/web/dagger-wasm.mjs sdks/wasm-browser/web/cockpit.mjs sdks/wasm-browser/web/test_wasm_browser.mjs; do \
+		node --check "$$f" || exit 1; \
+	done
+	dotnet build sdks/csharp/src/Ckodex.Dagger/Ckodex.Dagger.csproj -c Release --verbosity quiet
+
+test-all: verify lint
+	@if [ "$(STANDALONE_MODE)" = "1" ]; then \
+		echo "note: standalone mode active (skipping runtime/rust tests; requires sibling ../ckodex-libcontainer)"; \
+	else \
+		(cd runtime/rust && cargo test --offline --locked); \
+	fi
+	cd client-core/rust && cargo test --offline --locked
+	cd client-core/rust && cargo build --offline --locked -p libdagger-ffi --target-dir target-cabi
+	cd client-core/codegen/dagger-cabi-gen && cargo test --offline --locked
+	cd client-core/zig/libdagger-zig && zig build && zig build test
+	cd sdks/rust/dagger-client && cargo test --offline --locked
+	@if [ "$(STANDALONE_MODE)" = "1" ] || [ -z "$(SIBLING_ZIG_SDK)" ]; then \
+		echo "note: standalone mode active (skipping sdks/zig tests; requires sibling ../ckodex-dagger-sdk-zig)"; \
+	else \
+		(cd sdks/zig && zig build test); \
+	fi
+	cd sdks/go-purego && GOPROXY=off CGO_ENABLED=0 GOWORK=off go test ./...
+	cd sdks/swift && swift test --filter testUniversalCabiParityOnRustAndZig
+	dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release
+	cd sdks/wasm-browser/kernel && cargo test --offline --locked && cargo build --offline --locked --target wasm32-unknown-unknown --release --target-dir target-wasm
+	node sdks/wasm-browser/web/test_wasm_browser.mjs
+	cd ci/ssdlc-pipeline && cargo test --offline --locked
+	cd ci/ckx-verify && cargo test --offline --locked
+	cd services/ckodex-gate && cargo test --offline --locked && cargo run --offline --locked -- --self-check
+	cd services/dagger-lb-rs && cargo test --offline --locked && cargo run --offline --locked -- --self-check
+	cd services/ckx-cas-proxy && cargo test --offline --locked && cargo run --offline --locked -- --self-check
+	cd services/ckx-agent-sandbox && cargo test --offline --locked && cargo run --offline --locked -- --self-check
+	cd services/ckx-dagger && cargo test --offline --locked && cargo run --offline --locked -- --self-check
+	cd services/dagger-lb-zig && zig build && zig build test && ./zig-out/bin/dagger-lb-zig --self-check
+	$(MAKE) -C specs/conformance/cabi-harness test-rust test-zig
+
+# Optional Python user SDK checks (not required by the zero-Python core platform)
+test-python-sdk:
+	python3 sdks/python-cffi/test_universal_cabi.py
+
+# Pure-BCL zero-NuGet C# (.NET) SDK regression & adversarial suite
+test-csharp-sdk:
+	dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release
+
+# Live FIPS 140-3 (AWS-LC FIPS v3 CMVP #5314) tests and isolated Zig -Dfips=true builds
+test-fips:
+	cd client-core/rust && cargo test --offline --locked --features fips
+	cd client-core/rust && cargo build --offline --locked -p libdagger-ffi --features fips --target-dir target-cabi-fips
+	cd sdks/rust/dagger-client && cargo test --offline --locked --features fips
+	@fips_lib="$$(find "$(CURDIR)/client-core/rust/target-cabi-fips/debug" -path '*/build/aws-lc-fips-sys/*' -name 'libaws_lc_fips_*_crypto.*' | head -n 1)"; \
+	fips_dep_dir="$$(dirname "$$fips_lib")"; \
+	if [ "$$(uname -s)" = Darwin ]; then \
+		cp "$$fips_lib" "$(CURDIR)/client-core/rust/target-cabi-fips/debug/"; \
+		install_name_tool -add_rpath @loader_path "$(CURDIR)/client-core/rust/target-cabi-fips/debug/liblibdagger_ffi.dylib" 2>/dev/null || true; \
+		ext=dylib; \
+	else \
+		ext=so; \
+	fi; \
+	LD_LIBRARY_PATH="$$fips_dep_dir" dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release -- --rust-lib "$(CURDIR)/client-core/rust/target-cabi-fips/debug/liblibdagger_ffi.$$ext" --require-live-fips
+	cd services/ckodex-gate && cargo test --offline --locked --features fips
+	cd services/dagger-lb-rs && cargo test --offline --locked --features fips
+	cd services/ckx-cas-proxy && cargo test --offline --locked --features fips
+	cd services/ckx-agent-sandbox && cargo test --offline --locked --features fips
+	cd services/ckx-dagger && cargo test --offline --locked --features fips
+	cd ci/ssdlc-pipeline && cargo test --offline --locked --features fips
+	cd client-core/zig/libdagger-zig && zig build -Dfips=true --prefix zig-out-fips && rm -rf zig-out-fips
+	cd services/dagger-lb-zig && zig build -Dfips=true --prefix zig-out-fips && rm -rf zig-out-fips
+
+# Self-contained air-gap assessor evidence bundle (OSCAL 1.2.3 + formal + CBOM + SHA384SUMS)
+scrutiny-bundle:
+	$(CKX_VERIFY) evidence-bundle --out artifacts/scrutiny-bundle
+	$(CKX_VERIFY) evidence-bundle --verify artifacts/scrutiny-bundle
+	(cd artifacts/scrutiny-bundle && shasum -a 384 -c SHA384SUMS >/dev/null)
+	@echo "SCRUTINY BUNDLE VERIFIED -> $(CURDIR)/artifacts/scrutiny-bundle"
+
+# Cross-compile Windows PE32+ binaries (.dll/.a/.exe) via cargo-zigbuild.
+# Excludes runtime/rust/ckx-zygote (Linux/Unix-only AF_UNIX OCI runtime shim).
+build-windows:
+	@command -v cargo-zigbuild >/dev/null 2>&1 || { echo "error: cargo-zigbuild not found on PATH" >&2; exit 1; }
+	@command -v zig >/dev/null 2>&1 || { echo "error: zig not found on PATH" >&2; exit 1; }
+	@if [ "$(WINDOWS_PROFILE)" = "release" ] && [ "$(WINDOWS_FIPS)" != "1" ]; then \
+		echo "error: refusing non-FIPS Windows release build (libdagger_ffi.dll fails closed without FIPS). Pass WINDOWS_FIPS=1 or WINDOWS_PROFILE=debug." >&2; \
+		exit 1; \
+	fi
+	@rm -rf "$(WIN_OUT_DIR)" && mkdir -p "$(WIN_OUT_DIR)"
+	cd client-core/rust && $(WIN_CARGO_ENV) cargo zigbuild $(WIN_CARGO_FLAGS) -p libdagger-ffi
+	cd sdks/rust/dagger-client && $(WIN_CARGO_ENV) cargo zigbuild $(WIN_CARGO_FLAGS) --lib
+	cd services/ckx-dagger && $(WIN_CARGO_ENV) cargo zigbuild $(WIN_CARGO_FLAGS)
+	cd services/ckodex-gate && $(WIN_CARGO_ENV) cargo zigbuild $(WIN_CARGO_FLAGS)
+	cd services/dagger-lb-rs && $(WIN_CARGO_ENV) cargo zigbuild $(WIN_CARGO_FLAGS)
+	cd services/ckx-cas-proxy && $(WIN_CARGO_ENV) cargo zigbuild $(WIN_CARGO_FLAGS)
+	cd services/ckx-agent-sandbox && $(WIN_CARGO_ENV) cargo zigbuild $(WIN_CARGO_FLAGS)
+	cd client-core/codegen/dagger-cabi-gen && $(WIN_CARGO_ENV) cargo zigbuild $(WIN_CARGO_FLAGS)
+	cd ci/ckx-verify && $(WIN_CARGO_ENV) cargo zigbuild $(WIN_CARGO_FLAGS)
+	cd ci/ssdlc-pipeline && $(WIN_CARGO_ENV) cargo zigbuild $(WIN_CARGO_FLAGS)
+	@for f in libdagger_ffi.dll liblibdagger_ffi.a liblibdagger_ffi.dll.a \
+		ckx-dagger.exe ckodex-gate.exe dagger-lb-rs.exe ckx-cas-proxy.exe \
+		ckx-agent-sandbox.exe dagger-cabi-gen.exe ckx-verify.exe ckx-release.exe; do \
+		cp "$(WIN_TARGET_DIR)/$(WINDOWS_TARGET)/$(WIN_PROFILE_DIR)/$$f" "$(WIN_OUT_DIR)/$$f" || exit 1; \
+	done
+	@printf '{\n  "target": "%s",\n  "profile": "%s",\n  "fips_enabled": %s,\n  "production_eligible": %s\n}\n' \
+		"$(WINDOWS_TARGET)" "$(WIN_PROFILE_DIR)" \
+		"$(if $(filter 1,$(WINDOWS_FIPS)),true,false)" \
+		"$(if $(filter 1,$(WINDOWS_FIPS)),true,false)" > "$(WIN_OUT_DIR)/BUILD_MODE.json"
+	@(cd "$(WIN_OUT_DIR)" && shasum -a 384 libdagger_ffi.dll liblibdagger_ffi.a liblibdagger_ffi.dll.a \
+		ckx-dagger.exe ckodex-gate.exe dagger-lb-rs.exe ckx-cas-proxy.exe \
+		ckx-agent-sandbox.exe dagger-cabi-gen.exe ckx-verify.exe ckx-release.exe BUILD_MODE.json > SHA384SUMS)
+	@echo "WINDOWS BUILD COMPLETE ($(WINDOWS_TARGET)/$(WIN_PROFILE_DIR), fips=$(WINDOWS_FIPS)) -> $(WIN_OUT_DIR)"
+
+freeze-manifest:
+	$(CKX_VERIFY) formal --freeze-manifest
+
+parity-check:
+	$(CKX_VERIFY) parity-sync --check-only --strict-up-to-date
+
+parity-live:
+	$(eval PINNED_TAG := $(shell jq -r .upstream_tag specs/upstream/UPSTREAM_PROVENANCE.json))
+	cd services/ckx-dagger && cargo build --offline --locked
+	make -C specs/conformance/cabi-harness live-upstream-rust live-upstream-zig
+	DO_NOT_TRACK=1 EXPECTED_DAGGER_VERSION="$(PINNED_TAG)" .cache/dagger-$(PINNED_TAG)/dagger api with-session ./specs/conformance/cabi-harness/live-upstream-rust
+	DO_NOT_TRACK=1 EXPECTED_DAGGER_VERSION="$(PINNED_TAG)" .cache/dagger-$(PINNED_TAG)/dagger api with-session ./specs/conformance/cabi-harness/live-upstream-zig
+	DO_NOT_TRACK=1 .cache/dagger-$(PINNED_TAG)/dagger api with-session sh -c 'cd sdks/go-purego && GOPROXY=off CGO_ENABLED=0 GOWORK=off go test -v -run TestLiveDaggerEngine ./...'
+	DO_NOT_TRACK=1 .cache/dagger-$(PINNED_TAG)/dagger api with-session sh -c 'cd sdks/swift && swift test --filter testLiveDaggerEngine'
+	DO_NOT_TRACK=1 .cache/dagger-$(PINNED_TAG)/dagger api with-session dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release -- --live
+	DO_NOT_TRACK=1 .cache/dagger-$(PINNED_TAG)/dagger api with-session node sdks/wasm-browser/web/test_wasm_browser.mjs --live
+
+parity-live-python:
+	$(eval PINNED_TAG := $(shell jq -r .upstream_tag specs/upstream/UPSTREAM_PROVENANCE.json))
+	DO_NOT_TRACK=1 .cache/dagger-$(PINNED_TAG)/dagger api with-session python3 sdks/python-cffi/test_universal_cabi.py --live
+
+parity-live-csharp:
+	$(eval PINNED_TAG := $(shell jq -r .upstream_tag specs/upstream/UPSTREAM_PROVENANCE.json))
+	DO_NOT_TRACK=1 .cache/dagger-$(PINNED_TAG)/dagger api with-session dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release -- --live
+
+parity-sync:
+	@if [ -z "$(TAG)" ]; then echo "Usage: make parity-sync TAG=v1.0.0-..."; exit 2; fi
+	$(CKX_VERIFY) parity-sync --apply --tag "$(TAG)"
+
+release-dogfood:
+	$(eval PINNED_TAG := $(shell jq -r .upstream_tag specs/upstream/UPSTREAM_PROVENANCE.json))
+	cd client-core/rust && cargo build --offline --locked -p libdagger-ffi --features fips --target-dir target-cabi-fips
+	cd ci/ssdlc-pipeline && cargo build --offline --locked --features fips
+	DO_NOT_TRACK=1 .cache/dagger-$(PINNED_TAG)/dagger api with-session sh -c 'cd ci/ssdlc-pipeline && cargo run --offline --locked --features fips -- --repo-root ../.. --out-dir ../../artifacts/release --mode local-dogfood --version "$(RELEASE_VERSION)"'
+	@got_ver="$$(jq -r .release_version artifacts/release/release-manifest.json)"; \
+	test "$$got_ver" = "$(RELEASE_VERSION)" || { echo "error: release_version mismatch: $$got_ver != $(RELEASE_VERSION)" >&2; exit 1; }; \
+	got_fips="$$(jq -r .fips_module_name artifacts/release/release-manifest.json)"; \
+	case "$$got_fips" in "AWS-LC FIPS"*) ;; *) echo "error: expected live AWS-LC FIPS in release-manifest.json, got '$$got_fips'" >&2; exit 1;; esac
+	@fips_lib="$$(find "$(CURDIR)/client-core/rust/target-cabi-fips/debug" -path '*/build/aws-lc-fips-sys/*' -name 'libaws_lc_fips_*_crypto.*' | head -n 1)"; \
+	fips_dep_dir="$$(dirname "$$fips_lib")"; \
+	if [ "$$(uname -s)" = Darwin ]; then \
+		cp "$$fips_lib" "$(CURDIR)/client-core/rust/target-cabi-fips/debug/"; \
+		install_name_tool -add_rpath @loader_path "$(CURDIR)/client-core/rust/target-cabi-fips/debug/liblibdagger_ffi.dylib" 2>/dev/null || true; \
+		ext=dylib; \
+	else \
+		ext=so; \
+	fi; \
+	CKX_RELEASE_BUNDLE_DIR="$(CURDIR)/artifacts/release" LD_LIBRARY_PATH="$$fips_dep_dir" dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release -- --verify-release --rust-lib "$(CURDIR)/client-core/rust/target-cabi-fips/debug/liblibdagger_ffi.$$ext" --require-live-fips
+	CKX_RELEASE_BUNDLE_DIR="$(CURDIR)/artifacts/release" sh -c 'cd sdks/swift && swift test --filter testVerifyDogfoodedReleaseBundleOnRustAndZig'
+	CKX_RELEASE_BUNDLE_DIR="$(CURDIR)/artifacts/release" node sdks/wasm-browser/web/test_wasm_browser.mjs --verify-release
+
+publish-audit:
+	$(CKX_VERIFY) publish-audit --out artifacts/publish-readiness
+	(cd artifacts/publish-readiness && shasum -a 384 -c SHA384SUMS >/dev/null)
+	cargo run --offline --locked --quiet --manifest-path services/ckx-dagger/Cargo.toml -- oras layout-verify --layout artifacts/publish-readiness/oci-layout --json
+	@if command -v gitleaks >/dev/null 2>&1; then \
+		gitleaks git --no-banner --redact --exit-code 1; \
+	fi
+	@echo "PUBLISH READINESS AUDIT VERIFIED -> $(CURDIR)/artifacts/publish-readiness"
+
+airgap-bundle:
+	@standalone_flag="$(if $(filter 1,$(STANDALONE_MODE)),--standalone-only,)"; \
+	$(CKX_VERIFY) dmz-stage --stage-vendors $$standalone_flag --out artifacts/airgap-bundle/vendors
+	(cd artifacts/airgap-bundle/vendors && shasum -a 384 -c SHA384SUMS >/dev/null)
+	@set -eu; \
+	tmp_airgap="$$(mktemp -d -t ckx-airgap-proof.XXXXXX)"; \
+	trap 'rm -rf "$$tmp_airgap"' EXIT; \
+	mkdir -p "$$tmp_airgap/cargo-home" "$$tmp_airgap/gopath" "$$tmp_airgap/gomodcache" "$$tmp_airgap/nuget" "$$tmp_airgap/dotnet"; \
+	echo "=== Zero-cache Rust offline proof (client-core/rust) ==="; \
+	CARGO_HOME="$$tmp_airgap/cargo-home" CARGO_NET_OFFLINE=true CARGO_NET_GIT_FETCH_WITH_CLI=false cargo check --offline --locked --manifest-path client-core/rust/Cargo.toml --config "$(CURDIR)/artifacts/airgap-bundle/vendors/vendor-rust/client-core__rust.cargo-config.toml" --target-dir "$$tmp_airgap/target-core"; \
+	echo "=== Zero-cache Rust offline proof (sdks/rust/dagger-client) ==="; \
+	CARGO_HOME="$$tmp_airgap/cargo-home" CARGO_NET_OFFLINE=true CARGO_NET_GIT_FETCH_WITH_CLI=false cargo test --offline --locked --lib --manifest-path sdks/rust/dagger-client/Cargo.toml --config "$(CURDIR)/artifacts/airgap-bundle/vendors/vendor-rust/sdks__rust__dagger-client.cargo-config.toml" --target-dir "$$tmp_airgap/target-sdk"; \
+	echo "=== Zero-cache Go offline vendor proof (sdks/go-purego) ==="; \
+	(cd artifacts/airgap-bundle/vendors/vendor-go/go-purego && GOPATH="$$tmp_airgap/gopath" GOMODCACHE="$$tmp_airgap/gomodcache" GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet -mod=vendor ./... && GOPATH="$$tmp_airgap/gopath" GOMODCACHE="$$tmp_airgap/gomodcache" GOPROXY=off CGO_ENABLED=0 GOWORK=off go test -mod=vendor -c -o "$$tmp_airgap/gopurego.test" ./...); \
+	echo "=== Zero-cache C# offline proof (sdks/csharp) ==="; \
+	NUGET_PACKAGES="$$tmp_airgap/nuget" DOTNET_CLI_HOME="$$tmp_airgap/dotnet" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet build sdks/csharp/src/Ckodex.Dagger/Ckodex.Dagger.csproj -c Release -p:RestoreSources="" --verbosity quiet
+	@echo "AIRGAP BUNDLE & ZERO-CACHE PROOF VERIFIED -> $(CURDIR)/artifacts/airgap-bundle/vendors"
+
+release-gates: test-all test-fips sdk-audit sdk-package dogfood-ci module-package scrutiny-bundle publish-audit release-dogfood build-windows
+
+sbom-audit:
+	$(CKX_VERIFY) sbom-audit
+
+sdk-audit:
+	$(CKX_VERIFY) sdk-audit
+
+sdk-bench:
+	sh ci/bench/run-sdk-benchmarks.sh
+
+sdk-package:
+	$(CKX_VERIFY) sdk-package --out artifacts/sdk-packages && $(CKX_VERIFY) sdk-package --verify artifacts/sdk-packages && (cd artifacts/sdk-packages && shasum -a 384 -c SHA384SUMS >/dev/null)
+
+dogfood-ci:
+	cd ci/ssdlc-pipeline && cargo run --offline --locked -- lifecycle --repo-root ../.. --out-dir ../../artifacts/dogfood-ci --offline-loopback
+	cargo run --offline --locked --quiet --manifest-path services/ckx-dagger/Cargo.toml -- oras layout-verify --layout artifacts/dogfood-ci/oci-layout --json
+
+module-package:
+	cd client-core/rust && cargo build --offline --locked -p libdagger-ffi --target-dir target-cabi
+	cd client-core/zig/libdagger-zig && zig build
+	cd sdks/wasm-browser/kernel && cargo build --offline --locked --target wasm32-unknown-unknown --release --target-dir target-wasm
+	$(CKX_VERIFY) module-package --out artifacts/module-catalog
+	$(CKX_VERIFY) module-package --verify artifacts/module-catalog
+	(cd artifacts/module-catalog && shasum -a 384 -c SHA384SUMS >/dev/null)
+	cargo run --offline --locked --quiet --manifest-path services/ckx-dagger/Cargo.toml -- oras layout-verify --layout artifacts/module-catalog/oci-layout --json
+
+rust-qualify:
+	sh ci/qualify/rust-1.101/run-qualification.sh && (cd ci/qualify/rust-1.101 && GOPROXY=off CGO_ENABLED=0 GOWORK=off go run custodian-verify.go --repo-root ../../..)
+
+clean:
+	make -C specs/conformance/cabi-harness clean

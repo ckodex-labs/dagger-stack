@@ -1,0 +1,302 @@
+import DaggerParity.Spec
+
+namespace DaggerParity.Proofs
+
+open DaggerParity.Spec
+
+/-! ## Domain A Theorems: Secret URI & Scrubbing Parity -/
+
+theorem secret_bare_or_legacy_always_rejected
+    (pathNonEmpty : Bool) (plaintextLen : Nat) :
+    validSecretSpec .bareOrLegacy pathNonEmpty plaintextLen = false := by
+  rfl
+
+theorem secret_over_128k_always_rejected
+    (scheme : SecretScheme) (pathNonEmpty : Bool) (len : Nat)
+    (h : len > SECRET_MAX_BYTES) :
+    validSecretSpec scheme pathNonEmpty len = false := by
+  unfold validSecretSpec
+  have hnot : ¬ (len ≤ SECRET_MAX_BYTES) := Nat.not_le_of_gt h
+  simp [hnot]
+
+theorem secret_plaintext_noninterference_in_cache_key
+    (k h1 h2 : Nat) :
+    effectiveCacheKey (some k) h1 = effectiveCacheKey (some k) h2 := by
+  rfl
+
+theorem secret_default_cache_key_derived_from_digest
+    (digest : Nat) :
+    effectiveCacheKey none digest = digest := by
+  rfl
+
+/-! ## Domain B Theorems: Workspace Precedence & AOT Codegen Parity -/
+
+theorem workspace_user_overrides_repo_and_base
+    (b r u : WorkspaceLayer) (v : Nat) (hu : u.setting = some v) :
+    (mergeWorkspace b r u).setting = some v := by
+  simp [mergeWorkspace, optOverride, hu]
+
+theorem workspace_included_sdk_never_inherited
+    (b r u : WorkspaceLayer) (hr : r.sdkScope = none) (hu : u.sdkScope = none) :
+    (mergeWorkspace b r u).sdkScope = none := by
+  simp [mergeWorkspace, optOverride, hr, hu]
+
+theorem check_generated_rejects_binding_drift
+    (committed generated : Nat) (h : committed ≠ generated) :
+    admitWorkspaceCheck true committed generated = false := by
+  simp [admitWorkspaceCheck, h]
+
+/-! ## Domain C Theorems: L7 Session Affinity & PR Isolation -/
+
+theorem pr_identity_never_authorized_for_protected_rw
+    (tier : BranchTier) :
+    authorizePool .PrRunner tier ≠ some .ProtectedRw := by
+  cases tier <;> decide
+
+theorem pr_branch_always_enforces_readonly_cache
+    (id : WorkloadIdentity) (p : EnginePool)
+    (h : authorizePool id .Pr = some p) :
+    cacheReadOnlyFor p = true := by
+  cases id with
+  | ProtectedRunner =>
+    simp [authorizePool] at h
+    subst h
+    rfl
+  | PrRunner =>
+    simp [authorizePool] at h
+    subst h
+    rfl
+  | Unauthenticated =>
+    simp [authorizePool] at h
+
+theorem unauthenticated_always_denied (tier : BranchTier) :
+    authorizePool .Unauthenticated tier = none := by
+  cases tier <;> rfl
+
+theorem pinned_session_survives_draining
+    (pool : EnginePool) :
+    resolvePinnedRoute pool pool .Draining true = .Routed pool (cacheReadOnlyFor pool) true := by
+  cases pool <;> rfl
+
+theorem pool_mismatch_always_rejected
+    (p1 p2 : EnginePool) (st : DrainState) (healthy : Bool) (h : p1 ≠ p2) :
+    resolvePinnedRoute p1 p2 st healthy = .Denied := by
+  cases p1 <;> cases p2
+  · exact absurd rfl h
+  · rfl
+  · rfl
+  · exact absurd rfl h
+
+/-! ## Domain D Theorems: CNSA 2.0 & FIPS 140-3 ABI Parity -/
+
+theorem cnsa2_rejects_tls12_and_legacy
+    (tls : TlsVersion) (cipher : TlsCipher) (kex : KexGroup) (sig : SigAlg)
+    (tx der : Bool) (htls : tls ≠ .Tls13) :
+    admitCrypto tls cipher kex sig tx der = false := by
+  cases tls with
+  | Tls13 => exact absurd rfl htls
+  | Tls12 => rfl
+  | TlsLegacy => rfl
+
+theorem cnsa2_rejects_128bit_and_chacha
+    (tls : TlsVersion) (cipher : TlsCipher) (kex : KexGroup) (sig : SigAlg)
+    (tx der : Bool) (hc : cipher ≠ .Aes256GcmSha384) :
+    admitCrypto tls cipher kex sig tx der = false := by
+  cases cipher with
+  | Aes256GcmSha384 => exact absurd rfl hc
+  | Aes128GcmSha256 => cases tls <;> rfl
+  | ChaCha20Poly1305 => cases tls <;> rfl
+
+theorem cnsa2_rejects_all_256bit_ecc_and_non_cnsa2_kex
+    (tls : TlsVersion) (cipher : TlsCipher) (kex : KexGroup) (sig : SigAlg)
+    (tx der : Bool) (hk : kex ≠ .MlKem1024 ∧ kex ≠ .SecP384r1MlKem1024) :
+    admitCrypto tls cipher kex sig tx der = false := by
+  cases kex with
+  | MlKem1024 => exact absurd rfl hk.1
+  | SecP384r1MlKem1024 => exact absurd rfl hk.2
+  | X25519 => cases tls <;> cases cipher <;> rfl
+  | X25519MlKem768 => cases tls <;> cases cipher <;> rfl
+  | SecP256r1 => cases tls <;> cases cipher <;> rfl
+  | SecP256r1MlKem768 => cases tls <;> cases cipher <;> rfl
+  | MlKem768 => cases tls <;> cases cipher <;> rfl
+  | SecP384r1Classical => cases tls <;> cases cipher <;> rfl
+
+theorem cnsa2_rejects_all_forbidden_signatures
+    (tls : TlsVersion) (cipher : TlsCipher) (kex : KexGroup) (sig : SigAlg)
+    (tx der : Bool)
+    (hs : sig = .Ed25519 ∨ sig = .EcdsaP256 ∨ sig = .MlDsa65 ∨ sig = .MlDsa44 ∨ sig = .SlhDsa) :
+    admitCrypto tls cipher kex sig tx der = false := by
+  rcases hs with rfl | rfl | rfl | rfl | rfl <;>
+    (cases tls <;> cases cipher <;> cases kex <;> rfl)
+
+theorem transitional_p384_requires_x509_and_derogation
+    (tls : TlsVersion) (cipher : TlsCipher) (kex : KexGroup) (tx der : Bool)
+    (h : tx = false ∨ der = false) :
+    admitCrypto tls cipher kex .EcdsaP384Sha384 tx der = false := by
+  rcases h with rfl | rfl <;>
+    (cases tls <;> cases cipher <;> cases kex <;> simp [admitCrypto, allowedKex, allowedSig])
+
+theorem ffi_rejects_bad_struct_size_unknown_flags_or_unverified_fips
+    (sz exp fl fv : Nat) (pv : Bool)
+    (h : sz ≠ exp ∨ fl ≠ 0 ∨ pv = false ∨ fv = 0) :
+    admitFfiInit sz exp fl fv pv = false := by
+  unfold admitFfiInit
+  rcases h with hsz | hfl | hpv | hfv
+  · simp [hsz]
+  · simp [hfl]
+  · simp [hpv]
+  · simp [hfv]
+
+/-! ## Domain E Theorems: OCI Runtime FSM & Confinement Parity -/
+
+theorem oci_stopped_is_terminal (next : ContainerState) :
+    validTransition .Stopped next = false := by
+  cases next <;> rfl
+
+theorem oci_creating_cannot_skip_to_running :
+    validTransition .Creating .Running = false := by
+  rfl
+
+theorem oci_missing_openat2_or_dev_tmpfs_blocks_spawn
+    (o f p s : Bool) (h : o = false ∨ f = false ∨ p = false ∨ s = false) :
+    canSpawnContainer o f p s = false := by
+  rcases h with rfl | rfl | rfl | rfl <;> simp [canSpawnContainer]
+
+/-! ## Domain F Theorems: 6D Vector & Trust-Zone Acyclic DAG -/
+
+theorem anti_invariant_dominates_conformance
+    (sv : StateVector) (h : sv.antiCount > 0) :
+    isConformant sv = false := by
+  unfold isConformant
+  have hne : sv.antiCount ≠ 0 := Nat.ne_of_gt h
+  simp [hne]
+
+theorem empty_or_unknown_presence_never_conformant
+    (sv : StateVector) (h : sv.presence = .Empty ∨ sv.presence = .Unknown) :
+    isConformant sv = false := by
+  unfold isConformant
+  rcases h with hp | hp <;> simp [hp]
+
+theorem trust_zone_edges_strictly_decreasing_acyclic
+    (src dst : TrustZone) (h : zoneAllowedEdge src dst = true) :
+    zoneRank dst < zoneRank src := by
+  cases src <;> cases dst <;> simp [zoneAllowedEdge] at h <;> decide
+
+/-! ## Domain G Theorems: Leased Scope Invariants (I1–I12) -/
+
+theorem scope_i1_derive_rejects_authority_escalation
+    (ph : ScopePhase) (pc : Bool) (cp pp : Nat) (cn pn : Bool) (cd pd cb pr : Nat)
+    (h : cp > pp ∨ (cn = true ∧ pn = false)) :
+    admitDerive ph pc cp pp cn pn cd pd cb pr = false := by
+  unfold admitDerive
+  rcases h with hpool | ⟨hcn, hpn⟩
+  · have hnot : ¬ (cp ≤ pp) := Nat.not_le_of_gt hpool
+    simp [hnot]
+  · simp [hcn, hpn]
+
+theorem scope_i2_derive_rejects_deadline_extension
+    (ph : ScopePhase) (pc : Bool) (cp pp : Nat) (cn pn : Bool) (cd pd cb pr : Nat)
+    (h : cd > pd) :
+    admitDerive ph pc cp pp cn pn cd pd cb pr = false := by
+  unfold admitDerive
+  have hnot : ¬ (cd ≤ pd) := Nat.not_le_of_gt h
+  simp [hnot]
+
+theorem scope_i3_derive_rejects_budget_overdraw
+    (ph : ScopePhase) (pc : Bool) (cp pp : Nat) (cn pn : Bool) (cd pd cb pr : Nat)
+    (h : cb > pr) :
+    admitDerive ph pc cp pp cn pn cd pd cb pr = false := by
+  unfold admitDerive
+  have hnot : ¬ (cb ≤ pr) := Nat.not_le_of_gt h
+  simp [hnot]
+
+theorem scope_i3_budget_carve_conserves_parent_allocation
+    (initial c1 c2 rem1 rem2 : Nat)
+    (h1 : carveBudget initial c1 = some rem1)
+    (h2 : carveBudget rem1 c2 = some rem2) :
+    c1 + c2 + rem2 = initial := by
+  unfold carveBudget at h1 h2
+  split at h1
+  · rename_i hle1
+    injection h1 with hr1
+    subst hr1
+    split at h2
+    · rename_i hle2
+      injection h2 with hr2
+      subst hr2
+      rw [Nat.add_assoc, Nat.add_sub_of_le hle2, Nat.add_sub_of_le hle1]
+    · cases h2
+  · cases h1
+
+theorem scope_i4_derive_rejects_draining_and_non_serving
+    (ph : ScopePhase) (pc : Bool) (cp pp : Nat) (cn pn : Bool) (cd pd cb pr : Nat)
+    (h : ph ≠ .Serving ∨ pc = true) :
+    admitDerive ph pc cp pp cn pn cd pd cb pr = false := by
+  unfold admitDerive
+  rcases h with hph | hpc
+  · cases ph <;> simp_all
+  · simp [hpc]
+
+theorem scope_i5_heartbeat_over_three_or_revoke_triggers_cancel
+    (missed : Nat) (remoteRevoked : Bool)
+    (h : missed > 3 ∨ remoteRevoked = true) :
+    heartbeatCancelled missed remoteRevoked = true := by
+  unfold heartbeatCancelled
+  rcases h with hm | hr
+  · simp [hm]
+  · simp [hr]
+
+theorem scope_i6_quarantine_dominates_dual_cause_escalation
+    (c : CancelCause) :
+    escalateCause c .Quarantine = .Quarantine ∧ escalateCause .Quarantine c = .Quarantine := by
+  cases c <;> decide
+
+theorem scope_i7_evidence_lease_forbids_non_receipt_effects
+    (eff : ScopeEffect) (h : eff ≠ .EmitReceipt) :
+    evidenceAllowsEffect eff = false := by
+  cases eff with
+  | EmitReceipt => exact absurd rfl h
+  | DeriveChild => rfl
+  | ExecuteQuery => rfl
+  | AcquireDependency => rfl
+  | MutateState => rfl
+
+theorem scope_i8_cancelled_evidence_requires_cause_and_bounded_receipt
+    (hasCause : Bool) (evDeadline elapsed : Nat) (eff : ScopeEffect)
+    (h : hasCause = false ∨ eff ≠ .EmitReceipt ∨ evDeadline = 0 ∨ elapsed > evDeadline) :
+    admitCancelEvidence hasCause evDeadline elapsed eff = false := by
+  unfold admitCancelEvidence
+  rcases h with hc | heff | hzd | hov
+  · simp [hc]
+  · cases eff <;> simp_all [evidenceAllowsEffect]
+  · simp [hzd]
+  · have hnot : ¬ (elapsed ≤ evDeadline) := Nat.not_le_of_gt hov
+    simp [hnot]
+
+theorem scope_i9_history_gate_refuses_unreset_quarantine :
+    admitBootHistoryGate (some .Quarantine) false = false := by
+  rfl
+
+theorem scope_i10_ready_requires_deps_digests_and_receipt
+    (deps lockOk polOk receipt : Bool)
+    (h : deps = false ∨ lockOk = false ∨ polOk = false ∨ receipt = false) :
+    admitReady deps lockOk polOk receipt = false := by
+  rcases h with rfl | rfl | rfl | rfl <;> simp [admitReady]
+
+theorem scope_i11_close_forbids_orphan_children
+    (openChildren s c a f r d : Nat) (h : openChildren > 0) :
+    admitClose openChildren s c a f r d = false := by
+  unfold admitClose
+  have hne : openChildren ≠ 0 := Nat.ne_of_gt h
+  simp [hne]
+
+theorem scope_i12_close_rejects_phase_budget_overflow_or_zero_finalize
+    (openChildren s c a f r d : Nat) (h : f = 0 ∨ s + c + a + f + r > d) :
+    admitClose openChildren s c a f r d = false := by
+  unfold admitClose
+  rcases h with hf | hov
+  · simp [hf]
+  · have hnot : ¬ (s + c + a + f + r ≤ d) := Nat.not_le_of_gt hov
+    simp [hnot]
+
+end DaggerParity.Proofs

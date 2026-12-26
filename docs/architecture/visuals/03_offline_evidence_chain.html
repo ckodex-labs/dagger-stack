@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Air-gapped evidence flows from formal proofs to signed assessor bundles</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #FFFFFF;
+    color: #111111;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+  .canvas {
+    width: 960px;
+    height: 640px;
+    margin: 0 auto;
+    padding: 22px 32px 14px;
+    background: #FFFFFF;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  h1 {
+    margin: 0 0 18px;
+    font-size: 19px;
+    font-weight: 650;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+    color: #111111;
+  }
+  svg {
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    max-height: 100%;
+    display: block;
+    flex: 1 1 auto;
+  }
+  .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  @media (max-width: 980px) {
+    .canvas {
+      width: 100%;
+      height: auto;
+      padding: 20px;
+    }
+  }
+</style>
+</head>
+<body>
+<main class="canvas">
+  <h1>Air-gapped evidence flows from formal proofs to signed assessor bundles</h1>
+  <svg viewBox="0 0 888 542" role="img" aria-label="Five-stage offline evidence pipeline from Z0 formal proofs through Z2 signed receipts, Z4 CycloneDX 1.7 SBOM and CBOM, Z4 OSCAL 1.2.3 offline suite, to the final scrutiny bundle and offline wasm32 cockpit.">
+    <defs>
+      <marker id="arr-dark" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+        <path d="M1 1.5L8.5 5L1 8.5z" fill="#0F5C6E"/>
+      </marker>
+    </defs>
+
+    <!-- Main pipeline backbone line -->
+    <line x1="94" y1="92" x2="794" y2="92" stroke="#D8DCE0" stroke-width="2"/>
+
+    <!-- Stage 1: Z0 Formal proofs -->
+    <circle cx="94" cy="92" r="10" fill="#FFFFFF" stroke="#0F5C6E" stroke-width="2.5"/>
+    <text x="94" y="64" text-anchor="middle" font-size="11.5" font-weight="600" fill="#575B5F" class="mono">Z0</text>
+    <line x1="94" y1="102" x2="94" y2="128" stroke="#0F5C6E" stroke-width="1.2"/>
+    <rect x="16" y="128" width="156" height="196" fill="#F8F9FA" stroke="#D8DCE0" stroke-width="1"/>
+    <line x1="16" y1="128" x2="172" y2="128" stroke="#0F5C6E" stroke-width="2.5"/>
+    <text x="28" y="154" font-size="13" font-weight="650" fill="#111111">Formal proofs</text>
+    <text x="28" y="172" font-size="11" fill="#575B5F" class="mono">specs/formal/</text>
+    <line x1="28" y1="184" x2="160" y2="184" stroke="#E0E4E8" stroke-width="1"/>
+    <text x="28" y="206" font-size="12" font-weight="600" fill="#111111">9 pinned files</text>
+    <text x="28" y="226" font-size="11.5" fill="#575B5F">Lean 4: 37/37 theorems</text>
+    <text x="28" y="246" font-size="11.5" fill="#575B5F">Z3: 10/10 unsat checks</text>
+    <text x="28" y="266" font-size="11.5" fill="#575B5F">OPA/Rego: 18/18 tests</text>
+    <text x="28" y="302" font-size="10.5" fill="#0F5C6E" class="mono">make verify</text>
+
+    <!-- Connector 1 -> 2 -->
+    <line x1="176" y1="226" x2="188" y2="226" stroke="#0F5C6E" stroke-width="1.5" marker-end="url(#arr-dark)"/>
+
+    <!-- Stage 2: Z2 Signed receipts -->
+    <circle cx="269" cy="92" r="10" fill="#FFFFFF" stroke="#0F5C6E" stroke-width="2.5"/>
+    <text x="269" y="64" text-anchor="middle" font-size="11.5" font-weight="600" fill="#575B5F" class="mono">Z2</text>
+    <line x1="269" y1="102" x2="269" y2="128" stroke="#0F5C6E" stroke-width="1.2"/>
+    <rect x="191" y="128" width="156" height="196" fill="#F8F9FA" stroke="#D8DCE0" stroke-width="1"/>
+    <line x1="191" y1="128" x2="347" y2="128" stroke="#0F5C6E" stroke-width="2.5"/>
+    <text x="203" y="154" font-size="13" font-weight="650" fill="#111111">Signed receipts</text>
+    <text x="203" y="172" font-size="11" fill="#575B5F" class="mono">client-core/</text>
+    <line x1="203" y1="184" x2="335" y2="184" stroke="#E0E4E8" stroke-width="1"/>
+    <text x="203" y="206" font-size="12" font-weight="600" fill="#111111">ML-DSA-87 receipts</text>
+    <text x="203" y="226" font-size="11.5" fill="#575B5F">RFC 9162 SHA-384</text>
+    <text x="203" y="246" font-size="11.5" fill="#575B5F">Merkle flight recorder</text>
+    <text x="203" y="266" font-size="11.5" fill="#575B5F">4 separate trace channels</text>
+    <text x="203" y="302" font-size="10.5" fill="#0F5C6E" class="mono">slsa-verify</text>
+
+    <!-- Connector 2 -> 3 -->
+    <line x1="351" y1="226" x2="363" y2="226" stroke="#0F5C6E" stroke-width="1.5" marker-end="url(#arr-dark)"/>
+
+    <!-- Stage 3: Z4 SBOM & CBOM -->
+    <circle cx="444" cy="92" r="10" fill="#FFFFFF" stroke="#0F5C6E" stroke-width="2.5"/>
+    <text x="444" y="64" text-anchor="middle" font-size="11.5" font-weight="600" fill="#575B5F" class="mono">Z4</text>
+    <line x1="444" y1="102" x2="444" y2="128" stroke="#0F5C6E" stroke-width="1.2"/>
+    <rect x="366" y="128" width="156" height="196" fill="#EEF5F7" stroke="#0F5C6E" stroke-width="1.5"/>
+    <text x="378" y="154" font-size="13" font-weight="650" fill="#111111">SBOM and CBOM</text>
+    <text x="378" y="172" font-size="11" fill="#575B5F" class="mono">sbom-tools 0.4.0</text>
+    <line x1="378" y1="184" x2="510" y2="184" stroke="#BDD6DC" stroke-width="1"/>
+    <text x="378" y="206" font-size="12" font-weight="600" fill="#111111">CycloneDX 1.7</text>
+    <text x="378" y="226" font-size="11.5" fill="#575B5F">SDK std: 91.0/100 (A)</text>
+    <text x="378" y="246" font-size="11.5" fill="#575B5F">CBOM: 90.1/100 (A)</text>
+    <text x="378" y="266" font-size="11.5" fill="#575B5F">sbomqs: 9.2/10 (A)</text>
+    <text x="378" y="302" font-size="10.5" fill="#0F5C6E" class="mono">make sbom-audit</text>
+
+    <!-- Connector 3 -> 4 -->
+    <line x1="526" y1="226" x2="538" y2="226" stroke="#0F5C6E" stroke-width="1.5" marker-end="url(#arr-dark)"/>
+
+    <!-- Stage 4: Z4 OSCAL 1.2.3 -->
+    <circle cx="619" cy="92" r="10" fill="#FFFFFF" stroke="#0F5C6E" stroke-width="2.5"/>
+    <text x="619" y="64" text-anchor="middle" font-size="11.5" font-weight="600" fill="#575B5F" class="mono">Z4</text>
+    <line x1="619" y1="102" x2="619" y2="128" stroke="#0F5C6E" stroke-width="1.2"/>
+    <rect x="541" y="128" width="156" height="196" fill="#F8F9FA" stroke="#D8DCE0" stroke-width="1"/>
+    <line x1="541" y1="128" x2="697" y2="128" stroke="#0F5C6E" stroke-width="2.5"/>
+    <text x="553" y="154" font-size="13" font-weight="650" fill="#111111">OSCAL 1.2.3</text>
+    <text x="553" y="172" font-size="11" fill="#575B5F" class="mono">compliance/</text>
+    <line x1="553" y1="184" x2="685" y2="184" stroke="#E0E4E8" stroke-width="1"/>
+    <text x="553" y="206" font-size="12" font-weight="600" fill="#111111">7/7 offline docs</text>
+    <text x="553" y="226" font-size="11.5" fill="#575B5F">SHA-384 NIST 800-53</text>
+    <text x="553" y="246" font-size="11.5" fill="#575B5F">catalog (22 controls)</text>
+    <text x="553" y="266" font-size="11.5" fill="#575B5F">0 dangling references</text>
+    <text x="553" y="302" font-size="10.5" fill="#0F5C6E" class="mono">oscal-check</text>
+
+    <!-- Connector 4 -> 5 -->
+    <line x1="701" y1="226" x2="713" y2="226" stroke="#0F5C6E" stroke-width="1.5" marker-end="url(#arr-dark)"/>
+
+    <!-- Stage 5: Assessor bundle -->
+    <circle cx="794" cy="92" r="10" fill="#0F5C6E" stroke="#0F5C6E" stroke-width="2.5"/>
+    <text x="794" y="64" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F5C6E">Output</text>
+    <line x1="794" y1="102" x2="794" y2="128" stroke="#0F5C6E" stroke-width="1.2"/>
+    <rect x="716" y="128" width="156" height="196" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
+    <text x="728" y="154" font-size="13" font-weight="650" fill="#111111">Assessor bundle</text>
+    <text x="728" y="172" font-size="11" fill="#575B5F" class="mono">artifacts/</text>
+    <line x1="728" y1="184" x2="860" y2="184" stroke="#E0E4E8" stroke-width="1"/>
+    <text x="728" y="206" font-size="12" font-weight="600" fill="#111111">19 files, 12/12 gates</text>
+    <text x="728" y="226" font-size="11.5" fill="#575B5F">SHA384SUMS manifest</text>
+    <text x="728" y="246" font-size="11.5" fill="#575B5F">wasm32 offline cockpit</text>
+    <text x="728" y="266" font-size="11.5" fill="#575B5F">0 external network calls</text>
+    <text x="728" y="302" font-size="10.5" fill="#0F5C6E" class="mono">make scrutiny-bundle</text>
+
+    <!-- Bottom boundary & derogation transparency strip -->
+    <line x1="16" y1="382" x2="872" y2="382" stroke="#111111" stroke-width="1.2"/>
+    <text x="16" y="408" font-size="12.5" font-weight="650" fill="#111111">Cryptographic boundary and tracked derogations</text>
+
+    <line x1="292" y1="424" x2="292" y2="516" stroke="#D8DCE0" stroke-width="1"/>
+    <line x1="582" y1="424" x2="582" y2="516" stroke="#D8DCE0" stroke-width="1"/>
+
+    <text x="16" y="440" font-size="12" font-weight="650" fill="#0F5C6E">CMVP #5314 scope</text>
+    <text x="16" y="460" font-size="11.5" fill="#111111">AWS-LC FIPS v3 linked by</text>
+    <text x="16" y="478" font-size="11.5" fill="#111111" class="mono">libdagger-ffi</text>
+    <text x="16" y="498" font-size="11" fill="#575B5F">Release builds fail closed on POST failure.</text>
+
+    <text x="312" y="440" font-size="12" font-weight="650" fill="#B45309">POAM-2026-02 (2027-09-30)</text>
+    <text x="312" y="460" font-size="11.5" fill="#111111">ML-DSA-87 adapter (ml-dsa 0.1.3)</text>
+    <text x="312" y="478" font-size="11.5" fill="#575B5F">Outside CMVP #5314 boundary.</text>
+    <text x="312" y="498" font-size="11" fill="#575B5F">Zeroized 32-byte seed, FIPS 204 context.</text>
+
+    <text x="602" y="440" font-size="12" font-weight="650" fill="#B45309">DER-2026-01 (2027-12-31)</text>
+    <text x="602" y="460" font-size="11.5" fill="#111111">TransitionalX509 interop</text>
+    <text x="602" y="478" font-size="11.5" fill="#575B5F">ECDSA-P384-SHA384 or RSA &gt;= 3072.</text>
+    <text x="602" y="498" font-size="11" fill="#575B5F">Paired with ML-KEM-1024 TLS 1.3 KEX.</text>
+
+    <text x="16" y="534" font-size="10.5" fill="#575B5F">POAM-2026-03 (2027-03-31): OpenSSL FIPS provider packaging for libdagger-zig container images; primary TLS termination runs on dagger-lb-rs.</text>
+  </svg>
+</main>
+</body>
+</html>

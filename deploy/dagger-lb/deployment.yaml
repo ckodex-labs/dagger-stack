@@ -1,0 +1,222 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dagger-lb
+  namespace: dagger-lb-system
+  labels:
+    app.kubernetes.io/name: dagger-lb
+    ckodex.io/zone: Z3-sdks-services
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dagger-lb
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dagger-lb
+    spec:
+      serviceAccountName: dagger-lb
+      hostUsers: false
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: dagger-lb
+                topologyKey: kubernetes.io/hostname
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: dagger-lb-rs
+          image: registry.internal.corp/ckodex/dagger-lb-rs:0.1.0@sha256:ea541a92c9de57aadd173599c26b1ca49e9ffceee559502fbc5082a642f85f30
+          args:
+            - "--listen"
+            - "0.0.0.0:8443"
+            - "--rw-dns"
+            - "dagger-engine-protected-rw.dagger-system.svc:1234"
+            - "--pr-dns"
+            - "dagger-engine-isolated-pr-ro.dagger-system.svc:1234"
+            - "--dns-reload-secs"
+            - "15"
+            - "--tls-ca"
+            - "/run/spire/svid/bundle.pem"
+            - "--tls-cert"
+            - "/run/spire/svid/tls.crt"
+            - "--tls-key"
+            - "/run/spire/svid/tls.key"
+            - "--tls-profile"
+            - "transitional"
+            - "--svid-reload-secs"
+            - "30"
+            - "--gate-addr"
+            - "127.0.0.1:9090"
+            - "--upstream-mtls"
+            - "--upstream-tls-server-name"
+            - "dagger-engine.dagger-system.svc"
+          env:
+            - name: DO_NOT_TRACK
+              value: "1"
+          ports:
+            - name: cnsa2-mtls
+              containerPort: 8443
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "128Mi"
+            limits:
+              cpu: "2"
+              memory: "1Gi"
+          readinessProbe:
+            tcpSocket:
+              port: cnsa2-mtls
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: cnsa2-mtls
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: spire-svid
+              mountPath: /run/spire/svid
+              readOnly: true
+        - name: ckodex-gate
+          image: registry.internal.corp/ckodex/ckodex-gate:0.1.0@sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646
+          args:
+            - "--listen"
+            - "127.0.0.1:9090"
+            - "--ca-bundle"
+            - "/run/spire/svid/bundle.pem"
+          env:
+            - name: DO_NOT_TRACK
+              value: "1"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "64Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 9090
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 9090
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: spire-svid
+              mountPath: /run/spire/svid
+              readOnly: true
+      volumes:
+        - name: spire-svid
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dagger-lb
+  namespace: dagger-lb-system
+spec:
+  type: ClusterIP
+  # L7 session-UUID pinning + Rendezvous hashing inside dagger-lb replaces ClientIP affinity
+  # to eliminate single-NAT-IP collapse across shared CI runner egress gateways.
+  sessionAffinity: None
+  selector:
+    app.kubernetes.io/name: dagger-lb
+  ports:
+    - name: cnsa2-mtls
+      port: 8443
+      targetPort: 8443
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dagger-lb-airgap-netpol
+  namespace: dagger-lb-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dagger-lb
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              ckodex.io/ci-runner: "true"
+      ports:
+        - protocol: TCP
+          port: 8443
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: dagger-system
+      ports:
+        - protocol: TCP
+          port: 1234
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              ckodex.io/enclave-infra: "true"
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 4318
+        - protocol: TCP
+          port: 8200
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: dagger-lb-pdb
+  namespace: dagger-lb-system
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dagger-lb

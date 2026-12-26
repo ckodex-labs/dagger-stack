@@ -1,0 +1,6 @@
+name = "dagger-parity"
+version = "0.1.0"
+defaultTargets = ["DaggerParity"]
+
+[[lean_lib]]
+name = "DaggerParity"

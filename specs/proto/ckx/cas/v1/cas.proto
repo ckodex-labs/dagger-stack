@@ -1,0 +1,64 @@
+syntax = "proto3";
+
+package ckx.cas.v1;
+
+option go_package = "github.com/ckodex-labs/dagger-stack/gen/ckx/cas/v1;casv1";
+
+enum CasAccessMode {
+  CAS_ACCESS_MODE_UNSPECIFIED = 0;
+  CAS_ACCESS_MODE_READ_ONLY = 1;
+  CAS_ACCESS_MODE_READ_WRITE = 2;
+}
+
+enum CasTrustTier {
+  CAS_TRUST_TIER_UNSPECIFIED = 0;
+  CAS_TRUST_TIER_UNTRUSTED_SANDBOX = 1;
+  CAS_TRUST_TIER_ISOLATED_PR_RO = 2;
+  CAS_TRUST_TIER_PROTECTED_RW = 3;
+}
+
+message CachedEntryMetadata {
+  string key = 1;
+  string capsule_sha384 = 2;
+  string input_commitments_sha384 = 3;
+  string runtime_sha384 = 4;
+  string policy_epoch = 5;
+  string trust_epoch = 6;
+  CasTrustTier trust_tier = 7;
+  bool state_coherent = 8;
+  uint64 created_at_unix_s = 9;
+  uint64 expires_at_unix_s = 10;
+  bool invalidated = 11;
+  string invalidation_reason = 12;
+}
+
+message AuthorizeCasAccessRequest {
+  string caller_spiffe_id = 1;
+  CasTrustTier caller_tier = 2;
+  CasAccessMode mode = 3;
+  string object_key = 4;
+  string target_capsule_sha384 = 5;
+  string input_commitments_sha384 = 6;
+  string runtime_sha384 = 7;
+  string current_policy_epoch = 8;
+  string current_trust_epoch = 9;
+  uint64 now_unix_s = 10;
+  CachedEntryMetadata entry = 11;
+}
+
+message AuthorizeCasAccessResponse {
+  bool allowed = 1;
+  bool poisoning_attempt = 2;
+  string operational_mode = 3;
+  repeated string denial_reasons = 4;
+  string state_summary = 5;
+  uint64 merkle_leaf_index = 6;
+  string merkle_root_sha384 = 7;
+  string algorithm = 8;
+  string verifying_key_hex = 9;
+  string signature_hex = 10;
+}
+
+service CasGovernanceService {
+  rpc AuthorizeCasAccess(AuthorizeCasAccessRequest) returns (AuthorizeCasAccessResponse);
+}

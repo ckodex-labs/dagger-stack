@@ -1,0 +1,109 @@
+syntax = "proto3";
+
+package ckx.trace.v1;
+
+option go_package = "github.com/ckodex-labs/dagger-stack/gen/ckx/trace/v1;tracev1";
+
+enum CacheMissCause {
+  CACHE_MISS_CAUSE_UNSPECIFIED = 0;
+  CACHE_MISS_CAUSE_CACHE_HIT = 1;
+  CACHE_MISS_CAUSE_POLICY_EPOCH_CHANGED = 2;
+  CACHE_MISS_CAUSE_TRUST_EPOCH_CHANGED = 3;
+  CACHE_MISS_CAUSE_TRUST_TIER_CHANGED = 4;
+  CACHE_MISS_CAUSE_INPUT_DIGEST_CHANGED = 5;
+  CACHE_MISS_CAUSE_VERTEX_DIGEST_CHANGED = 6;
+  CACHE_MISS_CAUSE_NEW_SPAN = 7;
+  CACHE_MISS_CAUSE_REMOVED_SPAN = 8;
+  CACHE_MISS_CAUSE_UNCACHED_EXECUTION = 9;
+}
+
+message LeasedScopeSpanMetadata {
+  string lease_id = 1;
+  string scope_urn = 2;
+  string parent_urn = 3;
+  string phase = 4;
+  string channel = 5;
+  string invariant = 6;
+  string effective_cause = 7;
+  bool quarantined = 8;
+}
+
+message TraceSpanRecord {
+  string span_id = 1;
+  string parent_span_id = 2;
+  string operation = 3;
+  string vertex_digest_sha384 = 4;
+  string input_digest_sha384 = 5;
+  string policy_epoch = 6;
+  string trust_epoch = 7;
+  string trust_tier = 8;
+  bool cached = 9;
+  uint64 start_ms = 10;
+  uint64 end_ms = 11;
+  bool status_ok = 12;
+  string error_summary = 13;
+  uint64 merkle_leaf_index = 14;
+  LeasedScopeSpanMetadata leased_scope = 15;
+}
+
+message TraceRunSnapshot {
+  string run_id = 1;
+  string trace_id = 2;
+  string workspace = 3;
+  string policy_epoch = 4;
+  string trust_epoch = 5;
+  repeated TraceSpanRecord spans = 6;
+  string evidence_merkle_root_sha384 = 7;
+  uint64 cancelled_span_count = 8;
+  bool quarantined = 9;
+}
+
+message CriticalPathSummary {
+  uint64 total_wall_ms = 1;
+  uint64 critical_path_ms = 2;
+  repeated string critical_span_ids = 3;
+  uint64 cache_hit_count = 4;
+  uint64 cache_miss_count = 5;
+  uint32 cache_hit_ratio_bps = 6;
+  uint64 failed_span_count = 7;
+  string trace_digest_sha384 = 8;
+}
+
+message SpanCacheDiffEntry {
+  string operation = 1;
+  string baseline_span_id = 2;
+  string candidate_span_id = 3;
+  CacheMissCause cause = 4;
+  uint64 baseline_duration_ms = 5;
+  uint64 candidate_duration_ms = 6;
+  int64 delta_duration_ms = 7;
+  string explanation = 8;
+  bool is_root_cause = 9;
+}
+
+message AnalyzeTraceRequest {
+  TraceRunSnapshot run = 1;
+}
+
+message AnalyzeTraceResponse {
+  CriticalPathSummary summary = 1;
+}
+
+message DiffTracesRequest {
+  TraceRunSnapshot baseline = 1;
+  TraceRunSnapshot candidate = 2;
+}
+
+message DiffTracesResponse {
+  string baseline_run_id = 1;
+  string candidate_run_id = 2;
+  CriticalPathSummary baseline_summary = 3;
+  CriticalPathSummary candidate_summary = 4;
+  repeated SpanCacheDiffEntry root_cause_misses = 5;
+  repeated SpanCacheDiffEntry all_diffs = 6;
+}
+
+service TraceStudioService {
+  rpc AnalyzeTrace(AnalyzeTraceRequest) returns (AnalyzeTraceResponse);
+  rpc DiffTraces(DiffTracesRequest) returns (DiffTracesResponse);
+}

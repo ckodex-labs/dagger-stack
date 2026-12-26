@@ -1,0 +1,80 @@
+syntax = "proto3";
+
+package ckx.lb.v1;
+
+enum EnginePool {
+  ENGINE_POOL_UNSPECIFIED = 0;
+  ENGINE_POOL_PROTECTED_RW = 1;
+  ENGINE_POOL_ISOLATED_PR_RO = 2;
+}
+
+enum EngineDrainState {
+  ENGINE_DRAIN_STATE_UNSPECIFIED = 0;
+  ENGINE_DRAIN_STATE_ACTIVE = 1;
+  ENGINE_DRAIN_STATE_DRAINING = 2;
+  ENGINE_DRAIN_STATE_OFFLINE = 3;
+}
+
+message EngineTelemetry {
+  string engine_id = 1;
+  EnginePool pool = 2;
+  EngineDrainState drain_state = 3;
+  uint32 active_sessions = 4;
+  uint32 cpu_utilization_bps = 5;
+  uint32 memory_utilization_bps = 6;
+  bool unhealthy = 7;
+}
+
+message ReportEngineHealthRequest {
+  EngineTelemetry telemetry = 1;
+}
+
+message ReportEngineHealthResponse {
+  bool accepted = 1;
+}
+
+message PinSessionRequest {
+  string session_uuid = 1;
+  string engine_id = 2;
+  string spiffe_id = 3;
+  EnginePool pool = 4;
+}
+
+message PinSessionResponse {
+  bool pinned = 1;
+  string engine_id = 2;
+}
+
+message ResolveRouteRequest {
+  string session_uuid = 1;
+  string spiffe_id = 2;
+  string workspace_identity = 3;
+  string check_target = 4;
+  bool protected_branch = 5;
+}
+
+message ResolveRouteResponse {
+  string selected_engine_id = 1;
+  EnginePool target_pool = 2;
+  bool cache_read_only = 3;
+  bool spilled_over = 4;
+  bool from_existing_pin = 5;
+}
+
+message DrainEngineRequest {
+  string engine_id = 1;
+  uint32 stop_timeout_seconds = 2;
+}
+
+message DrainEngineResponse {
+  string engine_id = 1;
+  EngineDrainState drain_state = 2;
+  uint32 remaining_pinned_sessions = 3;
+}
+
+service LoadBalancerControlService {
+  rpc ReportEngineHealth(ReportEngineHealthRequest) returns (ReportEngineHealthResponse);
+  rpc PinSession(PinSessionRequest) returns (PinSessionResponse);
+  rpc ResolveRoute(ResolveRouteRequest) returns (ResolveRouteResponse);
+  rpc DrainEngine(DrainEngineRequest) returns (DrainEngineResponse);
+}

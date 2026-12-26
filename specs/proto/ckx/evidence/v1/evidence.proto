@@ -1,0 +1,127 @@
+syntax = "proto3";
+
+package ckx.evidence.v1;
+
+enum Presence {
+  PRESENCE_UNSPECIFIED = 0;
+  PRESENCE_EMPTY = 1;
+  PRESENCE_PRESENT = 2;
+  PRESENCE_UNKNOWN = 3;
+  PRESENCE_REDACTED = 4;
+}
+
+enum Valence {
+  VALENCE_UNSPECIFIED = 0;
+  VALENCE_POSITIVE = 1;
+  VALENCE_NEGATIVE = 2;
+  VALENCE_NEUTRAL = 3;
+  VALENCE_MIXED = 4;
+}
+
+enum Coherence {
+  COHERENCE_UNSPECIFIED = 0;
+  COHERENCE_COHERENT = 1;
+  COHERENCE_PARTIAL = 2;
+  COHERENCE_DECOHERENT = 3;
+  COHERENCE_RECONCILING = 4;
+}
+
+enum EvidenceStatus {
+  EVIDENCE_STATUS_UNSPECIFIED = 0;
+  EVIDENCE_STATUS_UNVERIFIED = 1;
+  EVIDENCE_STATUS_VERIFIED = 2;
+  EVIDENCE_STATUS_REVOKED = 3;
+}
+
+enum LifecycleState {
+  LIFECYCLE_STATE_UNSPECIFIED = 0;
+  LIFECYCLE_STATE_DRAFT = 1;
+  LIFECYCLE_STATE_VERIFIED_HERMETIC = 2;
+  LIFECYCLE_STATE_PARITY_PROVED = 3;
+  LIFECYCLE_STATE_SIGNED_CANDIDATE = 4;
+  LIFECYCLE_STATE_CANARY_ENCLAVE = 5;
+  LIFECYCLE_STATE_PRODUCTION_GA = 6;
+  LIFECYCLE_STATE_QUARANTINED = 7;
+  LIFECYCLE_STATE_REVOKED = 8;
+}
+
+enum AntiRelationKind {
+  ANTI_RELATION_KIND_UNSPECIFIED = 0;
+  ANTI_RELATION_KIND_ATTACKS = 1;
+  ANTI_RELATION_KIND_INVALIDATES = 2;
+  ANTI_RELATION_KIND_CONTRADICTS = 3;
+}
+
+message AntiRelation {
+  AntiRelationKind kind = 1;
+  string subject_id = 2;
+  string target_id = 3;
+  string reason = 4;
+}
+
+message StateVector {
+  Presence presence = 1;
+  Valence valence = 2;
+  Coherence coherence = 3;
+  EvidenceStatus evidence_status = 4;
+  LifecycleState lifecycle = 5;
+  uint64 epoch = 6;
+  repeated AntiRelation anti_relations = 7;
+}
+
+message DerogationRecord {
+  string failed_requirement = 1;
+  string scope = 2;
+  string authority = 3;
+  repeated string compensating_controls = 4;
+  string expiry_rfc3339 = 5;
+  string reevaluation_trigger = 6;
+}
+
+message FipsPostAttestation {
+  string module_name = 1;
+  string cmvp_certificate = 2;
+  uint32 fips_version = 3;
+  bool post_verified = 4;
+  string tls_version = 5;
+  string tls_cipher = 6;
+  string kex_group = 7;
+  string signature_algorithm = 8;
+  DerogationRecord transitional_derogation = 9;
+}
+
+message ExecutionReceipt {
+  string receipt_id = 1;
+  string zone_id = 2;
+  string spiffe_id = 3;
+  string artifact_digest_sha384 = 4;
+  string domain_separation_ctx = 5;
+  bytes ml_dsa_87_signature = 6;
+  StateVector resulting_state = 7;
+  FipsPostAttestation fips_post = 8;
+  int64 timestamp_unix_ns = 9;
+}
+
+message RecordReceiptRequest {
+  ExecutionReceipt receipt = 1;
+}
+
+message RecordReceiptResponse {
+  bool admitted = 1;
+  string merkle_leaf_hash_sha384 = 2;
+}
+
+message VerifyAttestationRequest {
+  string artifact_digest_sha384 = 1;
+  bool require_offline = 2;
+}
+
+message VerifyAttestationResponse {
+  bool conformant = 1;
+  StateVector state = 2;
+}
+
+service EvidenceLedgerService {
+  rpc RecordReceipt(RecordReceiptRequest) returns (RecordReceiptResponse);
+  rpc VerifyAttestation(VerifyAttestationRequest) returns (VerifyAttestationResponse);
+}

@@ -1,0 +1,73 @@
+{
+  "algorithm": "rendezvous-fnv1a-64",
+  "key_format": "{workspace_identity}\\0{check_target}\\0{engine_id}",
+  "tie_breaker": "lexicographical_ascending_engine_id",
+  "vectors": [
+    {
+      "workspace_identity": "git.internal.corp/platform/rust-ci",
+      "check_target": "security-gate",
+      "engines": [
+        "engine-rw-01",
+        "engine-rw-02",
+        "engine-rw-03",
+        "engine-rw-04"
+      ],
+      "expected_order": [
+        "engine-rw-04",
+        "engine-rw-02",
+        "engine-rw-03",
+        "engine-rw-01"
+      ],
+      "scores": {
+        "engine-rw-01": "16164630299902904616",
+        "engine-rw-02": "16164633598437789249",
+        "engine-rw-03": "16164632498926161038",
+        "engine-rw-04": "16164635797461045671"
+      }
+    },
+    {
+      "workspace_identity": "git.internal.corp/platform/zig-ci",
+      "check_target": "release-matrix",
+      "engines": [
+        "engine-rw-01",
+        "engine-rw-02",
+        "engine-rw-03",
+        "engine-rw-04"
+      ],
+      "expected_order": [
+        "engine-rw-03",
+        "engine-rw-02",
+        "engine-rw-01",
+        "engine-rw-04"
+      ],
+      "scores": {
+        "engine-rw-01": "4122029515163644135",
+        "engine-rw-02": "4122030614675272346",
+        "engine-rw-03": "4122031714186900557",
+        "engine-rw-04": "4122024017605503080"
+      }
+    },
+    {
+      "workspace_identity": "git.internal.corp/core/ckx-libcontainer",
+      "check_target": "oci-conformance",
+      "engines": [
+        "engine-rw-01",
+        "engine-rw-02",
+        "engine-rw-03",
+        "engine-rw-04"
+      ],
+      "expected_order": [
+        "engine-rw-04",
+        "engine-rw-01",
+        "engine-rw-03",
+        "engine-rw-02"
+      ],
+      "scores": {
+        "engine-rw-01": "4445927497003017569",
+        "engine-rw-02": "4445924198468132936",
+        "engine-rw-03": "4445925297979761147",
+        "engine-rw-04": "4445930795537902202"
+      }
+    }
+  ]
+}

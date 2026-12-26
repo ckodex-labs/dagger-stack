@@ -1,0 +1,77 @@
+syntax = "proto3";
+
+package ckx.catalog.v1;
+
+option go_package = "github.com/ckodex-labs/dagger-stack/gen/ckx/catalog/v1;catalogv1";
+
+enum TrustPool {
+  TRUST_POOL_UNSPECIFIED = 0;
+  TRUST_POOL_UNTRUSTED_SANDBOX = 1;
+  TRUST_POOL_ISOLATED_PR_RO = 2;
+  TRUST_POOL_PROTECTED_RW = 3;
+}
+
+message CapabilityLease {
+  string lease_id = 1;
+  string issuer_spiffe_id = 2;
+  string subject_spiffe_id = 3;
+  TrustPool allowed_pool = 4;
+  repeated string allowed_secret_schemes = 5;
+  bool allow_network = 6;
+  repeated string allowed_mounts = 7;
+  uint64 issued_at_unix_s = 8;
+  uint64 expires_at_unix_s = 9;
+  string parent_lease_sha384 = 10;
+  string lease_sha384 = 11;
+  string algorithm = 12;
+  string verifying_key_hex = 13;
+  string signature_hex = 14;
+}
+
+message ModuleCapabilityManifest {
+  string module_ref = 1;
+  string module_name = 2;
+  string version = 3;
+  TrustPool required_pool = 4;
+  repeated string required_secret_schemes = 5;
+  bool requires_network = 6;
+  repeated string required_mounts = 7;
+  repeated string sbom_formats = 8;
+}
+
+message AttenuateLeaseRequest {
+  CapabilityLease parent_lease = 1;
+  CapabilityLease requested = 2;
+  uint64 now_unix_s = 3;
+}
+
+message AttenuateLeaseResponse {
+  bool allowed = 1;
+  CapabilityLease lease = 2;
+  string error = 3;
+  uint64 merkle_leaf_index = 4;
+  string merkle_root_sha384 = 5;
+}
+
+message AdmitModuleRequest {
+  ModuleCapabilityManifest manifest = 1;
+  CapabilityLease lease = 2;
+  string bundle_json = 3;
+  string trusted_root_json = 4;
+  uint64 now_unix_s = 5;
+}
+
+message AdmitModuleResponse {
+  bool allowed = 1;
+  string module_ref = 2;
+  string error = 3;
+  string receipt_signature_hex = 4;
+  string verifying_key_hex = 5;
+  uint64 merkle_leaf_index = 6;
+  string merkle_root_sha384 = 7;
+}
+
+service CatalogGovernanceService {
+  rpc AttenuateLease(AttenuateLeaseRequest) returns (AttenuateLeaseResponse);
+  rpc AdmitModule(AdmitModuleRequest) returns (AdmitModuleResponse);
+}

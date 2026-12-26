@@ -1,0 +1,15 @@
+[package]
+name = "dagger-client"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[features]
+default = []
+fips = ["libdagger-ffi/fips"]
+
+[dependencies]
+libdagger-domain = { path = "../../../client-core/rust/libdagger-domain" }
+libdagger-adapters = { path = "../../../client-core/rust/libdagger-adapters" }
+libdagger-ffi = { path = "../../../client-core/rust/libdagger-ffi" }

@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = [
+    "libdagger-domain",
+    "libdagger-adapters",
+    "libdagger-ffi",
+]

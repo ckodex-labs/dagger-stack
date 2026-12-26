@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Ckodex.Dagger.Tests</RootNamespace>
+    <AssemblyName>Ckodex.Dagger.Tests</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Ckodex.Dagger/Ckodex.Dagger.csproj" />
+  </ItemGroup>
+</Project>

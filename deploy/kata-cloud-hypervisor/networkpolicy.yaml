@@ -1,0 +1,123 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dagger-engine-airgap-egress
+  namespace: dagger-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dagger-engine
+    matchExpressions:
+      - key: ckodex.io/pool
+        operator: In
+        values:
+          - protected-rw
+          - isolated-pr-ro
+  policyTypes:
+    - Egress
+  egress:
+    # Allow Two-Tier Sovereign CAS proxy (ckx-cas-proxy) on mTLS port 8444
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: dagger-lb-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ckx-cas-proxy
+      ports:
+        - protocol: TCP
+          port: 8444
+    # Allow internal Harbor/zot OCI 1.1 registry, Git forge, Vault, SPIRE, CAS, and OTLP only
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              ckodex.io/enclave-infra: "true"
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 4318
+        - protocol: TCP
+          port: 8200
+        - protocol: TCP
+          port: 9092
+    # Internal cluster DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dagger-engine-untrusted-sandbox-egress
+  namespace: dagger-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dagger-engine
+      ckodex.io/pool: untrusted-sandbox
+  policyTypes:
+    - Egress
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dagger-engine-lb-ingress
+  namespace: dagger-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dagger-engine
+    matchExpressions:
+      - key: ckodex.io/pool
+        operator: In
+        values:
+          - protected-rw
+          - isolated-pr-ro
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: dagger-lb-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: dagger-lb
+      ports:
+        - protocol: TCP
+          port: 1234
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dagger-engine-untrusted-sandbox-ingress
+  namespace: dagger-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dagger-engine
+      ckodex.io/pool: untrusted-sandbox
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: dagger-lb-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ckx-agent-sandbox
+      ports:
+        - protocol: TCP
+          port: 1234

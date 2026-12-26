@@ -1,0 +1,133 @@
+{
+  "images": {
+    "ckodex-gate": {
+      "digest": "sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646",
+      "promotion_status": "PROMOTED",
+      "references": [
+        "deploy/dagger-lb/deployment.yaml",
+        "deploy/ckx-cas-proxy/deployment.yaml",
+        "deploy/ckx-agent-sandbox/deployment.yaml"
+      ],
+      "repository": "registry.internal.corp/ckodex/ckodex-gate",
+      "tag": "0.1.0"
+    },
+    "ckx-agent-sandbox": {
+      "digest": "sha256:ae08d6d5dde898795a62018b328684024b4014afe2f17e7dc4e078ff0cc057a5",
+      "promotion_status": "PROMOTED",
+      "references": [
+        "deploy/ckx-agent-sandbox/deployment.yaml"
+      ],
+      "repository": "registry.internal.corp/ckodex/ckx-agent-sandbox",
+      "tag": "0.1.0"
+    },
+    "ckx-cas-proxy": {
+      "digest": "sha256:d781af0b42dc4c446047d8fd9fc5655a05473cadfdd16e7cb81e9503f88c3e84",
+      "promotion_status": "PROMOTED",
+      "references": [
+        "deploy/ckx-cas-proxy/deployment.yaml"
+      ],
+      "repository": "registry.internal.corp/ckodex/ckx-cas-proxy",
+      "tag": "0.1.0"
+    },
+    "dagger-lb-rs": {
+      "digest": "sha256:ea541a92c9de57aadd173599c26b1ca49e9ffceee559502fbc5082a642f85f30",
+      "promotion_status": "PROMOTED",
+      "references": [
+        "deploy/dagger-lb/deployment.yaml"
+      ],
+      "repository": "registry.internal.corp/ckodex/dagger-lb-rs",
+      "tag": "0.1.0"
+    },
+    "dmz-watchdog": {
+      "digest": "sha256:1ec682d02b96accd54e7c4accc41cde97a4e10ed43dbb1b8a042aaba4be9d36e",
+      "promotion_status": "PROMOTED",
+      "references": [
+        "ci/dagger.toml",
+        "ci/dagger.lock",
+        "ci/modules/parity-watch/main.go"
+      ],
+      "repository": "registry.internal.corp/toolchains/dmz-watchdog",
+      "tag": "1.0.0"
+    },
+    "engine-fips": {
+      "digest": "sha256:ac2122a679df84de06ab841a92a4255580e6b1262538a8b684b3087b4c483ee3",
+      "promotion_status": "PROMOTED",
+      "references": [
+        "ci/dagger.lock",
+        "deploy/kata-cloud-hypervisor/statefulset-template.yaml",
+        "deploy/kata-cloud-hypervisor/statefulset-isolated-pr-ro.yaml",
+        "deploy/kata-cloud-hypervisor/statefulset-untrusted-sandbox.yaml"
+      ],
+      "repository": "registry.internal.corp/dagger/engine-fips",
+      "tag": "v1.0.0-beta.32"
+    },
+    "fips-builder": {
+      "digest": "sha256:d652e8f46cb1ba8a6e3fd9c48500e88f7e82d8aa4b5a1e10da9f8a950d0b6c7f",
+      "promotion_status": "PROMOTED",
+      "references": [
+        "ci/dagger.toml",
+        "ci/dagger.lock",
+        "ci/modules/build-fips/main.go",
+        "deploy/Dockerfile.ckx-services"
+      ],
+      "repository": "registry.internal.corp/toolchains/fips-builder",
+      "tag": "1.0.0"
+    },
+    "rust-hardened": {
+      "digest": "sha256:8c98557c192e5af26f32fc971516ebec17d9cf3e8ccfe7db3683ca34db8e1756",
+      "promotion_status": "PROMOTED",
+      "references": [
+        "ci/dagger.toml",
+        "ci/dagger.lock",
+        "ci/modules/rust-ci/main.go"
+      ],
+      "repository": "registry.internal.corp/toolchains/rust-hardened",
+      "tag": "1.100-bookworm"
+    },
+    "runtime-base": {
+      "digest": "sha256:e032c0c6c03392b7397dd779a30a70cc881d93803400c96a1974f07bd55454bd",
+      "promotion_status": "PROMOTED",
+      "references": [
+        "deploy/Dockerfile.ckx-services",
+        "deploy/Dockerfile.ckx-runtime"
+      ],
+      "repository": "registry.internal.corp/base/debian-trixie-slim",
+      "tag": "13.0"
+    },
+    "supply-chain": {
+      "digest": "sha256:00c5645b2fa40259d3e99cbfb2ade2f0b645203a2713ce26e392e313fc3c9032",
+      "promotion_status": "PROMOTED",
+      "references": [
+        "ci/dagger.toml",
+        "ci/dagger.lock",
+        "ci/modules/release-bundle/main.go"
+      ],
+      "repository": "registry.internal.corp/toolchains/supply-chain",
+      "tag": "1.0.0"
+    },
+    "verify-formal": {
+      "digest": "sha256:bceeea5048be0c419b382795118d8f82efcaf2bb96d8e5e7d96297b5a06fa5e9",
+      "promotion_status": "PROMOTED",
+      "references": [
+        "ci/dagger.toml",
+        "ci/dagger.lock",
+        "ci/modules/verify-parity/main.go"
+      ],
+      "repository": "registry.internal.corp/toolchains/verify-formal",
+      "tag": "1.0.0"
+    },
+    "zig-hardened": {
+      "digest": "sha256:3de6841b782b61b497b580c60f0ebc3c878c01cd94b1c6fa82e26709203581c1",
+      "promotion_status": "PROMOTED",
+      "references": [
+        "ci/dagger.toml",
+        "ci/dagger.lock",
+        "ci/modules/zig-ci/main.go"
+      ],
+      "repository": "registry.internal.corp/toolchains/zig-hardened",
+      "tag": "0.17.1"
+    }
+  },
+  "provenance_scope": "ENCLAVE_REFERENCE_PIN_REPLACE_VIA_DMZ_PROMOTE",
+  "schema": "ckodex.deploy.image-digests-lock.v1"
+}

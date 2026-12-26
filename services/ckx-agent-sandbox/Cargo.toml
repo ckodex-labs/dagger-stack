@@ -1,0 +1,22 @@
+[package]
+name = "ckx-agent-sandbox"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[features]
+default = []
+fips = ["libdagger-adapters/fips"]
+
+[dependencies]
+libdagger-domain = { path = "../../client-core/rust/libdagger-domain" }
+libdagger-adapters = { path = "../../client-core/rust/libdagger-adapters" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[dev-dependencies]
+ckodex-gate = { path = "../ckodex-gate" }
+rcgen = { version = "0.14.12", default-features = false, features = ["pem", "aws_lc_rs"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls-pki-types = "1.16.0"

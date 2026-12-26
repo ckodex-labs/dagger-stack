@@ -1,0 +1,40 @@
+{
+  "upstream_tag": "v1.0.0-beta.32",
+  "upstream_commit": "1a5c6d85e7e7eb6382409757a74da0d6b9db3cd3",
+  "cli_archive_sha256": "64e8673bad6ae20eea413f1ad5a19f4c048c2e99942afbe87fa27591b227deb6",
+  "schema_file": "specs/upstream/dagger-v1.0.0-beta.32-introspection.json",
+  "schema_sha384": "156e00c487140f275a0feca52d942bc195fbb5896e41c53496641b764009e014f6970166e25b5f72dc8f9e22171ac48c",
+  "total_types": 149,
+  "types_by_kind": {
+    "ENUM": 30,
+    "OBJECT": 102,
+    "SCALAR": 9,
+    "INPUT_OBJECT": 5,
+    "INTERFACE": 3
+  },
+  "total_fields": 980,
+  "secret_schemes": [
+    "aws+ps",
+    "aws+sm",
+    "cmd",
+    "doppler",
+    "env",
+    "file",
+    "gcp",
+    "libsecret",
+    "llmconfig",
+    "op",
+    "vault"
+  ],
+  "engine_config_top_keys": [
+    "cacheVolumes",
+    "gc",
+    "logLevel",
+    "registries",
+    "remoteCache",
+    "security",
+    "shutdown",
+    "state",
+    "telemetry"
+  ]
+}

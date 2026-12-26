@@ -1,0 +1,215 @@
+syntax = "proto3";
+
+package ckx.scope.v1;
+
+option go_package = "github.com/ckodex-labs/dagger-stack/gen/ckx/scope/v1;scopev1";
+
+enum LeaseKind {
+  LEASE_KIND_UNSPECIFIED = 0;
+  LEASE_KIND_CONTEXT = 1;
+  LEASE_KIND_SKILL = 2;
+  LEASE_KIND_CAPABILITY = 3;
+  LEASE_KIND_BRANCH = 4;
+  LEASE_KIND_DEPENDENCY = 5;
+  LEASE_KIND_SNAPSHOT = 6;
+}
+
+enum ScopePhase {
+  SCOPE_PHASE_UNSPECIFIED = 0;
+  SCOPE_PHASE_DECLARED = 1;
+  SCOPE_PHASE_RESOLVING = 2;
+  SCOPE_PHASE_VERIFIED = 3;
+  SCOPE_PHASE_READY = 4;
+  SCOPE_PHASE_SERVING = 5;
+  SCOPE_PHASE_DRAINING = 6;
+  SCOPE_PHASE_CLOSED = 7;
+}
+
+enum CancelCauseKind {
+  CANCEL_CAUSE_KIND_UNSPECIFIED = 0;
+  CANCEL_CAUSE_KIND_DEADLINE = 1;
+  CANCEL_CAUSE_KIND_PARENT_CANCELLED = 2;
+  CANCEL_CAUSE_KIND_SHUTDOWN = 3;
+  CANCEL_CAUSE_KIND_BUDGET_EXHAUSTED = 4;
+  CANCEL_CAUSE_KIND_DRIFT = 5;
+  CANCEL_CAUSE_KIND_REVOKED = 6;
+  CANCEL_CAUSE_KIND_QUARANTINE = 7;
+}
+
+enum CancelLevel {
+  CANCEL_LEVEL_UNSPECIFIED = 0;
+  CANCEL_LEVEL_SOFT = 1;
+  CANCEL_LEVEL_HARD = 2;
+}
+
+enum TruthChannel {
+  TRUTH_CHANNEL_UNSPECIFIED = 0;
+  TRUTH_CHANNEL_TELEMETRY = 1;
+  TRUTH_CHANNEL_EXECUTION = 2;
+  TRUTH_CHANNEL_DECISION = 3;
+  TRUTH_CHANNEL_EVIDENCE = 4;
+}
+
+message ScopeBudget {
+  uint32 steps = 1;
+  uint64 wall_ms = 2;
+  uint32 checkpoints = 3;
+  uint32 branches = 4;
+  uint64 output_bytes = 5;
+  uint32 cpu_millicores = 6;
+  uint32 memory_mib = 7;
+}
+
+message CancelRecord {
+  CancelCauseKind first_cause = 1;
+  string first_detail = 2;
+  CancelCauseKind effective_cause = 3;
+  string effective_detail = 4;
+  CancelLevel level = 5;
+}
+
+message SignedResetEvidence {
+  string scope_urn = 1;
+  string quarantined_receipt_sha384 = 2;
+  string approved_by_actor = 3;
+  string reason = 4;
+  uint64 issued_at_unix_ms = 5;
+  string reset_sha384 = 6;
+  string algorithm = 7;
+  string verifying_key_hex = 8;
+  string signature_hex = 9;
+}
+
+message SignedScopeLeaseToken {
+  LeaseKind kind = 1;
+  string lease_id = 2;
+  string parent_urn = 3;
+  string scope_urn = 4;
+  uint64 deadline_remaining_ms = 5;
+  ScopePhase phase = 6;
+  uint64 evidence_deadline_ms = 7;
+  uint64 heartbeat_interval_ms = 8;
+  repeated string revocable_by = 9;
+  string traceparent = 10;
+  string allowed_pool = 11;
+  bool allow_network = 12;
+  ScopeBudget budget = 13;
+  string algorithm = 14;
+  string verifying_key_hex = 15;
+  string signature_hex = 16;
+}
+
+message ScopeObservabilityEvent {
+  uint64 seq = 1;
+  uint64 timestamp_unix_ms = 2;
+  TruthChannel channel = 3;
+  string invariant = 4;
+  string scope_urn = 5;
+  string parent_urn = 6;
+  string lease_id = 7;
+  ScopePhase phase = 8;
+  string operation = 9;
+  bool status_ok = 10;
+  string error_summary = 11;
+  uint64 merkle_leaf_index = 12;
+}
+
+message ScopeStatusSummary {
+  string lease_id = 1;
+  string parent_lease_id = 2;
+  string scope_urn = 3;
+  string subject_spiffe_id = 4;
+  bool revoked = 5;
+  bool quarantined = 6;
+  bool expired = 7;
+  CancelRecord cancel_record = 8;
+  uint64 remaining_deadline_ms = 9;
+  string traceparent = 10;
+  string quarantine_receipt_sha384 = 11;
+}
+
+message RegisterScopeRequest {
+  string lease_id = 1;
+  string parent_lease_id = 2;
+  string scope_urn = 3;
+  string subject_spiffe_id = 4;
+  repeated string revocable_by = 5;
+  uint64 heartbeat_interval_ms = 6;
+  uint64 deadline_remaining_ms = 7;
+  string traceparent = 8;
+  SignedResetEvidence reset_evidence = 9;
+}
+
+message RegisterScopeResponse {
+  bool admitted = 1;
+  string decision = 2;
+  string error = 3;
+  uint64 merkle_leaf_index = 4;
+  string merkle_root_sha384 = 5;
+  string algorithm = 6;
+  string verifying_key_hex = 7;
+  string signature_hex = 8;
+}
+
+message HeartbeatScopeRequest {
+  string lease_id = 1;
+}
+
+message HeartbeatScopeResponse {
+  bool alive = 1;
+  bool revoked = 2;
+  bool quarantined = 3;
+  bool expired = 4;
+  uint64 remaining_deadline_ms = 5;
+  CancelRecord cancel_record = 6;
+  uint64 merkle_leaf_index = 7;
+  string merkle_root_sha384 = 8;
+}
+
+message RevokeScopeRequest {
+  string lease_id = 1;
+  string actor = 2;
+  CancelCauseKind cause = 3;
+  string detail = 4;
+  CancelLevel level = 5;
+}
+
+message RevokeScopeResponse {
+  bool revoked = 1;
+  uint32 cascaded_count = 2;
+  string error = 3;
+  string quarantine_receipt_sha384 = 4;
+  uint64 merkle_leaf_index = 5;
+  string merkle_root_sha384 = 6;
+}
+
+message ResetQuarantineRequest {
+  string scope_urn = 1;
+  string approved_by_actor = 2;
+  string reason = 3;
+}
+
+message ResetQuarantineResponse {
+  bool cleared = 1;
+  SignedResetEvidence reset_evidence = 2;
+  string error = 3;
+  uint64 merkle_leaf_index = 4;
+  string merkle_root_sha384 = 5;
+}
+
+message GetScopeStatusRequest {
+  string lease_id = 1;
+}
+
+message GetScopeStatusResponse {
+  ScopeStatusSummary status = 1;
+  string merkle_root_sha384 = 2;
+}
+
+service ScopeGovernanceService {
+  rpc RegisterScope(RegisterScopeRequest) returns (RegisterScopeResponse);
+  rpc HeartbeatScope(HeartbeatScopeRequest) returns (HeartbeatScopeResponse);
+  rpc RevokeScope(RevokeScopeRequest) returns (RevokeScopeResponse);
+  rpc ResetQuarantine(ResetQuarantineRequest) returns (ResetQuarantineResponse);
+  rpc GetScopeStatus(GetScopeStatusRequest) returns (GetScopeStatusResponse);
+}

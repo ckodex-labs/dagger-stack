@@ -1,0 +1,86 @@
+name: SSDLC & SLSA Full Assurance Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  public-offline-standalone-gate:
+    name: Public Standalone Gate (Go Modules, C11 ABI, Rust Codegen, C#, WASM)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      DO_NOT_TRACK: "1"
+      CARGO_NET_OFFLINE: "true"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+      GOPROXY: "off"
+      CGO_ENABLED: "0"
+      GOWORK: "off"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify offline Go CI modules (zero external deps)
+        run: |
+          for mod in rust-ci zig-ci build-fips verify-parity release-bundle parity-watch; do
+            (cd "ci/modules/$mod" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go build ./...)
+          done
+      - name: Run pure-std Rust dagger-cabi-gen tests offline
+        run: cd client-core/codegen/dagger-cabi-gen && cargo fmt --check && cargo test --offline --locked
+      - name: Run pure C11 ABI stub conformance harness
+        run: make -C specs/conformance/cabi-harness test
+      - name: Build pure-BCL C# SDK offline (zero NuGet)
+        run: dotnet build sdks/csharp/src/Ckodex.Dagger/Ckodex.Dagger.csproj -c Release -p:RestoreSources="" --verbosity quiet
+      - name: Syntax-check browser WASM JS modules
+        run: |
+          for f in sdks/wasm-browser/web/dagger-wasm.mjs sdks/wasm-browser/web/cockpit.mjs sdks/wasm-browser/web/test_wasm_browser.mjs; do
+            node --check "$f"
+          done
+
+  ssdlc-slsa-full-assurance:
+    name: SSDLC, SLSA Build/Source L3, VSA & Publish Readiness Gate
+    if: vars.CKX_TOOLCHAIN_REGISTRY != '' || vars.CKX_ENCLAVE_RUNNER == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    container:
+      image: ${{ vars.CKX_TOOLCHAIN_REGISTRY || 'registry.internal.corp' }}/toolchains/verify-formal@sha256:bceeea5048be0c419b382795118d8f82efcaf2bb96d8e5e7d96297b5a06fa5e9
+    env:
+      DO_NOT_TRACK: "1"
+      CARGO_NET_OFFLINE: "true"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+      GOPROXY: "off"
+      CGO_ENABLED: "0"
+      GOWORK: "off"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      SBOM_TOOLS_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run full offline assurance, packaging, and publish-readiness gates
+        run: |
+          make verify
+          make lint
+          make sdk-audit
+          make dogfood-ci
+          make module-package
+          make scrutiny-bundle
+          make publish-audit
+      - name: Upload publish readiness and scrutiny evidence bundles
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ssdlc-slsa-evidence
+          path: |
+            artifacts/publish-readiness
+            artifacts/scrutiny-bundle

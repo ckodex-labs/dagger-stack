@@ -1,0 +1,481 @@
+{
+  "system-security-plan": {
+    "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5ae001",
+    "metadata": {
+      "title": "ckodex-dagger-platform System Security Plan (FedRAMP High / CNSA 2.0)",
+      "last-modified": "2026-12-24T19:30:00-05:00",
+      "version": "1.0.0",
+      "oscal-version": "1.2.3",
+      "roles": [
+        {
+          "id": "system-owner",
+          "title": "System Owner"
+        },
+        {
+          "id": "isso",
+          "title": "Information System Security Officer"
+        },
+        {
+          "id": "security-architect",
+          "title": "CKODEX Security Architecture Board"
+        }
+      ],
+      "parties": [
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5af001",
+          "type": "organization",
+          "name": "CKODEX Sovereign Platform Engineering"
+        }
+      ],
+      "responsible-parties": [
+        {
+          "role-id": "system-owner",
+          "party-uuids": [
+            "9d4c2c86-4b6e-4e53-93d9-2eafad5af001"
+          ]
+        },
+        {
+          "role-id": "isso",
+          "party-uuids": [
+            "9d4c2c86-4b6e-4e53-93d9-2eafad5af001"
+          ]
+        }
+      ]
+    },
+    "import-profile": {
+      "href": "../profiles/ckodex-fedramp-high-cnsa2-profile.json"
+    },
+    "system-characteristics": {
+      "system-ids": [
+        {
+          "identifier-type": "https://ietf.org/rfc/rfc4122",
+          "id": "ckodex-dagger-platform-v1"
+        }
+      ],
+      "system-name": "CKODEX Sovereign Dagger Platform",
+      "description": "Air-gapped, FIPS 140-3 / CNSA 2.0 governed Dagger 1.0 execution platform with Kata Cloud Hypervisor microVM isolation, universal LIBDAGGER_1.1 C11 ABI across 7 polyglot SDKs, Leased Scope I1-I12 governance, and SLSA Build Level 3 release pipeline.",
+      "security-sensitivity-level": "high",
+      "system-information": {
+        "information-types": [
+          {
+            "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5a0010",
+            "title": "Governed Build, CI/CD, and Cryptographic Evidence Artifacts",
+            "description": "Source builds, container images, SBOMs, DSSE SLSA v1.0 provenance, and ML-DSA-87 signed execution receipts.",
+            "confidentiality-impact": {
+              "base": "fips-199-high"
+            },
+            "integrity-impact": {
+              "base": "fips-199-high"
+            },
+            "availability-impact": {
+              "base": "fips-199-moderate"
+            }
+          }
+        ]
+      },
+      "security-impact-level": {
+        "security-objective-confidentiality": "fips-199-high",
+        "security-objective-integrity": "fips-199-high",
+        "security-objective-availability": "fips-199-moderate"
+      },
+      "status": {
+        "state": "operational"
+      },
+      "authorization-boundary": {
+        "description": "Encompasses Trust Zones Z0 (specs/), Z1 (runtime/ + ckx-dagger-shim), Z2 (client-core/), Z3 (sdks/ + services/), and Z4 (ci/ + deploy/ + compliance/ + third_party/)."
+      }
+    },
+    "system-implementation": {
+      "users": [
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5a1001",
+          "role-ids": [
+            "system-owner"
+          ],
+          "description": "Authorized platform operators and CI/CD release engineers."
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5a1002",
+          "role-ids": [
+            "isso"
+          ],
+          "description": "Independent assessors and SecOps officers authorized for Quarantine reset evidence signing."
+        }
+      ],
+      "components": [
+        {
+          "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d000",
+          "type": "software",
+          "title": "Zone Z0 Normative Contracts (specs/)",
+          "description": "C11 ABI, Protobufs, Lean 4 + Z3 formal proofs, OPA/Rego gates, offline fixtures.",
+          "status": {
+            "state": "operational"
+          }
+        },
+        {
+          "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d001",
+          "type": "software",
+          "title": "Zone Z1 Runtime (../ckodex-libcontainer & runtime/rust/ckx-zygote)",
+          "description": "Zero-unsafe OCI runtime, ckx-dagger-shim, AF_UNIX ckx-zygote, pure-Rust cBPF seccomp.",
+          "status": {
+            "state": "operational"
+          }
+        },
+        {
+          "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d002",
+          "type": "software",
+          "title": "Zone Z2 FIPS Client Core (libdagger-rs & libdagger-zig)",
+          "description": "AWS-LC FIPS v3 (#5314) C11 ABI core, CNSA 2.0 TLS 1.3, ML-DSA-87 receipts, DSSE SLSA L3 verifier.",
+          "status": {
+            "state": "operational"
+          }
+        },
+        {
+          "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d003",
+          "type": "service",
+          "title": "Zone Z3 Polyglot SDKs & L7 Services (sdks/ & services/)",
+          "description": "Rust, Zig, Go, Swift, C# pure-BCL, Python, WASM SDKs plus dagger-lb-{rs,zig}, ckodex-gate, ckx-cas-proxy, ckx-agent-sandbox, ckx-dagger.",
+          "status": {
+            "state": "operational"
+          }
+        },
+        {
+          "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d004",
+          "type": "infrastructure",
+          "title": "Zone Z4 Enclave Infrastructure & CI (ci/, deploy/, compliance/, third_party/)",
+          "description": "Offline Go CI modules, ckx-release SLSA L3 pipeline, ckx-verify CLI, Kata CLH manifests, SPIRE/Vault configs.",
+          "status": {
+            "state": "operational"
+          }
+        }
+      ],
+      "inventory-items": [
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5a2001",
+          "description": "Kata Cloud Hypervisor Engine Pools (protected-rw, isolated-pr-ro, untrusted-sandbox) running engine-fips v1.0.0-beta.32."
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5a2002",
+          "description": "L7 Gateways and Governance Services (dagger-lb-rs, dagger-lb-zig, ckodex-gate, ckx-cas-proxy, ckx-agent-sandbox, ckx-dagger)."
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5a2003",
+          "description": "Universal LIBDAGGER_1.1 Polyglot SDKs (Rust, Zig, Go purego, Swift 6, C# .NET pure-BCL, Python CFFI, Browser WASM)."
+        }
+      ]
+    },
+    "control-implementation": {
+      "description": "Complete NIST SP 800-53 Rev. 5 High baseline implementation mapping across Zones Z0-Z4.",
+      "implemented-requirements": [
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0001",
+          "control-id": "ac-6",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d002",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Leased Scope I1-I4 attenuate authority, deadline, and budget strictly monotonically on derivation.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0101"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0002",
+          "control-id": "ac-6.4",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d004",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Segregated engine pools (protected-rw, isolated-pr-ro, untrusted-sandbox) with distinct SPIFFE identities.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0201"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0003",
+          "control-id": "ac-6.8",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d001",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "insecureRootCapabilities=false and Dagger-in-Dagger blocked fail-closed in ckx-dagger-shim.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0301"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0004",
+          "control-id": "ac-6.9",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d001",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Privileged lifecycle transitions emit signed receipts and are recorded in the RFC 9162 Merkle ledger.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0401"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0005",
+          "control-id": "au-12",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d002",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Four-channel observability (Telemetry, Execution, Decision, Evidence) plus detached evidence_lease receipts (I7/I8/I11).",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0501"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0006",
+          "control-id": "cm-7",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d000",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Zero-debt audit, deny.toml supply-chain bans, and OPA/Rego policy gates enforce minimal approved surface.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0601"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0007",
+          "control-id": "cm-14",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d004",
+              "implementation-status": {
+                "state": "partial"
+              },
+              "description": "All container images, base images, and CI lockfiles are pinned to immutable non-synthetic @sha256 digests; live registry-side ML-DSA-87 image signature enforcement remains pending operator registry integration.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0701"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0008",
+          "control-id": "ia-2",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d004",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Zero-uid0 SPIRE workload identity entries with short-lived X.509-SVID (1h) and JWT-SVID (5m) rotation.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0801"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0009",
+          "control-id": "ia-3",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d002",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Mutual TLS 1.3 authentication with SPIFFE URI SAN verification and pure-std peer UID policy gating (OS-level SO_PEERCRED extraction enforced by host UDS gateway / wrapper).",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0901"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0010",
+          "control-id": "ia-5",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d002",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "11 approved <provider>:// secret schemes capped at 128000 bytes; zero static secrets; Zeroizing/ZeroMemory scrubbing.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0a01"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0011",
+          "control-id": "sa-11",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d000",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Lean 4 (37/37 theorems), Z3 (10/10 unsat), OPA (18/18), negative tamper, and 7-SDK adversarial test suites.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0b01"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0012",
+          "control-id": "sc-7",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d004",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Default-deny Kubernetes NetworkPolicies, air-gap offline builds (CARGO_NET_OFFLINE=true, GOPROXY=off), and hostUsers=false.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0c01"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0013",
+          "control-id": "sc-8",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d003",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "HTTP/1.1 smuggling hardening (TE.0, duplicate Content-Length, CRLF/NUL), raw binary framing, and nosniff/no-store headers.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0d01"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0014",
+          "control-id": "sc-8.1",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d002",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "TLS 1.3 only with TLS_AES_256_GCM_SHA384 and MLKEM1024/SecP384r1MLKEM1024 KEX; plaintext tcp:// and TLS 1.2 rejected fail-closed.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0e01"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0015",
+          "control-id": "sc-12",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d002",
+              "implementation-status": {
+                "state": "partial"
+              },
+              "description": "ML-DSA-87 zeroized seed custody and verify_cert_spki_cnsa2 implemented; native ML-DSA-87 X.509 OIDs tracked under DER-2026-01 / POAM-2026-01.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0f01"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0016",
+          "control-id": "sc-13",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d002",
+              "implementation-status": {
+                "state": "partial"
+              },
+              "description": "Live AWS-LC FIPS v3 (CMVP #5314) verified via --features fips and ckx-verify fips-audit; ML-DSA-87 CMVP inclusion and Zig/OpenSSL FIPS container provider tracked under POAM-2026-02 and POAM-2026-03.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c1001"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0017",
+          "control-id": "sc-28",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d002",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Secrets and signing seeds zeroized in memory via Zeroizing and CryptographicOperations.ZeroMemory; AES-256-GCM / SHA-384 at rest.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c1101"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0018",
+          "control-id": "sc-39",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d001",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Kata Cloud Hypervisor microVMs + ckx-dagger-shim (readOnly at /usr/bin/crun and /usr/local/bin/runc) with PR_SET_MDWE and CKXBPF03 seccomp.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c1201"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0019",
+          "control-id": "si-7",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d002",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Fail-closed FIPS POST, offline ML-DSA-87 SLSA bundle verification, DSSE v1 PAE verification, and RFC 9162 Merkle proofs.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c1301"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0020",
+          "control-id": "si-10",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d003",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Strict CLI flag allowlists, embedded-NUL FFI rejection, GraphQL escaping, struct_size and flags validation.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c1401"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0021",
+          "control-id": "si-16",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d003",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "11/14 Rust crate packages (all non-FFI/non-WASM-shim crates, plus sdks/wasm-browser/kernel/src/kernel.rs) enforce #![forbid(unsafe_code)]; FFI/WASM boundary shims are explicitly allowlisted and audited; C# SafeHandle RAII prevents double-free and use-after-dispose.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c1501"
+            }
+          ]
+        },
+        {
+          "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5b0022",
+          "control-id": "sr-11",
+          "by-components": [
+            {
+              "component-uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d004",
+              "implementation-status": {
+                "state": "implemented"
+              },
+              "description": "Dual CycloneDX 1.7 (with CBOM) + SPDX 2.3 SBOMs, DSSE v1 SLSA v1.0 provenance, and cargo-deny license/ban verification.",
+              "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c1601"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

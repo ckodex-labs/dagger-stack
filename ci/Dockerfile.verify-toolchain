@@ -1,0 +1,66 @@
+# Reproducible, air-gap verification toolchain image for offline enclave & CI execution of `make verify`.
+# All downloads resolve exclusively from the internal enclave artifact mirror (zero public internet egress).
+ARG BASE_IMAGE=registry.internal.corp/toolchains/verify-formal:1.0.0@sha256:bceeea5048be0c419b382795118d8f82efcaf2bb96d8e5e7d96297b5a06fa5e9
+ARG TOOLCHAIN_MIRROR=https://artifacts.internal.corp/toolchains
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    DO_NOT_TRACK=1 \
+    CARGO_NET_OFFLINE=true \
+    CARGO_NET_GIT_FETCH_WITH_CLI=false \
+    GOPROXY=off \
+    CGO_ENABLED=0 \
+    SBOM_TOOLS_OFFLINE=1 \
+    CARGO_HOME=/opt/cargo \
+    RUSTUP_HOME=/opt/rustup \
+    ELAN_HOME=/opt/elan \
+    GOPATH=/opt/go \
+    PATH="/opt/cargo/bin:/opt/elan/bin:/opt/go/bin:/usr/local/go/bin:/opt/zig:/usr/local/bin:${PATH}"
+
+ARG RUST_VERSION=1.100.1
+ARG GO_VERSION=1.27.5
+ARG ZIG_VERSION=0.17.1
+ARG LEAN_VERSION=4.37.1
+ARG Z3_VERSION=5.5.0
+ARG OPA_VERSION=1.23.3
+ARG BUF_VERSION=1.76.0
+ARG SBOM_TOOLS_VERSION=0.4.0
+ARG NODE_VERSION=26.0.0
+ARG TOOLCHAIN_SUMS_SHA384=UNSET_REPLACE_IN_DMZ_BUILD
+
+# Install pinned offline toolchains from the internal enclave artifact mirror (TLS 1.3 + SHA-384 verified)
+ARG TOOLCHAIN_MIRROR
+RUN ARCH="$(dpkg --print-architecture)" \
+    && if [ "$ARCH" = "amd64" ]; then Z3_ARCH="x64"; BUF_ARCH="x86_64"; ZIG_ARCH="x86_64"; else Z3_ARCH="arm64"; BUF_ARCH="aarch64"; ZIG_ARCH="aarch64"; fi \
+    && mkdir -p /tmp/tc \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/SHA384SUMS" -o /tmp/tc/SHA384SUMS \
+    && test "${TOOLCHAIN_SUMS_SHA384}" != "UNSET_REPLACE_IN_DMZ_BUILD" \
+    && printf '%s  /tmp/tc/SHA384SUMS\n' "${TOOLCHAIN_SUMS_SHA384}" | sha384sum -c - \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/rust-${RUST_VERSION}-${ZIG_ARCH}-linux.tar.xz" -o /tmp/tc/rust.tar.xz \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/go${GO_VERSION}.linux-${ARCH}.tar.gz" -o /tmp/tc/go.tar.gz \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/zig-${ZIG_ARCH}-linux-${ZIG_VERSION}.tar.xz" -o /tmp/tc/zig.tar.xz \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/lean4-v${LEAN_VERSION}-linux-${ARCH}.tar.xz" -o /tmp/tc/lean.tar.xz \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/z3-${Z3_VERSION}-${Z3_ARCH}-glibc-2.39.zip" -o /tmp/tc/z3.zip \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/opa_linux_${ARCH}_static_v${OPA_VERSION}" -o /tmp/tc/opa \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/buf-Linux-${BUF_ARCH}-v${BUF_VERSION}" -o /tmp/tc/buf \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/sbom-tools-${SBOM_TOOLS_VERSION}-${ZIG_ARCH}-linux" -o /tmp/tc/sbom-tools \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/node-v${NODE_VERSION}-linux-${ARCH}.tar.xz" -o /tmp/tc/node.tar.xz \
+    && (cd /tmp/tc && sha384sum -c SHA384SUMS) \
+    && mkdir -p "${CARGO_HOME}/bin" "${RUSTUP_HOME}" \
+    && tar -xJf /tmp/tc/rust.tar.xz -C /opt/rustup --strip-components=1 \
+    && tar -C /usr/local -xzf /tmp/tc/go.tar.gz \
+    && mkdir -p /opt/zig \
+    && tar -xJf /tmp/tc/zig.tar.xz -C /opt/zig --strip-components=1 \
+    && mkdir -p "${ELAN_HOME}" \
+    && tar -xJf /tmp/tc/lean.tar.xz -C "${ELAN_HOME}" --strip-components=1 \
+    && unzip -q /tmp/tc/z3.zip -d /tmp/tc/z3 \
+    && install -m 0755 "/tmp/tc/z3/z3-${Z3_VERSION}-${Z3_ARCH}-glibc-2.39/bin/z3" /usr/local/bin/z3 \
+    && install -m 0755 /tmp/tc/opa /usr/local/bin/opa \
+    && install -m 0755 /tmp/tc/buf /usr/local/bin/buf \
+    && install -m 0755 /tmp/tc/sbom-tools /usr/local/bin/sbom-tools \
+    && tar -xJf /tmp/tc/node.tar.xz -C /usr/local --strip-components=1 \
+    && rm -rf /tmp/tc
+
+USER 65532:65532
+WORKDIR /workspace
+CMD ["make", "verify"]

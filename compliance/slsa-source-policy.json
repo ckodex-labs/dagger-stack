@@ -1,0 +1,58 @@
+{
+  "schema": "ckodex.slsa.source-policy.v1",
+  "slsa_source_spec": "1.0",
+  "target_level": "SLSA_SOURCE_LEVEL_3",
+  "protected_branches": ["main", "release/*"],
+  "immutable_tag_patterns": ["v*"],
+  "require_signed_commits": true,
+  "require_signed_tags": true,
+  "allowed_git_signature_algorithms": [
+    "ssh-mldsa87-p384",
+    "ecdsa-sha2-nistp384",
+    "rsa-sha2-512-min4096"
+  ],
+  "forbidden_git_signature_algorithms": [
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256"
+  ],
+  "require_two_party_review": true,
+  "allow_force_push": false,
+  "allow_deletions": false,
+  "history_retention_days": 2555,
+  "codeowners_enforced": true,
+  "required_status_checks": [
+    "Public Standalone Gate (Go Modules, C11 ABI, Rust Codegen, C#, WASM)"
+  ],
+  "enclave_required_status_checks": [
+    "Offline Formal, DMZ Lockstep & 3-Way ABI Gate",
+    "SSDLC, SLSA Build/Source L3, VSA & Publish Readiness Gate"
+  ],
+  "bootstrap_single_maintainer_note": "During single-maintainer bootstrap on github.com/ckodex-labs, org-admin bypass applies until a second reviewer joins each trust zone.",
+  "trust_zones": [
+    {
+      "id": "Z0-specs",
+      "approvers_required": 2,
+      "signing_identity": "spiffe://ckodex.internal/ci/signer/specs"
+    },
+    {
+      "id": "Z1-runtime",
+      "approvers_required": 2,
+      "signing_identity": "spiffe://ckodex.internal/ci/signer/runtime"
+    },
+    {
+      "id": "Z2-client-core",
+      "approvers_required": 2,
+      "signing_identity": "spiffe://ckodex.internal/ci/signer/client-core"
+    },
+    {
+      "id": "Z3-sdks-services",
+      "approvers_required": 2,
+      "signing_identity": "spiffe://ckodex.internal/ci/signer/apps"
+    },
+    {
+      "id": "Z4-ci-deploy",
+      "approvers_required": 2,
+      "signing_identity": "spiffe://ckodex.internal/ci/signer/platform"
+    }
+  ]
+}

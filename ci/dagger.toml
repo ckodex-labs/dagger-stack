@@ -1,0 +1,50 @@
+# Inherit shared corporate tool pins and policies (one [[include]] supported)
+[[include]]
+source = "git.internal.corp/platform/dagger-base@v1.4.0"
+
+ignore = ["target/", ".zig-cache/", "zig-out/", ".git/", "artifacts/"]
+check-generated = true
+
+[modules.rust-ci]
+source = "./modules/rust-ci"
+main = true
+
+[modules.rust-ci.settings]
+toolchainImage = "registry.internal.corp/toolchains/rust-hardened:1.100-bookworm@sha256:8c98557c192e5af26f32fc971516ebec17d9cf3e8ccfe7db3683ca34db8e1756"
+sourceDateEpoch = "1735689600"
+
+[modules.zig-ci]
+source = "./modules/zig-ci"
+
+[modules.zig-ci.settings]
+toolchainImage = "registry.internal.corp/toolchains/zig-hardened:0.17.1@sha256:3de6841b782b61b497b580c60f0ebc3c878c01cd94b1c6fa82e26709203581c1"
+
+[modules.build-fips]
+source = "./modules/build-fips"
+
+[modules.build-fips.settings]
+toolchainImage = "registry.internal.corp/toolchains/fips-builder:1.0.0@sha256:d652e8f46cb1ba8a6e3fd9c48500e88f7e82d8aa4b5a1e10da9f8a950d0b6c7f"
+sourceDateEpoch = "1735689600"
+
+[modules.verify-parity]
+source = "./modules/verify-parity"
+
+[modules.verify-parity.settings]
+toolchainImage = "registry.internal.corp/toolchains/verify-formal:1.0.0@sha256:bceeea5048be0c419b382795118d8f82efcaf2bb96d8e5e7d96297b5a06fa5e9"
+
+[modules.release-bundle]
+source = "./modules/release-bundle"
+
+[modules.release-bundle.settings]
+toolchainImage = "registry.internal.corp/toolchains/supply-chain:1.0.0@sha256:00c5645b2fa40259d3e99cbfb2ade2f0b645203a2713ce26e392e313fc3c9032"
+sourceDateEpoch = "1735689600"
+
+[modules.parity-watch]
+source = "./modules/parity-watch"
+
+[modules.parity-watch.settings]
+toolchainImage = "registry.internal.corp/toolchains/dmz-watchdog:1.0.0@sha256:1ec682d02b96accd54e7c4accc41cde97a4e10ed43dbb1b8a042aaba4be9d36e"
+
+# Managed by `dagger module install` / `dagger module init go` for ahead-of-time SDK codegen
+[sdks.go]
+source = "git.internal.corp/dagger-mirrors/sdk-go@v1.0.0-beta.32"

@@ -1,0 +1,118 @@
+# Offline Deterministic SDK Release Packaging
+
+This document describes the air-gap-ready packaging, cryptographic signing, SBOM/provenance integration, path hygiene, and independent consumer verification workflow for all seven `dagger-stack` SDKs and the Zone `Z0` C11 ABI headers.
+
+---
+
+## 1. Packaging & Verification Commands
+
+Implemented in `ci/ckx-verify` ([sdk_assurance.rs](../../ci/ckx-verify/src/sdk_assurance.rs)) and exposed through the root [Makefile](../../Makefile):
+
+```sh
+# 1. Run static resilience, memory-safety, and Git CLI hardening audit across all 7 SDKs
+make sdk-audit
+
+# 2. Build deterministic per-SDK tarballs, generate SDK_RELEASE_MANIFEST.json,
+#    sign with ML-DSA-87, emit SHA384SUMS, and verify immediately
+make sdk-package
+```
+
+Direct CLI invocation (for custom output directories or air-gapped verification hosts):
+
+```sh
+cargo run --offline --locked --manifest-path ci/ckx-verify/Cargo.toml -- \
+  sdk-package --out artifacts/sdk-packages
+
+cargo run --offline --locked --manifest-path ci/ckx-verify/Cargo.toml -- \
+  sdk-package --verify artifacts/sdk-packages
+
+(cd artifacts/sdk-packages && shasum -a 384 -c SHA384SUMS)
+```
+
+---
+
+## 2. Deterministic Archive Format
+
+`ckx-verify sdk-package --out <dir>` packages all seven SDKs (`rust`, `zig`, `go-purego`, `swift`, `csharp`, `python-cffi`, `wasm-browser`) plus the Zone `Z0` C11 ABI headers (`specs/abi/dagger.h`, `specs/abi/libdagger.map`) into reproducible per-SDK `.tar.gz` archives:
+
+- **Timestamp pinning:** `SOURCE_DATE_EPOCH` fixes archive header modification times.
+- **Canonical ordering:** Directory entries are sorted lexicographically prior to insertion.
+- **Fixed ownership:** Archive `uid` and `gid` are normalized deterministically.
+- **No build caches:** Excludes `target/`, `target-cabi/`, `target-wasm/`, `.zig-cache/`, `zig-out/`, `.build/`, `bin/`, `obj/`, and `__pycache__/`.
+
+---
+
+## 3. Output Artifacts & Manifest Schema
+
+```text
+artifacts/sdk-packages/
+├── ckodex-dagger-sdk-<sdk>-<version>.tar.gz  # Deterministic archive per SDK + abi headers
+├── sdk-packages.cdx.json                     # CycloneDX 1.7 + CBOM (validated by sbom-tools)
+├── sdk-packages-oscal-1.2.3-ar.json          # OSCAL 1.2.3 assessment-results (sbom-tools -o oscal-json)
+├── SDK_RELEASE_MANIFEST.json                 # Version, git commit, cleanliness, digests, posture
+├── SDK_RELEASE_MANIFEST.sig.json             # ML-DSA-87 signature over manifest (OFFLINE_BUNDLE_CONTEXT)
+├── trusted-root.json                         # Verifying key metadata for offline verification
+└── SHA384SUMS                                # SHA-384 checksums covering all packaged files
+```
+
+### `SDK_RELEASE_MANIFEST.json` Fields
+
+| Field | Source |
+| :--- | :--- |
+| `schema` | `"ckodex.dagger.sdk-release-manifest.v1"` |
+| `release_version` | Exact contents of [RELEASE_VERSION](../../RELEASE_VERSION) (`1.0.0-rc.1`) |
+| `git_commit` | `git rev-parse HEAD` |
+| `git_tree_clean` | Working-tree cleanliness boolean |
+| `source_date_epoch` | Deterministic archive epoch (`1704067200`) |
+| `bundle_root_sha384` | Root SHA-384 digest over packaged archives and ABI headers |
+| `abi_headers` | Map of `specs/abi/dagger.h` and `specs/abi/libdagger.map` to their SHA-384 digests |
+| `cnsa2_posture` | `{ profile, tls_min_version, signature_algorithm, hash_algorithm, zero_256bit_ecc }` |
+| `sdks[]` | Array of `{ name, archive, file_count, size_bytes, sha256, sha384, target_platforms }` |
+
+### Cryptographic Verification
+
+`sdk-package --verify <dir>` performs three independent checks and fails closed on any single-byte mismatch:
+
+1. Recomputes `SHA-256` and `SHA-384` digests for every `.tar.gz` archive and matches them against `SDK_RELEASE_MANIFEST.json`.
+2. Verifies `SHA384SUMS` against all files in `<dir>`.
+3. Verifies the FIPS 204 `ML-DSA-87` signature in `SDK_RELEASE_MANIFEST.sig.json` against `trusted-root.json` using the domain-separated context `OFFLINE_BUNDLE_CONTEXT` (`ckodex.libdagger.slsa.bundle.v1`).
+
+---
+
+## 4. SBOM, Provenance & Dogfood Release Integration
+
+SDK packaging complements the full self-hosting SSDLC pipeline (`make release-dogfood` via `ci/ssdlc-pipeline`):
+
+- **Dual SBOM + CBOM:** `CycloneDX 1.7` (including Cryptographic Bill of Materials) and `SPDX 2.3`, validated offline via `sbom-tools --offline validate --standard cnsa2,pqc,cisa-2026,ntia,ssdf -o oscal-json` (emitting `OSCAL 1.2.3` `assessment-results`).
+- **SBOM & OSCAL Verification:** `make sbom-audit` runs `sbom-tools` quality (`standard >= 80`, `cbom >= 85`) and compliance checks plus `ckx-verify oscal-check` offline.
+- **Provenance:** SLSA v1.0 DSSE attestation signed with `ML-DSA-87` (`ml-dsa 0.1.3`, zeroized seed).
+- **Transparency Log:** `RFC 9162` SHA-384 Merkle inclusion proof verified offline by `ckx-verify`, C#, Swift 6, and Browser WASM (`sdks/wasm-browser/web/test_wasm_browser.mjs --verify-release`).
+- **Assessor Bundle:** `make scrutiny-bundle` exports `artifacts/scrutiny-bundle` (OSCAL `v1.2.3` 6-doc suite + `sbom-platform.cdx.json` + `sbom-assessment-results-oscal.json`, formal proofs, CBOM, and `SHA384SUMS`).
+
+---
+
+## 5. Artifact Path Hygiene (`trim-paths = "object"`)
+
+Release Rust builds configure `CARGO_PROFILE_RELEASE_TRIM_PATHS=object` (enforced in `ci/modules/rust-ci/main.go` and qualified by `CKX-TSC-001` in [ADR-0011](../adr/ADR-0011-rust-1-101-qualification-policy.md)).
+
+- **What `trim-paths = "object"` removes:** Source file path strings embedded by `rustc` inside compiled object files (`.o`/`.rlib`).
+- **Residual paths (documented truthfully):** Platform linkers (notably macOS `ld`/Mach-O UUIDs and debug symbols) or external C/C++ build scripts can still leave residual build-directory paths inside final linked binaries. The `CKX-TSC-001` M2 qualification script (`ci/qualify/rust-1.101/run-qualification.sh`) explicitly scans linked binaries with `strings` across two distinct build paths and records any residual hits verbatim in `qualification-results.json` rather than masking them.
+
+---
+
+## 6. Air-Gap Consumer Verification Checklist
+
+On a disconnected enclave workstation importing `artifacts/sdk-packages`:
+
+```sh
+# 1. Verify SHA-384 checksum file
+(cd sdk-packages && shasum -a 384 -c SHA384SUMS)
+
+# 2. Verify archive digests + ML-DSA-87 signature against pinned trusted-root.json
+ckx-verify sdk-package --verify sdk-packages
+
+# 3. Verify unpacked ABI header matches LIBDAGGER_1.1 (0x00010100)
+tar -tzf sdk-packages/ckodex-dagger-sdk-rust-1.0.0-rc.1.tar.gz | grep dagger.h
+```
+
+Reject the bundle immediately if `sdk-package --verify` exits non-zero, `trusted-root.json` does not match the enclave's out-of-band pinned root digest, or `git_tree_clean` is `false` for a production release.

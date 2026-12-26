@@ -1,0 +1,25 @@
+# Companion /etc/dagger/engine.toml for settings exclusive to BuildKit TOML.
+#
+# PRECEDENCE TRAP GUARD:
+# Any host entry present in engine.json completely replaces [registry."<host>"]
+# in engine.toml, silently dropping [[registry."<host>".keypair]] mTLS certs.
+# Therefore, `registry.internal.corp` is configured EXCLUSIVELY here and omitted
+# from engine.json.
+
+[dns]
+  searchDomains = ["internal.corp", "svc.cluster.local"]
+  options = ["ndots:2"]
+
+[registry."registry.internal.corp"]
+  ca = ["/run/spire/svid/bundle.pem"]
+
+  [[registry."registry.internal.corp".keypair]]
+    key = "/run/spire/svid/tls.key"
+    cert = "/run/spire/svid/tls.crt"
+
+[registry."cas.internal.corp"]
+  ca = ["/run/spire/svid/bundle.pem"]
+
+  [[registry."cas.internal.corp".keypair]]
+    key = "/run/spire/svid/tls.key"
+    cert = "/run/spire/svid/tls.crt"

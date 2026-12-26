@@ -1,0 +1,53 @@
+{
+  "abi_version": "1.1.0",
+  "soname": "libdagger.so.1",
+  "symbol_version_node": "LIBDAGGER_1.1",
+  "secret_max_bytes": 128000,
+  "crypto_profiles": [
+    "DAGGER_CRYPTO_CNSA2_STRICT",
+    "DAGGER_CRYPTO_CNSA2_TRANSITIONAL_X509"
+  ],
+  "versioned_option_structs": [
+    "dagger_init_options_t",
+    "dagger_client_options_t",
+    "dagger_secret_options_t",
+    "dagger_verify_options_t",
+    "dagger_scope_options_t",
+    "dagger_scope_derive_options_t",
+    "dagger_scope_shutdown_options_t"
+  ],
+  "exported_symbols": [
+    "dagger_abi_version",
+    "dagger_init",
+    "dagger_fips_status",
+    "dagger_client_open",
+    "dagger_client_close",
+    "dagger_client_poll_fd",
+    "dagger_client_drain_events",
+    "dagger_client_set_secret",
+    "dagger_query_builder_new",
+    "dagger_query_builder_select",
+    "dagger_query_builder_arg_str",
+    "dagger_query_builder_build",
+    "dagger_query_builder_free",
+    "dagger_execute_graphql",
+    "dagger_eval_async",
+    "dagger_cancel_token_new",
+    "dagger_cancel_token_cancel",
+    "dagger_cancel_token_free",
+    "dagger_verify_artifact",
+    "dagger_handle_release",
+    "dagger_bytes_free",
+    "dagger_error_message",
+    "dagger_error_free",
+    "dagger_scope_boot",
+    "dagger_scope_derive",
+    "dagger_scope_cancel",
+    "dagger_scope_heartbeat",
+    "dagger_scope_status",
+    "dagger_scope_export_observability",
+    "dagger_execute_graphql_scoped",
+    "dagger_scope_shutdown",
+    "dagger_scope_free"
+  ]
+}
