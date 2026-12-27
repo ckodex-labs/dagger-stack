@@ -491,10 +491,18 @@ pub fn stage_vendors(root: &Path, out_dir: &Path, standalone_only: bool) -> Resu
     fs::create_dir_all(&rust_out).map_err(|e| format!("mkdir vendor-rust: {e}"))?;
     fs::create_dir_all(&manifests_out).map_err(|e| format!("mkdir manifests: {e}"))?;
 
-    let cargo_env = [
-        ("CARGO_NET_OFFLINE", "true"),
-        ("CARGO_NET_GIT_FETCH_WITH_CLI", "false"),
-    ];
+    let is_offline = matches!(
+        std::env::var("CARGO_NET_OFFLINE").as_deref(),
+        Ok("true") | Ok("1")
+    );
+    let cargo_env: &[(&str, &str)] = if is_offline {
+        &[
+            ("CARGO_NET_OFFLINE", "true"),
+            ("CARGO_NET_GIT_FETCH_WITH_CLI", "false"),
+        ]
+    } else {
+        &[("CARGO_NET_GIT_FETCH_WITH_CLI", "false")]
+    };
     let workspaces = select_stage_workspaces(standalone_only);
     let mut rust_entries = Vec::new();
     let mut checksum_targets: Vec<String> = Vec::new();
@@ -503,12 +511,21 @@ pub fn stage_vendors(root: &Path, out_dir: &Path, standalone_only: bool) -> Resu
         let slug = ws.replace('/', "__");
         let target = rust_out.join(&slug);
         let target_str = target.to_string_lossy().into_owned();
-        run_cmd_checked(
-            "cargo",
-            &["vendor", "--locked", "--offline", &target_str],
-            &root.join(ws),
-            &cargo_env,
-        )?;
+        if is_offline {
+            run_cmd_checked(
+                "cargo",
+                &["vendor", "--locked", "--offline", &target_str],
+                &root.join(ws),
+                cargo_env,
+            )?;
+        } else {
+            run_cmd_checked(
+                "cargo",
+                &["vendor", "--locked", &target_str],
+                &root.join(ws),
+                cargo_env,
+            )?;
+        }
         if !target.is_dir() {
             fs::create_dir_all(&target)
                 .map_err(|e| format!("mkdir empty vendor '{}': {e}", target.display()))?;

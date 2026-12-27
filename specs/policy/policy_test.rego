@@ -308,3 +308,10 @@ test_leased_scope_rejects_i9_i12_boot_and_shutdown_violations if {
 	bad_sum := object.union(valid_leased_scope_input, {"shutdown": object.union(valid_leased_scope_input.shutdown, {"settle_ms": 900})})
 	count(leased_scope.deny) > 0 with input as bad_sum
 }
+
+test_all_four_policies_default_deny_empty_input if {
+	count(crypto.deny) > 0 with input as {}
+	count(zones.deny) > 0 with input as {}
+	count(supply_chain.deny) > 0 with input as {}
+	count(leased_scope.deny) > 0 with input as {}
+}

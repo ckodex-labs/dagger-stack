@@ -143,7 +143,7 @@ fn spawn_loopback_engine() -> Result<(String, Arc<AtomicBool>, thread::JoinHandl
                     let _ = sock.set_nonblocking(false);
                     let mut buf = [0u8; 4096];
                     let _ = sock.read(&mut buf);
-                    let body = r#"{"data":{"version":"v1.0.0-beta.32+dogfood-loopback"}}"#;
+                    let body = r#"{"data":{"version":"v1.0.0+dogfood-loopback"}}"#;
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()

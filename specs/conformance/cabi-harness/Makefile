@@ -26,14 +26,16 @@ test: harness
 
 RUST_SOURCES := $(wildcard ../../../client-core/rust/libdagger-*/src/*.rs) $(wildcard ../../../client-core/rust/libdagger-*/Cargo.toml)
 
+CARGO_OFFLINE_FLAG := $(if $(filter true 1,$(AIRGAP_OFFLINE) $(CARGO_NET_OFFLINE)),--offline,)
+
 $(RUST_STATICLIB): $(RUST_SOURCES)
-	RUSTFLAGS="-D warnings" cargo build --offline --locked --manifest-path $(RUST_CARGO_TOML) -p libdagger-ffi --target-dir $(RUST_TARGET_DIR)
+	RUSTFLAGS="-D warnings" cargo build $(CARGO_OFFLINE_FLAG) --locked --manifest-path $(RUST_CARGO_TOML) -p libdagger-ffi --target-dir $(RUST_TARGET_DIR)
 
 harness-rust: harness.c $(RUST_STATICLIB) ../../abi/dagger.h
 	$(CC) $(CFLAGS) -o harness-rust harness.c $(RUST_STATICLIB) $(LINUX_NOEXECSTACK) -lpthread -lm -ldl
 
 test-rust: harness-rust
-	./harness-rust
+	DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} ./harness-rust
 
 $(ZIG_STATICLIB): $(ZIG_PKG_DIR)/build.zig $(ZIG_PKG_DIR)/src/root.zig $(ZIG_PKG_DIR)/src/cabi.zig $(ZIG_PKG_DIR)/src/cnsa2_crypto.zig $(ZIG_PKG_DIR)/src/leased_scope.zig
 	(cd $(ZIG_PKG_DIR) && zig build $(ZIG_BUILD_FLAGS))
@@ -42,7 +44,7 @@ harness-zig: harness.c $(ZIG_STATICLIB) ../../abi/dagger.h
 	$(CC) $(CFLAGS) -o harness-zig harness.c $(ZIG_STATICLIB) $(ZIG_CRYPTO_LDFLAGS) $(LINUX_NOEXECSTACK) -lpthread -lm
 
 test-zig: harness-zig
-	./harness-zig
+	DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} ./harness-zig
 
 live-upstream-rust: live_upstream_test.c $(RUST_STATICLIB) ../../abi/dagger.h
 	$(CC) $(CFLAGS) -o live-upstream-rust live_upstream_test.c $(RUST_STATICLIB) $(LINUX_NOEXECSTACK) -lpthread -lm -ldl

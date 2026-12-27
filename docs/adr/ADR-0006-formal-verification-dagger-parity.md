@@ -16,3 +16,8 @@ Adopt the 5-stage Proof-Driven Engineering (PDE) verification suite under `specs
 3. **Independent Z3 5.5.0 SMT-LIB2 Cross-Verification (`specs/formal/smt/dagger_parity.smt2`):** Independently proves 7 `unsat` obligations over the same invariants.
 4. **Differential Parity Oracle (`specs/formal/oracle/parity_oracle.py`):** Cross-checks OPA/Rego (`39` cases), C11 ABI (`harness` + `harness-rust` + 23 `LIBDAGGER_1.0` symbols), Rust + Zig offline test suites, and a 14-point Dagger 1.0 parity feature matrix.
 5. **Fail-Closed Negative Tamper Tests & Evidence Receipt (`specs/formal/test_negative_tamper.py`, `specs/formal/receipt.json`):** Proves tampered SHA-384 manifests, `sorryAx`, and weakened SMT properties fail closed, and records an explicit Dependency & Assumption Boundary DAG distinguishing machine-proved invariants from assumed external boundaries (AWS-LC FIPS #5314, Linux kernel syscalls, Kata KVM hardware, upstream Dagger Go Engine).
+
+## Update Note (`v1.0.0-rc.2`)
+
+- **Expanded Formal Scope:** Lean 4.36.0 proofs expanded from 23 to **37/37** theorems (covering Leased Scope invariants `I1`–`I12` per [ADR-0010](ADR-0010-leased-scope-client.md)), Z3 SMT-LIB2 expanded to **10/10** `unsat` obligations, and C11 ABI coverage expanded from 23 `LIBDAGGER_1.0` symbols to **32** `LIBDAGGER_1.1` symbols.
+- **Zero-Python Governance CLI:** `specs/formal/oracle/parity_oracle.py` and `specs/formal/test_negative_tamper.py` were replaced by the pure-Rust `ci/ckx-verify` subcommands (`ckx-verify formal`, `ckx-verify negative-tamper`, and `make verify`).

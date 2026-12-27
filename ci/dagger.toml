@@ -47,4 +47,4 @@ toolchainImage = "registry.internal.corp/toolchains/dmz-watchdog:1.0.0@sha256:1e
 
 # Managed by `dagger module install` / `dagger module init go` for ahead-of-time SDK codegen
 [sdks.go]
-source = "git.internal.corp/dagger-mirrors/sdk-go@v1.0.0-beta.32"
+source = "git.internal.corp/dagger-mirrors/sdk-go@v1.0.0"

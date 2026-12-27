@@ -610,6 +610,12 @@ pub const DaggerLoadBalancerServer = struct {
             break :blk cert_id;
         } else hdr_spiffe;
 
+        if (!std.mem.startsWith(u8, spiffe_id, "spiffe://ckodex.internal/")) {
+            self.recordAudit(spiffe_id, "anonymous-session", .isolated_pr_ro, "NONE", "DENY");
+            writeSimpleIoResponse(io, "403 Forbidden", "{\"error\":\"untrusted SPIFFE identity\"}");
+            return;
+        }
+
         const session_uuid = req.header("x-docker-expose-session-uuid") orelse
             (req.header("x-dagger-session-id") orelse "anonymous-session");
         const workspace = req.header("x-ckodex-workspace") orelse "default-workspace";
@@ -643,6 +649,11 @@ pub const DaggerLoadBalancerServer = struct {
         }
 
         const pool: lb.EnginePool = if (protected_branch) .protected_rw else .isolated_pr_ro;
+        if (protected_branch and !std.mem.startsWith(u8, spiffe_id, "spiffe://ckodex.internal/ci/protected/")) {
+            self.recordAudit(spiffe_id, session_uuid, pool, "NONE", "DENY");
+            writeSimpleIoResponse(io, "403 Forbidden", "{\"error\":\"caller identity forbidden from protected pool\"}");
+            return;
+        }
         const part_key = lb.cachePartitionKey(
             self.allocator,
             spiffe_id,
@@ -923,9 +934,10 @@ pub const DaggerLoadBalancerServer = struct {
     }
 
     fn parseH2InitialHeaders(parent_alloc: std.mem.Allocator, initial_bytes: []const u8) !H2Headers {
-        var out: H2Headers = .{ .arena = std.heap.ArenaAllocator.init(parent_alloc) };
+        const arena_val = std.heap.ArenaAllocator.init(parent_alloc);
+        var out: H2Headers = .{ .arena = arena_val };
         errdefer out.deinit();
-        const alloc = out.arena.?.allocator();
+        const alloc = if (out.arena) |*a| a.allocator() else return error.OutOfMemory;
         if (initial_bytes.len < HTTP2_PREFACE.len) return error.MalformedH2Headers;
 
         var hblock = std.ArrayList(u8).empty;

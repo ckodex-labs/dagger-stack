@@ -516,12 +516,16 @@ func (s *Scope) PollGateHeartbeat(gateBaseURL string) (bool, error) {
 	cli := &http.Client{Timeout: 5 * time.Second}
 	resp, err := cli.Post(base+"/v1/scope/heartbeat", "application/json", bytes.NewReader(body))
 	if err != nil {
-		_ = s.RecordHeartbeat(false, false)
+		if hbErr := s.RecordHeartbeat(false, false); hbErr != nil {
+			return false, fmt.Errorf("%w (heartbeat update: %v)", err, hbErr)
+		}
 		return false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		_ = s.RecordHeartbeat(false, false)
+		if hbErr := s.RecordHeartbeat(false, false); hbErr != nil {
+			return false, fmt.Errorf("gate /v1/scope/heartbeat returned HTTP %d (heartbeat update: %v)", resp.StatusCode, hbErr)
+		}
 		return false, fmt.Errorf("gate /v1/scope/heartbeat returned HTTP %d", resp.StatusCode)
 	}
 	var hb struct {
@@ -532,7 +536,9 @@ func (s *Scope) PollGateHeartbeat(gateBaseURL string) (bool, error) {
 		RevokedBy      string `json:"revoked_by"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&hb); err != nil {
-		_ = s.RecordHeartbeat(false, false)
+		if hbErr := s.RecordHeartbeat(false, false); hbErr != nil {
+			return false, fmt.Errorf("%w (heartbeat update: %v)", err, hbErr)
+		}
 		return false, err
 	}
 	if hb.Revoked {
@@ -540,10 +546,17 @@ func (s *Scope) PollGateHeartbeat(gateBaseURL string) (bool, error) {
 		if hb.Quarantined {
 			cause = CancelCause{Kind: CauseQuarantine, Detail: hb.EffectiveCause}
 		}
-		_ = s.RecordHeartbeat(false, true)
 		s.Cancel(cause, CancelHard)
+		hbRec := s.RecordHeartbeat(false, true)
+		detail := "gate heartbeat revoked scope"
+		if hbRec != nil {
+			detail = fmt.Sprintf("gate heartbeat revoked scope: effective_cause=%s", hbRec.EffectiveCause.CanonicalString())
+		}
+		s.emitEvent(ChannelDecision, "I5", "scope.heartbeat.revoked", detail, false)
 		return false, nil
 	}
-	_ = s.RecordHeartbeat(true, false)
+	if hbRec := s.RecordHeartbeat(true, false); hbRec != nil {
+		return false, nil
+	}
 	return true, nil
 }

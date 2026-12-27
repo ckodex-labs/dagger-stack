@@ -4,7 +4,16 @@ import (
 	"context"
 	"dagger/zig-ci/internal/dagger"
 	"fmt"
+	"regexp"
 )
+
+var validZigTargetRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+var validZigOptimize = map[string]bool{
+	"Debug":        true,
+	"ReleaseSafe":  true,
+	"ReleaseFast":  true,
+	"ReleaseSmall": true,
+}
 
 // ZigCi provides air-gapped, cross-compiling build and test primitives for Zig projects.
 type ZigCi struct {
@@ -91,7 +100,13 @@ func (m *ZigCi) Build(
 	useSystemLibs bool,
 	// +optional
 	internalCA *dagger.File,
-) *dagger.Directory {
+) (*dagger.Directory, error) {
+	if !validZigTargetRe.MatchString(target) {
+		return nil, fmt.Errorf("invalid Zig target %q", target)
+	}
+	if !validZigOptimize[optimize] {
+		return nil, fmt.Errorf("invalid Zig optimize mode %q", optimize)
+	}
 	args := []string{
 		"zig", "build",
 		"--prefix", "/out",
@@ -104,7 +119,7 @@ func (m *ZigCi) Build(
 
 	return m.baseEnv(offlinePackages, internalCA).
 		WithExec(args).
-		Directory("/out")
+		Directory("/out"), nil
 }
 
 // Test verifies Zig formatting conformance and runs the unit test suite offline.
@@ -124,14 +139,17 @@ func (m *ZigCi) ReleaseMatrix(
 	ctx context.Context,
 	// +optional
 	offlinePackages *dagger.Directory,
-) *dagger.Directory {
+) (*dagger.Directory, error) {
 	targets := []string{"x86_64-linux-musl", "aarch64-linux-musl"}
 	bundle := dag.Directory()
 
 	for _, t := range targets {
-		out := m.Build(ctx, offlinePackages, t, "ReleaseSafe", false, nil)
+		out, err := m.Build(ctx, offlinePackages, t, "ReleaseSafe", false, nil)
+		if err != nil {
+			return nil, err
+		}
 		bundle = bundle.WithDirectory(t, out)
 	}
 
-	return bundle
+	return bundle, nil
 }

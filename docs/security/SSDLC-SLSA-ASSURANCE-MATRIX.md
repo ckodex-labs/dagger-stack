@@ -1,6 +1,6 @@
 # SSDLC, SLSA, NIST SSDF & OWASP 2025 Assurance Matrix
 
-**Platform:** `ckodex-dagger-platform` (`v1.0.0-rc.1`)  
+**Platform:** `ckodex-dagger-platform` (`v1.0.0-rc.2`)  
 **Assurance Profile:** CNSA 2.0 Sovereign Strict / FIPS 140-3 CMVP #5314 / OSCAL `1.2.3` / CycloneDX `1.7`  
 **Primary Gate:** `make publish-audit` & `make release-gates`
 
@@ -24,7 +24,7 @@ This document maps the repository's concrete controls, files, and offline verifi
 | :--- | :--- | :--- |
 | **Build Track L0–L1** | Verified locally | Reproducible `in-toto` Statement v1 + SLSA Provenance v1.0 (`provenance.slsa.json`) emitted by `ci/ssdlc-pipeline` with `SOURCE_DATE_EPOCH` and zero synthetic digests |
 | **Build Track L2–L3** | Enclave-gated (truthful level) | DSSE v1 (`application/vnd.in-toto+json`) signed with FIPS 204 `ML-DSA-87` (`provenance.intoto.jsonl`); `achievedSlsaBuildLevel` reports `3` strictly under `enclave-release` + external key custody + live FIPS, otherwise `1` |
-| **Source Track L0–L3** | Policy-enforced | [compliance/slsa-source-policy.json](../../compliance/slsa-source-policy.json) (`SLSA_SOURCE_LEVEL_3`): protected `main`/`release/*`, immutable `v*` tags, signed commits/tags (`ssh-mldsa87-p384` or transitional P-384/RSA-4096), two-party review, zero force-push, Trust-Zone `CODEOWNERS` |
+| **Source Track L0–L3** | Bootstrap enforced (`SLSA_SOURCE_LEVEL_2_BOOTSTRAP`) / Target `SLSA_SOURCE_LEVEL_3` | [compliance/slsa-source-policy.json](../../compliance/slsa-source-policy.json) honestly reports **`SLSA_SOURCE_LEVEL_2_BOOTSTRAP`** currently enforced (`two_party_review_enforced_on_github: false` during single-maintainer bootstrap) and **`SLSA_SOURCE_LEVEL_3`** as the GA target: protected `main`/`release/*`, immutable `v*` tags, signed commits/tags (`ssh-mldsa87-p384` or transitional P-384/RSA-4096), two-party review required for GA (`require_two_party_review_for_ga: true`), zero force-push, Trust-Zone `CODEOWNERS` |
 | **SLSA VSA v1.0** | Verified | `SLSA_VSA_V1_PREDICATE` (`https://slsa.dev/verification_summary/v1`) verified by `verify_dsse_slsa_vsa_v1` in [receipt.rs](../../client-core/rust/libdagger-adapters/src/receipt.rs), emitted by `ci/ssdlc-pipeline` and `ckx-verify publish-audit` (`vsa.intoto.jsonl`) |
 | **OCI 1.1 Referrers** | Verified offline | Air-gapped `OciLayoutStore` packs manifests, CycloneDX `1.7`, SPDX `2.3`, OSCAL `1.2.3`, DSSE provenance, DSSE VSA, and `ML-DSA-87` receipts with SHA-384 verification |
 
@@ -44,7 +44,7 @@ This document maps the repository's concrete controls, files, and offline verifi
 - **Time-Tampering & Replay Protection:** `libdagger-domain::time_guard` (`UtcTimestamp`, `ClockGuard`, bounded canonical `RCv1` `ReplayCache`) and `libdagger-adapters::time_guard` (`Cnsa2TimestampVerifier` with `ML-DSA-87` + constant-time `HMAC-SHA384`, authenticated snapshot round-tripping), wired live into `ckodex-gate --self-check` and `make dogfood-ci` (`TIME-TAMPER-*` drills).
 - **Datetime Hygiene:** `jiff 1.1` mandatory across Rust workspaces; `cargo-deny` runs with zero advisory exceptions (`ignore = []`) and permanently bans `chrono`, `chrono-tz`, `time-tz`, and `temporal`.
 - **Zero-Secret & Zero-Leak Hygiene:** `gitleaks` hook and `publish-audit` scan enforcing zero committed secrets and zero personal workstation paths.
-- **Air-Gap Transfer & Zero-Cache Verification:** `make airgap-bundle` stages offline vendors (`--standalone-only` supported for sibling-free 11-workspace builds), verifies `SHA384SUMS`, and proves zero-cache Rust/Go/C# builds with empty `CARGO_HOME`/`GOMODCACHE`/`NUGET_PACKAGES`; `sdks/csharp/NuGet.Config` clears NuGet feeds, and workflows use `vars.CKX_TOOLCHAIN_REGISTRY` with immutable `@sha256` pins. See [AIRGAP-TRANSFER-RUNBOOK.md](AIRGAP-TRANSFER-RUNBOOK.md).
+- **Air-Gap Transfer & Zero-Cache Verification:** `make airgap-bundle` stages offline vendors (`--standalone-only` supported for sibling-free 12-workspace builds), verifies `SHA384SUMS`, and proves zero-cache Rust/Go/C# builds with empty `CARGO_HOME`/`GOMODCACHE`/`NUGET_PACKAGES`; `sdks/csharp/NuGet.Config` clears NuGet feeds, and workflows use `vars.CKX_TOOLCHAIN_REGISTRY` with immutable `@sha256` pins. See [AIRGAP-TRANSFER-RUNBOOK.md](AIRGAP-TRANSFER-RUNBOOK.md).
 
 ## 5. Truthful Open POA&M & Derogation Register
 
@@ -53,3 +53,4 @@ This document maps the repository's concrete controls, files, and offline verifi
 | **`DER-2026-01`** | Transitional X.509 (`ECDSA-P384-SHA384` / `RSA >= 3072`) interoperability pending native `ML-DSA-87` X.509 OIDs | `2027-12-31` | Open (compensating controls active) |
 | **`POAM-2026-02`** | Migration of `ML-DSA-87` signer backend to CMVP-validated AWS-LC FIPS provider once GA | `2027-09-30` | Open |
 | **`POAM-2026-03`** | Configured OpenSSL FIPS provider rollout in Zig enclave container images | `2027-03-31` | Open |
+| **`POAM-2026-04`** | Live enclave registry-side `ML-DSA-87` image signature enforcement (`CM-14`) | `2027-06-30` | Open |

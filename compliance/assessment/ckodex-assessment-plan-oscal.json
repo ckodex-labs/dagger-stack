@@ -33,7 +33,7 @@
         {
           "uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6ba004",
           "title": "Bare-Metal Linux MicroVM & Runtime Isolation Stress Suite",
-          "description": "Execute Tiers 1-4 on linux-dev verifying live engine:v1.0.0-beta.32 with ckx-dagger-shim, CapEff=0, NoNewPrivs=1, Seccomp=2, Dagger-in-Dagger blocking, and breakout quarantine.",
+          "description": "Execute Tiers 1-4 on linux-dev verifying live engine:v1.0.0 with ckx-dagger-shim, CapEff=0, NoNewPrivs=1, Seccomp=2, Dagger-in-Dagger blocking, and breakout quarantine (historical RC1 baseline executed on v1.0.0-beta.32; v1.0.0 GA bare-metal Linux re-qualification pending).",
           "props": [{ "name": "method", "value": "TEST" }]
         }
       ]

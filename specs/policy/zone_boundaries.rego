@@ -19,6 +19,11 @@ zone_spiffe_identities := {
 }
 
 deny contains msg if {
+	not input.build_graph.edges
+	msg := "MISSING_BUILD_GRAPH: build_graph.edges is required"
+}
+
+deny contains msg if {
 	some edge in input.build_graph.edges
 	not allowed_dependencies[edge.source_zone]
 	msg := sprintf("UNDECLARED_SOURCE_ZONE: %s", [edge.source_zone])

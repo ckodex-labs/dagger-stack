@@ -8,6 +8,22 @@ use serde_json::Value;
 
 use crate::dmz_stage::{is_synthetic_digest, is_valid_digest};
 
+fn load_slsa_source_enforced_level(root: &Path) -> Result<String, String> {
+    let policy_path = root.join("compliance/slsa-source-policy.json");
+    let raw = fs::read_to_string(&policy_path)
+        .map_err(|e| format!("read compliance/slsa-source-policy.json: {e}"))?;
+    let val: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("parse slsa-source-policy.json: {e}"))?;
+    match val["current_enforced_level"].as_str() {
+        Some(lvl @ ("SLSA_SOURCE_LEVEL_2_BOOTSTRAP" | "SLSA_SOURCE_LEVEL_3")) => {
+            Ok(lvl.to_string())
+        }
+        other => Err(format!(
+            "slsa-source-policy.json invalid current_enforced_level: {other:?}"
+        )),
+    }
+}
+
 pub fn run(root: &Path) -> Result<(), String> {
     let lock: Value = serde_json::from_str(
         &fs::read_to_string(root.join("deploy/image-digests.lock.json"))
@@ -109,12 +125,16 @@ pub fn run(root: &Path) -> Result<(), String> {
         .as_str()
         .unwrap_or("")
         .is_empty()
-        || troot["derogation"]["expiry"]
-            .as_str()
-            .unwrap_or("")
-            .is_empty()
     {
-        return Err("trusted-root.json missing derogation authority/expiry".into());
+        return Err("trusted-root.json missing derogation authority".into());
+    }
+    let exp_raw = troot["derogation"]["expiry"].as_str().unwrap_or("");
+    let exp_ts = libdagger_adapters::receipt::parse_rfc3339_utc_seconds(exp_raw)
+        .map_err(|e| format!("trusted-root.json invalid derogation expiry '{exp_raw}': {e}"))?;
+    if exp_ts <= crate::now_unix_s() as i64 {
+        return Err(format!(
+            "trusted-root.json derogation expiry '{exp_raw}' has expired"
+        ));
     }
 
     let rb_go = fs::read_to_string(root.join("ci/modules/release-bundle/main.go"))
@@ -185,10 +205,11 @@ pub fn run(root: &Path) -> Result<(), String> {
                 .map_err(|e| format!("read artifacts/release/vsa.intoto.jsonl: {e}"))?;
             let vsa_env: libdagger_adapters::DsseEnvelope = serde_json::from_str(vsa_raw.trim())
                 .map_err(|e| format!("parse VSA DSSE envelope: {e}"))?;
+            let expected_source_level = load_slsa_source_enforced_level(root)?;
             libdagger_adapters::verify_dsse_slsa_vsa_v1(
                 &vsa_env,
                 signer_id,
-                &["SLSA_SOURCE_LEVEL_3"],
+                &[expected_source_level.as_str()],
                 &r_root,
             )
             .map_err(|e| format!("release DSSE SLSA VSA v1.0 verification failed: {e}"))?;

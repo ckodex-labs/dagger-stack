@@ -405,7 +405,7 @@ namespace Ckodex.Dagger.Tests
             {
                 if (reqBody.Contains("\"version\"", StringComparison.Ordinal) || reqBody.Contains("{version}", StringComparison.Ordinal))
                 {
-                    return (200, "{\"data\":{\"version\":\"v1.0.0-beta.32-csharp\"}}");
+                    return (200, "{\"data\":{\"version\":\"v1.0.0-csharp\"}}");
                 }
                 return (200, "{\"data\":{\"csharp_cabi\":\"ok\"}}");
             });
@@ -420,7 +420,7 @@ namespace Ckodex.Dagger.Tests
                 Assert(built.Contains("container") && built.Contains("alpine:3.21"), $"unexpected query builder output: {built}");
 
                 string version = client.Query().Version();
-                AssertEqual(version, "v1.0.0-beta.32-csharp", "typed Schema.cs Query().Version()");
+                AssertEqual(version, "v1.0.0-csharp", "typed Schema.cs Query().Version()");
 
                 string fluentGql = client.Query()
                     .Container()
@@ -455,7 +455,7 @@ namespace Ckodex.Dagger.Tests
                 var logs = new ConcurrentQueue<string>();
                 string asyncResp = client.EvalAsync("{version}", CancellationToken.None, s => logs.Enqueue(s))
                     .GetAwaiter().GetResult();
-                Assert(asyncResp.Contains("v1.0.0-beta.32-csharp"), $"unexpected async response: {asyncResp}");
+                Assert(asyncResp.Contains("v1.0.0-csharp"), $"unexpected async response: {asyncResp}");
                 Assert(!logs.IsEmpty, "expected at least one log callback");
                 if (!OperatingSystem.IsWindows())
                 {
@@ -463,7 +463,7 @@ namespace Ckodex.Dagger.Tests
                 }
                 IReadOnlyList<DaggerEvent> events = client.DrainEvents(4);
                 AssertEqual(events.Count, 1, "drained event count");
-                Assert(events[0].Payload.Contains("v1.0.0-beta.32-csharp"), "drained event payload mismatch");
+                Assert(events[0].Payload.Contains("v1.0.0-csharp"), "drained event payload mismatch");
 
                 using var cts = new CancellationTokenSource();
                 cts.Cancel();
@@ -703,7 +703,7 @@ namespace Ckodex.Dagger.Tests
                         AssertEqual(ps.BudgetStepsRemaining, 7u, "parent remaining budget steps");
 
                         string scopedResp = client.ExecuteGraphQlScoped(child, "{version}");
-                        Assert(scopedResp.Contains("v1.0.0-beta.32-csharp"), $"unexpected scoped response: {scopedResp}");
+                        Assert(scopedResp.Contains("v1.0.0-csharp"), $"unexpected scoped response: {scopedResp}");
 
                         // I5: heartbeat_missed > 3 (4th missed heartbeat) auto-cancels child
                         child.Heartbeat(acked: false);
@@ -933,7 +933,7 @@ namespace Ckodex.Dagger.Tests
 
                 // Happy path via extension method against loopback server
                 string okBody = client.ExecuteGraphQlResilient("{version}", new RetryPolicy(3, 1, 5), new CircuitBreaker(2, 100));
-                Assert(okBody.Contains("v1.0.0-beta.32-csharp"), $"unexpected resilient response: {okBody}");
+                Assert(okBody.Contains("v1.0.0-csharp"), $"unexpected resilient response: {okBody}");
 
                 // Disposed client throws ObjectDisposedException cleanly (never retried)
                 DaggerClient deadClient = lib.OpenClient(srv.EndpointUri);
@@ -969,7 +969,7 @@ namespace Ckodex.Dagger.Tests
                     Task[] tasks = Enumerable.Range(0, 16).Select(i => Task.Run(() =>
                     {
                         string v = client.Query().Version();
-                        AssertEqual(v, "v1.0.0-beta.32-csharp", $"stress query {i}");
+                        AssertEqual(v, "v1.0.0-csharp", $"stress query {i}");
 
                         using DaggerScope child = rootScope.Derive(new DaggerScopeDeriveOptions
                         {

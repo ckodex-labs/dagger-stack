@@ -32,7 +32,12 @@ forbidden_crypto_deps := {
 	"ecdh.P256",
 }
 
-fips_post_required_zones := {"Z2-client-core", "Z3-dagger-lb"}
+fips_post_required_zones := {"Z2-client-core", "Z3-sdks-services"}
+
+deny contains msg if {
+	not input.tls_version
+	msg := "MISSING_TLS_VERSION: TLSv1.3 required"
+}
 
 deny contains msg if {
 	input.tls_version != "TLSv1.3"
@@ -127,4 +132,15 @@ deny contains msg if {
 	input.zone in fips_post_required_zones
 	input.fips_version <= 0
 	msg := sprintf("FIPS_GATE_FAIL: %s requires fips_version > 0", [input.zone])
+}
+
+deny contains msg if {
+	not input.fips_version
+	input.zone in fips_post_required_zones
+	msg := sprintf("MISSING_FIPS_VERSION: %s requires fips_version > 0", [input.zone])
+}
+
+deny contains msg if {
+	not input.zone
+	msg := "MISSING_ZONE: zone is required"
 }

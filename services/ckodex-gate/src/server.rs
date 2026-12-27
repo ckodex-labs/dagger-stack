@@ -1531,10 +1531,28 @@ fn evaluate_module_admit_http(
         required_mounts: req.manifest.required_mounts.clone(),
         sbom_formats: req.manifest.sbom_formats.clone(),
     };
-    let effective_root_bytes: &[u8] = state
-        .pinned_trusted_root
-        .as_deref()
-        .unwrap_or(req.trusted_root_json.as_bytes());
+    let Some(effective_root_bytes) = state.pinned_trusted_root.as_deref() else {
+        let (idx, root) = state
+            .recorder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_raw_leaf(b"module_admit_deny|unpinned_trusted_root");
+        return (
+            "403 Forbidden",
+            AdmitModuleHttpResponse {
+                allowed: false,
+                module_ref: req.manifest.module_ref.clone(),
+                error: Some(
+                    "pinned trusted root is not configured; caller-supplied trusted_root_json rejected"
+                        .to_string(),
+                ),
+                receipt_signature_hex: String::new(),
+                verifying_key_hex: state.signer.verifying_key_hex(),
+                merkle_leaf_index: idx,
+                merkle_root_sha384: root,
+            },
+        );
+    };
     match admit_signed_module(
         &manifest_dom,
         &req.lease,
@@ -1888,7 +1906,18 @@ mod tests {
 
         let signer = Arc::new(MlDsa87Signer::generate_random().unwrap());
         let mod_signer = MlDsa87Signer::generate_random().unwrap();
-        let srv = CkodexGateServer::start("127.0.0.1:0", signer, 64).unwrap();
+        let mod_vk_sha384 = sha384_hex(&hex::decode(mod_signer.verifying_key_hex()).unwrap());
+        let trusted_root = format!(
+            r#"{{"offlineOnly":true,"tufRequired":false,"tlogs":[{{"hashAlgorithm":"SHA2_384"}}],"trustedSigners":[{{"id":"spiffe://ckodex.internal/ci/signer/modules","algorithm":"ML-DSA-87","verifyingKeySha384":"{mod_vk_sha384}"}}]}}"#
+        );
+        let srv = CkodexGateServer::start_with_config(
+            "127.0.0.1:0",
+            signer,
+            64,
+            None,
+            Some(trusted_root.as_bytes().to_vec()),
+        )
+        .unwrap();
         let addr = srv.local_addr();
 
         // 1. Mint root protected-rw lease
@@ -1975,11 +2004,6 @@ mod tests {
             signature_hex: hex::encode(sig),
         })
         .unwrap();
-        let mod_vk_sha384 = sha384_hex(&hex::decode(mod_signer.verifying_key_hex()).unwrap());
-        let trusted_root = format!(
-            r#"{{"offlineOnly":true,"tufRequired":false,"tlogs":[{{"hashAlgorithm":"SHA2_384"}}],"trustedSigners":[{{"id":"spiffe://ckodex.internal/ci/signer/modules","algorithm":"ML-DSA-87","verifyingKeySha384":"{mod_vk_sha384}"}}]}}"#
-        );
-
         let admit_ok = serde_json::to_string(&AdmitModuleHttpRequest {
             manifest: ModuleManifestDto {
                 module_ref: mod_ref.to_string(),

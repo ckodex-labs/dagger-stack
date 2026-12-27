@@ -91,13 +91,13 @@ Consumers can tap in via:
 
 - **Zone Z0 ABI (`specs/abi/dagger.h`, `libdagger.map`, `abi-baseline.json`):** Promoted additively to `LIBDAGGER_1.1` (`0x00010100`) with 4 new error codes (`14..=17`), 4 enums, 4 naturally aligned structs (`120`, `88`, `64`, `56` bytes), and 9 new symbols (**32 total**). Synced byte-for-byte to `sdks/swift/Sources/CDaggerABI/include/dagger.h`.
 - **Zone Z2 Implementations (`libdagger-ffi`, `libdagger-zig`):** Both Rust and Zig implement full I1–I12 enforcement, dual-cause escalation, `ML-DSA-87` receipt emission, real `verifyMlDsa87` Quarantine reset verification, Four Truth Channels observability JSON export, and wire header propagation (`traceparent`, `x-ckx-lease-id`, `x-ckx-lease-deadline-ms`, `x-ckx-lease-token`).
-- **3-Way C11 Conformance (`specs/conformance/cabi-harness/`):** Strict C11 stub, Rust FFI, and Zig CABI all pass `67/67` assertions.
+- **3-Way C11 Conformance (`specs/conformance/cabi-harness/`):** Strict C11 stub, Rust FFI, and Zig CABI all pass `68/68` assertions.
 - **Polyglot SDK Parity:** Rust SDK, Zig SDK (`CabiScope`), Go `purego` (`CabiScope`, `CGO_ENABLED=0` + Windows vet/test-c), Swift 6 (`DaggerScope`), and Python ctypes (`libdagger_client.py`) updated and verified against both Rust and Zig shared libraries.
 - **Manifest Re-Freeze:** Re-froze `specs/formal/manifest.sha384.json` updating only `specs/abi/dagger.h` and `specs/abi/abi-baseline.json`.
 
 ### Full-Stack Convergence (Track D — Completed)
 
 - **Zone Z0 Protobuf v1 (`specs/proto/ckx/scope/v1/scope.proto`, `specs/proto/ckx/trace/v1/trace.proto`):** Added `ScopeGovernanceService`, §12 lease/receipt/observability messages, and additive `LeasedScopeSpanMetadata` on `TraceSpanRecord` (field 15) plus `cancelled_span_count` / `quarantined` on `TraceRunSnapshot` (fields 8–9). `buf lint` passes cleanly.
-- **Zone Z0 OPA / Regorus Policy (`specs/policy/leased_scope.rego`, `specs/policy/policy_test.rego`):** Added portable `rego.v1` invariant policy enforcing I1–I12 (18/18 OPA tests pass) while leaving the 3 frozen policies untouched.
+- **Zone Z0 OPA / Regorus Policy (`specs/policy/leased_scope.rego`, `specs/policy/policy_test.rego`):** Added portable `rego.v1` invariant policy enforcing I1–I12 (historical 2026-12-22 `18/18` OPA tests pass; OPA suite is now `19/19` default-deny tests) while leaving the 3 frozen policies untouched.
 - **Browser WASM Kernel & Studio Cockpit (`sdks/wasm-browser/`):** Embedded `leased_scope.rego` inside Microsoft `regorus 0.15.0` (`wasm32-unknown-unknown`) and added `inspect_leased_scope_trace` (Four Truth Channels breakdown, Merkle anchor count, Quarantine decoherence state vector) plus UI presets/button in `cockpit.mjs`.
 - **L7 Load Balancers & Gate Route Enforcement (`ckodex-gate`, `dagger-lb-rs`, `dagger-lb-zig`):** Added optional `scope_lease_id` enforcement to `POST /v1/authorize-route` (`SAFE_HOLD` + `DECOHERENT` on Quarantine), fail-closed `408 Request Timeout` on expired/malformed `x-ckx-lease-deadline-ms`, deadline-clamped upstream timeouts, and end-to-end forwarding of `traceparent` + `x-ckx-lease-*` headers.

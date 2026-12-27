@@ -838,8 +838,15 @@ pub struct HeartbeatLoopHandle {
 impl HeartbeatLoopHandle {
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if let Some(h) = self.handle.take()
+            && let Err(panic_payload) = h.join()
+        {
+            let msg = panic_payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic_payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("non-string panic payload");
+            eprintln!("libdagger-adapters: heartbeat loop thread panicked: {msg}");
         }
     }
 }
@@ -1689,12 +1696,50 @@ impl LiveScope {
         ) {
             Ok(pair) => pair,
             Err(err) => {
-                let _ = self.record_heartbeat(false, false);
+                if let Some(cancel_rec) = self.record_heartbeat(false, false) {
+                    self.record_action_event(
+                        &sha384_hex(b"gate.heartbeat.io_error"),
+                        false,
+                        0,
+                        true,
+                        Some(format!(
+                            "gate heartbeat error tripped {}: {err}",
+                            cancel_rec.effective_cause.canonical_str()
+                        )),
+                    );
+                } else {
+                    self.record_action_event(
+                        &sha384_hex(b"gate.heartbeat.io_error"),
+                        false,
+                        0,
+                        false,
+                        Some(format!("gate heartbeat error recorded: {err}")),
+                    );
+                }
                 return Err(err);
             }
         };
         if status != 200 {
-            let _ = self.record_heartbeat(false, false);
+            if let Some(cancel_rec) = self.record_heartbeat(false, false) {
+                self.record_action_event(
+                    &sha384_hex(b"gate.heartbeat.http_status"),
+                    false,
+                    0,
+                    true,
+                    Some(format!(
+                        "gate heartbeat HTTP {status} tripped {}",
+                        cancel_rec.effective_cause.canonical_str()
+                    )),
+                );
+            } else {
+                self.record_action_event(
+                    &sha384_hex(b"gate.heartbeat.http_status"),
+                    false,
+                    0,
+                    false,
+                    Some(format!("gate heartbeat returned HTTP {status}")),
+                );
+            }
             return Err(DomainError::Io(format!(
                 "gate /v1/scope/heartbeat returned HTTP {status}: {val}"
             )));
@@ -1722,11 +1767,39 @@ impl LiveScope {
                     by: format!("{by}:{cause_str}"),
                 }
             };
-            let _ = self.record_heartbeat(false, true);
             self.cancel(cause, CancelLevel::Hard);
+            let hb_cancel = self.record_heartbeat(false, true);
+            let detail = hb_cancel.as_ref().map_or_else(
+                || "gate heartbeat revocation recorded".to_string(),
+                |rec| {
+                    format!(
+                        "gate heartbeat revocation recorded: {}",
+                        rec.effective_cause.canonical_str()
+                    )
+                },
+            );
+            self.record_action_event(
+                &sha384_hex(b"gate.heartbeat.revoked"),
+                false,
+                0,
+                true,
+                Some(detail),
+            );
             return Ok(false);
         }
-        let _ = self.record_heartbeat(true, false);
+        if let Some(cancel_rec) = self.record_heartbeat(true, false) {
+            self.record_action_event(
+                &sha384_hex(b"gate.heartbeat.acked_cancelled"),
+                false,
+                0,
+                true,
+                Some(format!(
+                    "gate heartbeat ack observed active cancel: {}",
+                    cancel_rec.effective_cause.canonical_str()
+                )),
+            );
+            return Ok(false);
+        }
         Ok(true)
     }
 
@@ -1753,7 +1826,19 @@ impl LiveScope {
                     elapsed = elapsed.saturating_add(step);
                     if elapsed >= interval {
                         elapsed = Duration::ZERO;
-                        let _ = scope.poll_gate_heartbeat(&host_port);
+                        match scope.poll_gate_heartbeat(&host_port) {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(err) => {
+                                scope.record_action_event(
+                                    &sha384_hex(b"gate.heartbeat.poll_error"),
+                                    false,
+                                    0,
+                                    scope.is_cancelled(),
+                                    Some(format!("background gate heartbeat poll failed: {err}")),
+                                );
+                            }
+                        }
                     }
                 }
             })
@@ -2113,7 +2198,38 @@ impl LiveScope {
                     CancelCause::Shutdown(ShutdownPhase::Abort),
                     CancelLevel::Hard,
                 );
-                let _ = self.wait_quiescent(Duration::from_millis(plan.abort_ms));
+                let settled_after_abort = self.wait_quiescent(Duration::from_millis(plan.abort_ms));
+                if !settled_after_abort {
+                    let ev = {
+                        let st = self
+                            .node
+                            .state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        build_obs_event(
+                            &st.lease,
+                            u64::try_from(self.deadline_remaining().as_millis())
+                                .unwrap_or(u64::MAX),
+                            TruthChannel::Decision,
+                            Some("I11-I12"),
+                            ScopeEventKind::ActionExecuted {
+                                operation_digest_sha384: sha384_hex(
+                                    b"scope.shutdown.abort_quiesce_timeout",
+                                ),
+                                status_ok: false,
+                                duration_ms: plan.abort_ms,
+                                cancelled: true,
+                                error_summary: Some(format!(
+                                    "shutdown abort quiesce timed out after {}ms (active_tasks={}, open_children={})",
+                                    plan.abort_ms,
+                                    st.active_tasks,
+                                    st.children.len()
+                                )),
+                            },
+                        )
+                    };
+                    self.node.hub.emit(ev);
+                }
             }
         }
 
@@ -2121,6 +2237,7 @@ impl LiveScope {
         let mut child_outcomes = Vec::with_capacity(children.len());
         for child in &children {
             let child_phase = child.phase();
+            let mut child_shutdown_ok = true;
             if child_phase != ScopePhase::Closed {
                 let child_plan = ShutdownPlan {
                     shutdown_deadline_ms: plan.shutdown_deadline_ms,
@@ -2131,7 +2248,34 @@ impl LiveScope {
                     release_ms: 0,
                 };
                 let mut noop = |_: &str| {};
-                let _ = child.shutdown_inner(child_plan, &mut noop);
+                if let Err(err) = child.shutdown_inner(child_plan, &mut noop) {
+                    child_shutdown_ok = false;
+                    let ev = {
+                        let st = self
+                            .node
+                            .state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        build_obs_event(
+                            &st.lease,
+                            u64::try_from(self.deadline_remaining().as_millis())
+                                .unwrap_or(u64::MAX),
+                            TruthChannel::Decision,
+                            Some("I11"),
+                            ScopeEventKind::ActionExecuted {
+                                operation_digest_sha384: sha384_hex(b"scope.shutdown.child_error"),
+                                status_ok: false,
+                                duration_ms: 0,
+                                cancelled: true,
+                                error_summary: Some(format!(
+                                    "child scope {} shutdown failed: {err}",
+                                    child.lease_id()
+                                )),
+                            },
+                        )
+                    };
+                    self.node.hub.emit(ev);
+                }
             }
             let (child_id, child_urn, child_rec, final_phase) = {
                 let cst = child
@@ -2146,11 +2290,12 @@ impl LiveScope {
                     cst.lease.phase,
                 )
             };
-            let clean = child_rec.is_none()
-                || matches!(
-                    child_rec.as_ref().map(|r| &r.effective_cause),
-                    Some(CancelCause::Shutdown(_))
-                );
+            let clean = child_shutdown_ok
+                && (child_rec.is_none()
+                    || matches!(
+                        child_rec.as_ref().map(|r| &r.effective_cause),
+                        Some(CancelCause::Shutdown(_))
+                    ));
             child_outcomes.push(ChildOutcome {
                 child_lease_id: child_id.clone(),
                 scope_urn: child_urn,
@@ -2210,17 +2355,39 @@ impl LiveScope {
             };
             self.node.hub.emit(rel_ev);
         }
-        let (my_id, close_ev) = {
+        let (my_id, close_ev, close_mismatch_ev) = {
             let mut st = self
                 .node
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _ = st.lease.complete_close(&plan)?;
+            let closed_released_rev = st.lease.complete_close(&plan)?;
             self.node.cv.notify_all();
+            let rem_ms = u64::try_from(self.deadline_remaining().as_millis()).unwrap_or(u64::MAX);
+            let mismatch_ev = (closed_released_rev != released_rev).then(|| {
+                build_obs_event(
+                    &st.lease,
+                    rem_ms,
+                    TruthChannel::Decision,
+                    Some("I11-I12"),
+                    ScopeEventKind::ActionExecuted {
+                        operation_digest_sha384: sha384_hex(
+                            b"scope.shutdown.release_order_mismatch",
+                        ),
+                        status_ok: false,
+                        duration_ms: 0,
+                        cancelled: false,
+                        error_summary: Some(format!(
+                            "complete_close returned {} deps in release order, expected {}",
+                            closed_released_rev.len(),
+                            released_rev.len()
+                        )),
+                    },
+                )
+            });
             let ev = build_obs_event(
                 &st.lease,
-                u64::try_from(self.deadline_remaining().as_millis()).unwrap_or(u64::MAX),
+                rem_ms,
                 TruthChannel::Execution,
                 Some("I11"),
                 ScopeEventKind::ShutdownPhaseEntered {
@@ -2229,8 +2396,11 @@ impl LiveScope {
                     open_children: 0,
                 },
             );
-            (st.lease.lease_id.clone(), ev)
+            (st.lease.lease_id.clone(), ev, mismatch_ev)
         };
+        if let Some(mismatch_ev) = close_mismatch_ev {
+            self.node.hub.emit(mismatch_ev);
+        }
         self.node.hub.emit(close_ev);
         if let Some(parent) = &self.node.parent {
             let mut pst = parent
@@ -2810,5 +2980,65 @@ mod tests {
                 .len()
                 >= 5
         );
+    }
+
+    #[test]
+    fn remote_quarantine_heartbeat_preserves_first_cause() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let mut n = 0usize;
+            while n < buf.len() {
+                match sock.read(&mut buf[n..]) {
+                    Ok(0) => break,
+                    Ok(k) => {
+                        n += k;
+                        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let body = r#"{"alive":false,"revoked":true,"quarantined":true,"effective_cause":"bad-digest","revoked_by":"secops"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).unwrap();
+            let _ = sock.flush();
+            let _ = sock.shutdown(std::net::Shutdown::Write);
+            let mut drain = [0u8; 256];
+            let _ = sock.read(&mut drain);
+        });
+
+        let signer = test_signer();
+        let rec = test_recorder();
+        let (scope, _) = LiveScope::boot(
+            test_cfg("hb-quarantine"),
+            test_boot_inputs(Vec::new(), None, None),
+            None,
+            |_, _| Ok(()),
+            |_| {},
+            signer,
+            rec,
+        )
+        .unwrap();
+
+        let alive = scope.poll_gate_heartbeat(&addr.to_string()).unwrap();
+        assert!(!alive);
+        let cancel_rec = scope.cancel_record().unwrap();
+        assert!(matches!(
+            cancel_rec.first_cause,
+            CancelCause::Quarantine { .. }
+        ));
+        assert!(matches!(
+            cancel_rec.effective_cause,
+            CancelCause::Quarantine { .. }
+        ));
+        srv.join().unwrap();
     }
 }

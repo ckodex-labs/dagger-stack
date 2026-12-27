@@ -1,12 +1,24 @@
 #!/bin/sh
 set -eu
 
-export CARGO_NET_OFFLINE=true
+if [ -z "${AIRGAP_OFFLINE:-}" ]; then
+  if [ "${CARGO_NET_OFFLINE:-}" = "true" ] || [ "${CARGO_NET_OFFLINE:-}" = "1" ]; then
+    AIRGAP_OFFLINE=1
+  else
+    AIRGAP_OFFLINE=0
+  fi
+fi
+if [ "${AIRGAP_OFFLINE}" = "1" ]; then
+  export CARGO_NET_OFFLINE=true
+  CARGO_OFFLINE_FLAG="--offline"
+  export GOPROXY=off
+else
+  CARGO_OFFLINE_FLAG=""
+fi
 export CARGO_NET_GIT_FETCH_WITH_CLI=false
 export DO_NOT_TRACK=1
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
-export GOPROXY=off
 export GOWORK=off
 
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -91,7 +103,11 @@ if command -v cc >/dev/null 2>&1; then
 fi
 
 if command -v cargo >/dev/null 2>&1; then
-  (cd "${REPO_ROOT}/sdks/rust/dagger-client" && cargo run --offline --locked --quiet --example bench -- --warmup "${WARMUP}" --samples "${SAMPLES}") > "${RUST_SDK_JSON}" || echo "[]" > "${RUST_SDK_JSON}"
+  if [ -n "${CARGO_OFFLINE_FLAG}" ]; then
+    (cd "${REPO_ROOT}/sdks/rust/dagger-client" && cargo run "${CARGO_OFFLINE_FLAG}" --locked --quiet --example bench -- --warmup "${WARMUP}" --samples "${SAMPLES}") > "${RUST_SDK_JSON}" || echo "[]" > "${RUST_SDK_JSON}"
+  else
+    (cd "${REPO_ROOT}/sdks/rust/dagger-client" && cargo run --locked --quiet --example bench -- --warmup "${WARMUP}" --samples "${SAMPLES}") > "${RUST_SDK_JSON}" || echo "[]" > "${RUST_SDK_JSON}"
+  fi
 fi
 
 if command -v go >/dev/null 2>&1 && [ -f "${REPO_ROOT}/sdks/go-purego/go.mod" ]; then
@@ -101,7 +117,7 @@ if command -v go >/dev/null 2>&1 && [ -f "${REPO_ROOT}/sdks/go-purego/go.mod" ];
   cat > "${GO_STAGE}/go.mod" <<EOF
 module ckx-bench-runner
 
-go 1.25.0
+go 1.27.0
 
 require github.com/ckodex-labs/dagger-stack/sdks/go-purego v0.0.0
 
@@ -109,10 +125,10 @@ replace github.com/ckodex-labs/dagger-stack/sdks/go-purego => ${REPO_ROOT}/sdks/
 EOF
   cp "${REPO_ROOT}/sdks/go-purego/go.sum" "${GO_STAGE}/go.sum"
   if [ -f "${RUST_LIB}" ]; then
-    (cd "${GO_STAGE}" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go run main.go --lib "${RUST_LIB}" --backend rust-ffi --warmup "${WARMUP}" --samples "${SAMPLES}") > "${GO_RUST_JSON}" || echo "[]" > "${GO_RUST_JSON}"
+    (cd "${GO_STAGE}" && CGO_ENABLED=0 GOWORK=off go run main.go --lib "${RUST_LIB}" --backend rust-ffi --warmup "${WARMUP}" --samples "${SAMPLES}") > "${GO_RUST_JSON}" || echo "[]" > "${GO_RUST_JSON}"
   fi
   if [ -f "${ZIG_LIB}" ]; then
-    (cd "${GO_STAGE}" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go run main.go --lib "${ZIG_LIB}" --backend zig-cabi --warmup "${WARMUP}" --samples "${SAMPLES}") > "${GO_ZIG_JSON}" || echo "[]" > "${GO_ZIG_JSON}"
+    (cd "${GO_STAGE}" && CGO_ENABLED=0 GOWORK=off go run main.go --lib "${ZIG_LIB}" --backend zig-cabi --warmup "${WARMUP}" --samples "${SAMPLES}") > "${GO_ZIG_JSON}" || echo "[]" > "${GO_ZIG_JSON}"
   fi
 fi
 

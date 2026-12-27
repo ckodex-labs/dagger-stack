@@ -9,7 +9,7 @@
         "deploy/ckx-agent-sandbox/deployment.yaml"
       ],
       "repository": "registry.internal.corp/ckodex/ckodex-gate",
-      "tag": "0.1.0"
+      "tag": "1.0.0-rc.2"
     },
     "ckx-agent-sandbox": {
       "digest": "sha256:ae08d6d5dde898795a62018b328684024b4014afe2f17e7dc4e078ff0cc057a5",
@@ -18,7 +18,7 @@
         "deploy/ckx-agent-sandbox/deployment.yaml"
       ],
       "repository": "registry.internal.corp/ckodex/ckx-agent-sandbox",
-      "tag": "0.1.0"
+      "tag": "1.0.0-rc.2"
     },
     "ckx-cas-proxy": {
       "digest": "sha256:d781af0b42dc4c446047d8fd9fc5655a05473cadfdd16e7cb81e9503f88c3e84",
@@ -27,7 +27,7 @@
         "deploy/ckx-cas-proxy/deployment.yaml"
       ],
       "repository": "registry.internal.corp/ckodex/ckx-cas-proxy",
-      "tag": "0.1.0"
+      "tag": "1.0.0-rc.2"
     },
     "dagger-lb-rs": {
       "digest": "sha256:ea541a92c9de57aadd173599c26b1ca49e9ffceee559502fbc5082a642f85f30",
@@ -36,7 +36,7 @@
         "deploy/dagger-lb/deployment.yaml"
       ],
       "repository": "registry.internal.corp/ckodex/dagger-lb-rs",
-      "tag": "0.1.0"
+      "tag": "1.0.0-rc.2"
     },
     "dmz-watchdog": {
       "digest": "sha256:1ec682d02b96accd54e7c4accc41cde97a4e10ed43dbb1b8a042aaba4be9d36e",
@@ -59,7 +59,7 @@
         "deploy/kata-cloud-hypervisor/statefulset-untrusted-sandbox.yaml"
       ],
       "repository": "registry.internal.corp/dagger/engine-fips",
-      "tag": "v1.0.0-beta.32"
+      "tag": "v1.0.0"
     },
     "fips-builder": {
       "digest": "sha256:d652e8f46cb1ba8a6e3fd9c48500e88f7e82d8aa4b5a1e10da9f8a950d0b6c7f",

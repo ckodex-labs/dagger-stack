@@ -13,6 +13,7 @@ pub mod module_catalog;
 pub mod module_package;
 pub mod oscal;
 pub mod publish_audit;
+pub mod sanity_gates;
 pub mod sbom_audit;
 pub mod schema;
 pub mod sdk_assurance;
@@ -57,6 +58,14 @@ pub const CI_MODULES: &[&str] = &[
     "parity-watch",
 ];
 
+pub fn cargo_offline_enabled() -> bool {
+    matches!(std::env::var("AIRGAP_OFFLINE").as_deref(), Ok("1" | "true"))
+        || matches!(
+            std::env::var("CARGO_NET_OFFLINE").as_deref(),
+            Ok("1" | "true")
+        )
+}
+
 fn find_repo_root_from(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
@@ -87,6 +96,29 @@ pub fn default_repo_root() -> PathBuf {
         return root;
     }
     PathBuf::from(".")
+}
+
+pub const DEFAULT_SOURCE_DATE_EPOCH: u64 = 1_735_689_600;
+
+/// Resolves a deterministic build timestamp from `SOURCE_DATE_EPOCH`, the repository's
+/// HEAD commit timestamp, or [`DEFAULT_SOURCE_DATE_EPOCH`] as the last-resort fallback.
+#[must_use]
+pub fn resolve_source_date_epoch(root: &Path) -> u64 {
+    if let Ok(v) = std::env::var("SOURCE_DATE_EPOCH")
+        && let Ok(parsed) = v.trim().parse::<u64>()
+    {
+        return parsed;
+    }
+    if let Ok(out) = Command::new("git")
+        .args(["log", "-1", "--format=%ct"])
+        .current_dir(root)
+        .output()
+        && out.status.success()
+        && let Ok(parsed) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>()
+    {
+        return parsed;
+    }
+    DEFAULT_SOURCE_DATE_EPOCH
 }
 
 #[must_use]

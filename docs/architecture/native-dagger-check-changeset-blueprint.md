@@ -1,6 +1,6 @@
 # Native `dagger check` + `Changeset` Governance Blueprint
 
-This blueprint defines how CKODEX integrates Dagger `v1.0.0-beta.32` native `Check` and `Changeset` primitives across Trust Zones `Z0`–`Z4` without sacrificing immutability or CNSA 2.0 assurance.
+This blueprint defines how CKODEX integrates Dagger `v1.0.0` native `Check` and `Changeset` primitives across Trust Zones `Z0`–`Z4` without sacrificing immutability or CNSA 2.0 assurance.
 
 ## 1. Zone `Z0` Protection via `Changeset`
 

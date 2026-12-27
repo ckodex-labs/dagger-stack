@@ -59,9 +59,9 @@ impl Default for PipelineConfig {
             repo_root: PathBuf::from("."),
             out_dir: PathBuf::from("artifacts/release"),
             engine_uri: "http://127.0.0.1:8080/query".to_string(),
-            release_version: "1.0.0-rc.1".to_string(),
+            release_version: "1.0.0-rc.2".to_string(),
             source_date_epoch: 1_735_689_600,
-            expected_dagger_version: "v1.0.0-beta.32".to_string(),
+            expected_dagger_version: "v1.0.0".to_string(),
             signer_spiffe_id: "spiffe://ckodex.internal/ci/signer/platform".to_string(),
             release_mode: "local-dogfood".to_string(),
             signing_key_seed_file: None,
@@ -121,6 +121,9 @@ pub struct ReleaseReport {
     pub git_commit: String,
     pub git_tree_clean: bool,
     pub achieved_slsa_build_level: u8,
+    pub slsa_source_enforced_level: String,
+    pub attestation_tier: String,
+    pub ephemeral_local_key: bool,
     pub source_date_epoch: u64,
     pub dagger_engine_version: String,
     pub fips_module_name: String,
@@ -161,6 +164,22 @@ fn is_synthetic_sha256_digest(digest: &str) -> bool {
         return true;
     };
     hex_part.len() != 64 || hex_part.bytes().all(|b| b == *first)
+}
+
+fn load_slsa_source_enforced_level(repo_root: &Path) -> Result<String, String> {
+    let policy_path = repo_root.join("compliance/slsa-source-policy.json");
+    let raw = fs::read_to_string(&policy_path)
+        .map_err(|e| format!("read compliance/slsa-source-policy.json: {e}"))?;
+    let val: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("parse compliance/slsa-source-policy.json: {e}"))?;
+    match val["current_enforced_level"].as_str().map(str::trim) {
+        Some(lvl @ ("SLSA_SOURCE_LEVEL_2_BOOTSTRAP" | "SLSA_SOURCE_LEVEL_3")) => {
+            Ok(lvl.to_string())
+        }
+        other => Err(format!(
+            "compliance/slsa-source-policy.json invalid current_enforced_level: {other:?}"
+        )),
+    }
 }
 
 fn load_promoted_image_ref(repo_root: &Path, key: &str) -> Result<(String, String), String> {
@@ -1219,13 +1238,27 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         .map_err(|e| format!("write {} failed: {e}", dsse_path.display()))?;
 
     // Emit SLSA Verification Summary Attestation (VSA v1.0) DSSE envelope with truthful levels
+    let policy_source_level = load_slsa_source_enforced_level(&cfg.repo_root)?;
+    let ephemeral_local_key = !external_key_used;
+    let attestation_tier = if is_enclave_release && external_key_used && fips_enforced {
+        "ENCLAVE_RELEASE_ATTESTATION"
+    } else {
+        "LOCAL_DEV_ATTESTATION"
+    };
+    let slsa_source_level = if attestation_tier == "LOCAL_DEV_ATTESTATION"
+        && policy_source_level == "SLSA_SOURCE_LEVEL_3"
+    {
+        "SLSA_SOURCE_LEVEL_2_BOOTSTRAP".to_string()
+    } else {
+        policy_source_level
+    };
     let mut verified_levels = vec![
         if achieved_slsa_level == 3 {
             "SLSA_BUILD_LEVEL_3"
         } else {
             "SLSA_BUILD_LEVEL_1"
         },
-        "SLSA_SOURCE_LEVEL_3",
+        slsa_source_level.as_str(),
         "CKODEX_CNSA2_STRICT",
         "CKODEX_OSCAL_1_2_3",
         "CKODEX_CYCLONEDX_1_7",
@@ -1246,7 +1279,9 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
             "resourceUri": artifact_digest_ref,
             "policy": { "uri": "https://ckodex.internal/policies/ssdlc-slsa/v1" },
             "verificationResult": "PASSED",
-            "verifiedLevels": verified_levels
+            "verifiedLevels": verified_levels,
+            "attestation_tier": attestation_tier,
+            "ephemeral_local_key": ephemeral_local_key
         }
     });
     let vsa_bytes = serde_json::to_vec_pretty(&vsa_stmt)
@@ -1386,9 +1421,9 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         return Err("SECURITY GATE FAILED: unpinned DSSE signer key was accepted!".to_string());
     }
     let required_vsa_levels = if achieved_slsa_level == 3 {
-        vec!["SLSA_BUILD_LEVEL_3", "SLSA_SOURCE_LEVEL_3"]
+        vec!["SLSA_BUILD_LEVEL_3", slsa_source_level.as_str()]
     } else {
-        vec!["SLSA_BUILD_LEVEL_1", "SLSA_SOURCE_LEVEL_3"]
+        vec!["SLSA_BUILD_LEVEL_1", slsa_source_level.as_str()]
     };
     verify_dsse_slsa_vsa_v1(
         &vsa_env,
@@ -1480,6 +1515,9 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         git_commit,
         git_tree_clean,
         achieved_slsa_build_level: achieved_slsa_level,
+        slsa_source_enforced_level: slsa_source_level,
+        attestation_tier: attestation_tier.to_string(),
+        ephemeral_local_key,
         source_date_epoch: cfg.source_date_epoch,
         dagger_engine_version: engine_ver,
         fips_module_name: fips_info.module_name,
@@ -1678,11 +1716,11 @@ mod tests {
                     serde_json::from_slice(&buf[hdr_end + 4..]).unwrap();
                 let qstr = req_json["query"].as_str().unwrap_or("");
                 let body = if qstr.contains("{version}") {
-                    r#"{"data":{"version":"v1.0.0-beta.32+mock"}}"#.to_string()
+                    r#"{"data":{"version":"v1.0.0+mock"}}"#.to_string()
                 } else if qstr.contains("cacheVolume") {
                     r#"{"data":{"cacheVolume":{"id":"cache-release-v1"}}}"#.to_string()
                 } else if qstr.contains("RELEASE_ID") {
-                    r#"{"data":{"directory":{"withNewFile":{"file":{"contents":"ckodex-release-1.0.0-rc.1-cnsa2"}}}}}"#.to_string()
+                    r#"{"data":{"directory":{"withNewFile":{"file":{"contents":"ckodex-release-1.0.0-rc.2-cnsa2"}}}}}"#.to_string()
                 } else if qstr.contains("file(path:\"provenance.sha384\"){contents}") {
                     if let Some(start) = qstr.rfind("contents:\"") {
                         let after = &qstr[start + "contents:\"".len()..];
@@ -1746,6 +1784,12 @@ mod tests {
         assert_eq!(report.stage_receipts.len(), 7);
         assert_eq!(report.release_mode, "local-dogfood");
         assert_eq!(report.achieved_slsa_build_level, 1);
+        assert_eq!(
+            report.slsa_source_enforced_level,
+            "SLSA_SOURCE_LEVEL_2_BOOTSTRAP"
+        );
+        assert_eq!(report.attestation_tier, "LOCAL_DEV_ATTESTATION");
+        assert!(report.ephemeral_local_key);
         assert!(report.artifact_digest_ref.contains("@sha256:"));
 
         let cdx: serde_json::Value =
@@ -1784,13 +1828,25 @@ mod tests {
         let vsa_raw = fs::read_to_string(out_dir.join("vsa.intoto.jsonl")).unwrap();
         let vsa: libdagger_adapters::receipt::DsseEnvelope =
             serde_json::from_str(vsa_raw.trim()).unwrap();
-        verify_dsse_slsa_vsa_v1(
+        let vsa_stmt = verify_dsse_slsa_vsa_v1(
             &vsa,
             &cfg.signer_spiffe_id,
-            &["SLSA_BUILD_LEVEL_1", "SLSA_SOURCE_LEVEL_3"],
+            &["SLSA_BUILD_LEVEL_1", "SLSA_SOURCE_LEVEL_2_BOOTSTRAP"],
             &root_bytes,
         )
         .unwrap();
+        assert_eq!(
+            vsa_stmt["predicate"]["attestation_tier"],
+            "LOCAL_DEV_ATTESTATION"
+        );
+        assert_eq!(vsa_stmt["predicate"]["ephemeral_local_key"], true);
+        assert!(
+            !vsa_stmt["predicate"]["verifiedLevels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "SLSA_SOURCE_LEVEL_3")
+        );
 
         let bundle_bytes = fs::read(out_dir.join("bundle.mldsa87.json")).unwrap();
         let bundle: SignedOfflineBundle = serde_json::from_slice(&bundle_bytes).unwrap();

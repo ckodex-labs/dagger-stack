@@ -106,6 +106,13 @@ pub const FileType = enum {
     SYMLINK_TYPE,
 };
 
+pub const ForwardLevel = enum {
+    ANY_PROTOCOL,
+    TCP_ANY_PORT,
+    TCP_SAME_PORT,
+    IP,
+};
+
 pub const FunctionCachePolicy = enum {
     DEFAULT,
     PER_SESSION,
@@ -8303,6 +8310,310 @@ pub const Service = struct {
     }
 };
 
+pub const ArtifactMatrix = struct {
+    allocator: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    selection: *const Selection,
+    gql: *GraphQLClient,
+
+    pub fn id(self: ArtifactMatrix) ![]u8 {
+        const cur = try self.selection.select(self.arena, "id");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn count(self: ArtifactMatrix) !i64 {
+        const cur = try self.selection.select(self.arena, "count");
+        return executeScalarInt(self.allocator, cur, self.gql);
+    }
+
+    pub fn name(self: ArtifactMatrix) ![]u8 {
+        const cur = try self.selection.select(self.arena, "name");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn description(self: ArtifactMatrix) ![]u8 {
+        const cur = try self.selection.select(self.arena, "description");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn dimensions(self: ArtifactMatrix) ![][]u8 {
+        const cur = try self.selection.select(self.arena, "dimensions");
+        return executeScalarStringList(self.allocator, cur, self.gql);
+    }
+};
+
+pub const ContainerRegistryAuthProvider = struct {
+    allocator: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    selection: *const Selection,
+    gql: *GraphQLClient,
+
+    pub fn id(self: ContainerRegistryAuthProvider) ![]u8 {
+        const cur = try self.selection.select(self.arena, "id");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+};
+
+pub const GitHTTPAuthProvider = struct {
+    allocator: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    selection: *const Selection,
+    gql: *GraphQLClient,
+
+    pub fn id(self: GitHTTPAuthProvider) ![]u8 {
+        const cur = try self.selection.select(self.arena, "id");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+};
+
+pub const HostTunnel = struct {
+    allocator: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    selection: *const Selection,
+    gql: *GraphQLClient,
+
+    pub fn id(self: HostTunnel) ![]u8 {
+        const cur = try self.selection.select(self.arena, "id");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn address(self: HostTunnel) ![]u8 {
+        const cur = try self.selection.select(self.arena, "address");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn start(self: HostTunnel) !HostTunnel {
+        const cur = try self.selection.select(self.arena, "start");
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+
+    pub fn stop(self: HostTunnel) !HostTunnel {
+        const cur = try self.selection.select(self.arena, "stop");
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+};
+
+pub const Prompt = struct {
+    allocator: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    selection: *const Selection,
+    gql: *GraphQLClient,
+
+    pub fn id(self: Prompt) ![]u8 {
+        const cur = try self.selection.select(self.arena, "id");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn boolean(self: Prompt) !bool {
+        const cur = try self.selection.select(self.arena, "boolean");
+        return executeScalarBool(self.allocator, cur, self.gql);
+    }
+
+    pub fn string(self: Prompt) ![]u8 {
+        const cur = try self.selection.select(self.arena, "string");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn secret(self: Prompt) !Secret {
+        const cur = try self.selection.select(self.arena, "secret");
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+
+    pub fn withChoice(self: Prompt, name_: []const u8) !Prompt {
+        var cur = try self.selection.select(self.arena, "withChoice");
+        cur = try cur.argStr(self.arena, "name", name_);
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+
+    pub fn choice(self: Prompt) !PromptAnswer {
+        const cur = try self.selection.select(self.arena, "choice");
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+};
+
+pub const PromptAnswer = struct {
+    allocator: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    selection: *const Selection,
+    gql: *GraphQLClient,
+
+    pub fn id(self: PromptAnswer) ![]u8 {
+        const cur = try self.selection.select(self.arena, "id");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn choice(self: PromptAnswer) ![]u8 {
+        const cur = try self.selection.select(self.arena, "choice");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn other(self: PromptAnswer) ![]u8 {
+        const cur = try self.selection.select(self.arena, "other");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn notes(self: PromptAnswer) ![]u8 {
+        const cur = try self.selection.select(self.arena, "notes");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+};
+
+pub const ServiceEndpoint = struct {
+    allocator: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    selection: *const Selection,
+    gql: *GraphQLClient,
+
+    pub fn id(self: ServiceEndpoint) ![]u8 {
+        const cur = try self.selection.select(self.arena, "id");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn appProtocol(self: ServiceEndpoint) ![]u8 {
+        const cur = try self.selection.select(self.arena, "appProtocol");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn withAppProtocol(self: ServiceEndpoint, protocol_: []const u8) !ServiceEndpoint {
+        var cur = try self.selection.select(self.arena, "withAppProtocol");
+        cur = try cur.argStr(self.arena, "protocol", protocol_);
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+
+    pub fn tcpPort(self: ServiceEndpoint) !i64 {
+        const cur = try self.selection.select(self.arena, "tcpPort");
+        return executeScalarInt(self.allocator, cur, self.gql);
+    }
+
+    pub fn withTcpPort(self: ServiceEndpoint, port_: i64) !ServiceEndpoint {
+        var cur = try self.selection.select(self.arena, "withTcpPort");
+        const port_str = try std.fmt.allocPrint(self.arena, "{d}", .{port_});
+        cur = try cur.arg(self.arena, "port", .{ .eager = port_str });
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+
+    pub fn withoutTcpPort(self: ServiceEndpoint) !ServiceEndpoint {
+        const cur = try self.selection.select(self.arena, "withoutTcpPort");
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+
+    pub fn unixPath(self: ServiceEndpoint) ![]u8 {
+        const cur = try self.selection.select(self.arena, "unixPath");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn withUnixPath(self: ServiceEndpoint, path_: []const u8) !ServiceEndpoint {
+        var cur = try self.selection.select(self.arena, "withUnixPath");
+        cur = try cur.argStr(self.arena, "path", path_);
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+
+    pub fn withoutUnixPath(self: ServiceEndpoint) !ServiceEndpoint {
+        const cur = try self.selection.select(self.arena, "withoutUnixPath");
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+
+    pub fn forwardLevel(self: ServiceEndpoint) !ForwardLevel {
+        const cur = try self.selection.select(self.arena, "forwardLevel");
+        const s = try executeScalarString(self.allocator, cur, self.gql);
+        defer self.allocator.free(s);
+        return std.meta.stringToEnum(ForwardLevel, s) orelse error.InvalidEnumValue;
+    }
+
+    pub fn withForwardLevel(self: ServiceEndpoint, level_: ForwardLevel) !ServiceEndpoint {
+        var cur = try self.selection.select(self.arena, "withForwardLevel");
+        cur = try cur.arg(self.arena, "level", .{ .eager = @tagName(level_) });
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+
+    pub fn socket(self: ServiceEndpoint) !Socket {
+        const cur = try self.selection.select(self.arena, "socket");
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+};
+
+pub const SocketListener = struct {
+    allocator: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    selection: *const Selection,
+    gql: *GraphQLClient,
+
+    pub fn id(self: SocketListener) ![]u8 {
+        const cur = try self.selection.select(self.arena, "id");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn socket(self: SocketListener) !Socket {
+        const cur = try self.selection.select(self.arena, "socket");
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+};
+
 pub const Socket = struct {
     allocator: std.mem.Allocator,
     arena: std.mem.Allocator,
@@ -10162,7 +10473,8 @@ fn executeObjectList(
                         .object => |obj| {
                             if (obj.count() != 1) break :blk null;
                             var it = obj.iterator();
-                            v = it.next().?.value_ptr.*;
+                            const entry = it.next() orelse break :blk null;
+                            v = entry.value_ptr.*;
                         },
                         else => break :blk null,
                     }

@@ -156,11 +156,19 @@ private typealias FnBytesFree = @convention(c) (UnsafeMutablePointer<dagger_byte
 private typealias FnErrorMessage = @convention(c) (OpaquePointer?) -> UnsafePointer<CChar>?
 private typealias FnErrorFree = @convention(c) (OpaquePointer?) -> Void
 
-private func loadSymbol<T>(_ dl: UnsafeMutableRawPointer, _ name: String) throws -> T {
-    guard let sym = dlsym(dl, name) else {
-        throw DaggerError.symbolNotFound(name)
+private func loadVTable(_ dl: UnsafeMutableRawPointer) throws -> dagger_vtable_t {
+    var vt = dagger_vtable_t()
+    var missing = [CChar](repeating: 0, count: 128)
+    let rc = missing.withUnsafeMutableBufferPointer { buf in
+        dagger_load_vtable(dl, &vt, buf.baseAddress, buf.count)
     }
-    return unsafeBitCast(sym, to: T.self)
+    guard rc == 0 else {
+        let len = missing.firstIndex(of: 0) ?? missing.count
+        let bytes = missing[..<len].map { UInt8(bitPattern: $0) }
+        let name = String(decoding: bytes, as: UTF8.self)
+        throw DaggerError.symbolNotFound(name.isEmpty ? "unknown" : name)
+    }
+    return vt
 }
 
 private func withOptionalCString<R>(_ value: String?, _ body: (UnsafePointer<CChar>?) throws -> R) rethrows -> R {
@@ -315,38 +323,75 @@ public final class LibDagger: @unchecked Sendable {
             }
         }
         self.dlHandle = h
-        self.fnABIVersion = try loadSymbol(h, "dagger_abi_version")
-        self.fnInit = try loadSymbol(h, "dagger_init")
-        self.fnFipsStatus = try loadSymbol(h, "dagger_fips_status")
-        self.fnClientOpen = try loadSymbol(h, "dagger_client_open")
-        self.fnClientClose = try loadSymbol(h, "dagger_client_close")
-        self.fnClientPollFD = try loadSymbol(h, "dagger_client_poll_fd")
-        self.fnClientDrainEvents = try loadSymbol(h, "dagger_client_drain_events")
-        self.fnClientSetSecret = try loadSymbol(h, "dagger_client_set_secret")
-        self.fnQueryBuilderNew = try loadSymbol(h, "dagger_query_builder_new")
-        self.fnQueryBuilderSelect = try loadSymbol(h, "dagger_query_builder_select")
-        self.fnQueryBuilderArgStr = try loadSymbol(h, "dagger_query_builder_arg_str")
-        self.fnQueryBuilderBuild = try loadSymbol(h, "dagger_query_builder_build")
-        self.fnQueryBuilderFree = try loadSymbol(h, "dagger_query_builder_free")
-        self.fnExecuteGraphQL = try loadSymbol(h, "dagger_execute_graphql")
-        self.fnEvalAsync = try loadSymbol(h, "dagger_eval_async")
-        self.fnCancelTokenNew = try loadSymbol(h, "dagger_cancel_token_new")
-        self.fnCancelTokenCancel = try loadSymbol(h, "dagger_cancel_token_cancel")
-        self.fnCancelTokenFree = try loadSymbol(h, "dagger_cancel_token_free")
-        self.fnVerifyArtifact = try loadSymbol(h, "dagger_verify_artifact")
-        self.fnScopeBoot = try loadSymbol(h, "dagger_scope_boot")
-        self.fnScopeDerive = try loadSymbol(h, "dagger_scope_derive")
-        self.fnScopeCancel = try loadSymbol(h, "dagger_scope_cancel")
-        self.fnScopeHeartbeat = try loadSymbol(h, "dagger_scope_heartbeat")
-        self.fnScopeStatus = try loadSymbol(h, "dagger_scope_status")
-        self.fnScopeExportObs = try loadSymbol(h, "dagger_scope_export_observability")
-        self.fnExecuteGraphQLScoped = try loadSymbol(h, "dagger_execute_graphql_scoped")
-        self.fnScopeShutdown = try loadSymbol(h, "dagger_scope_shutdown")
-        self.fnScopeFree = try loadSymbol(h, "dagger_scope_free")
-        self.fnHandleRelease = try loadSymbol(h, "dagger_handle_release")
-        self.fnBytesFree = try loadSymbol(h, "dagger_bytes_free")
-        self.fnErrorMessage = try loadSymbol(h, "dagger_error_message")
-        self.fnErrorFree = try loadSymbol(h, "dagger_error_free")
+        let vt = try loadVTable(h)
+        guard
+            let fnABIVersion = vt.abi_version,
+            let fnInit = vt.init_fn,
+            let fnFipsStatus = vt.fips_status,
+            let fnClientOpen = vt.client_open,
+            let fnClientClose = vt.client_close,
+            let fnClientPollFD = vt.client_poll_fd,
+            let fnClientDrainEvents = vt.client_drain_events,
+            let fnClientSetSecret = vt.client_set_secret,
+            let fnQueryBuilderNew = vt.query_builder_new,
+            let fnQueryBuilderSelect = vt.query_builder_select,
+            let fnQueryBuilderArgStr = vt.query_builder_arg_str,
+            let fnQueryBuilderBuild = vt.query_builder_build,
+            let fnQueryBuilderFree = vt.query_builder_free,
+            let fnExecuteGraphQL = vt.execute_graphql,
+            let fnEvalAsync = vt.eval_async,
+            let fnCancelTokenNew = vt.cancel_token_new,
+            let fnCancelTokenCancel = vt.cancel_token_cancel,
+            let fnCancelTokenFree = vt.cancel_token_free,
+            let fnVerifyArtifact = vt.verify_artifact,
+            let fnScopeBoot = vt.scope_boot,
+            let fnScopeDerive = vt.scope_derive,
+            let fnScopeCancel = vt.scope_cancel,
+            let fnScopeHeartbeat = vt.scope_heartbeat,
+            let fnScopeStatus = vt.scope_status,
+            let fnScopeExportObs = vt.scope_export_observability,
+            let fnExecuteGraphQLScoped = vt.execute_graphql_scoped,
+            let fnScopeShutdown = vt.scope_shutdown,
+            let fnScopeFree = vt.scope_free,
+            let fnHandleRelease = vt.handle_release,
+            let fnBytesFree = vt.bytes_free,
+            let fnErrorMessage = vt.error_message,
+            let fnErrorFree = vt.error_free
+        else {
+            throw DaggerError.symbolNotFound("dagger_vtable_incomplete")
+        }
+        self.fnABIVersion = fnABIVersion
+        self.fnInit = fnInit
+        self.fnFipsStatus = fnFipsStatus
+        self.fnClientOpen = fnClientOpen
+        self.fnClientClose = fnClientClose
+        self.fnClientPollFD = fnClientPollFD
+        self.fnClientDrainEvents = fnClientDrainEvents
+        self.fnClientSetSecret = fnClientSetSecret
+        self.fnQueryBuilderNew = fnQueryBuilderNew
+        self.fnQueryBuilderSelect = fnQueryBuilderSelect
+        self.fnQueryBuilderArgStr = fnQueryBuilderArgStr
+        self.fnQueryBuilderBuild = fnQueryBuilderBuild
+        self.fnQueryBuilderFree = fnQueryBuilderFree
+        self.fnExecuteGraphQL = fnExecuteGraphQL
+        self.fnEvalAsync = fnEvalAsync
+        self.fnCancelTokenNew = fnCancelTokenNew
+        self.fnCancelTokenCancel = fnCancelTokenCancel
+        self.fnCancelTokenFree = fnCancelTokenFree
+        self.fnVerifyArtifact = fnVerifyArtifact
+        self.fnScopeBoot = fnScopeBoot
+        self.fnScopeDerive = fnScopeDerive
+        self.fnScopeCancel = fnScopeCancel
+        self.fnScopeHeartbeat = fnScopeHeartbeat
+        self.fnScopeStatus = fnScopeStatus
+        self.fnScopeExportObs = fnScopeExportObs
+        self.fnExecuteGraphQLScoped = fnExecuteGraphQLScoped
+        self.fnScopeShutdown = fnScopeShutdown
+        self.fnScopeFree = fnScopeFree
+        self.fnHandleRelease = fnHandleRelease
+        self.fnBytesFree = fnBytesFree
+        self.fnErrorMessage = fnErrorMessage
+        self.fnErrorFree = fnErrorFree
         initialized = true
     }
 

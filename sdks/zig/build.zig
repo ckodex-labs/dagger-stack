@@ -22,10 +22,6 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .@"crypto-prefix" = crypto_prefix,
     });
-    const sdk_dep = b.dependency("dagger_sdk", .{
-        .target = target,
-        .optimize = optimize,
-    });
 
     const core_static = b.addLibrary(.{
         .name = "dagger_zig_core",
@@ -39,7 +35,6 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
-    sdk_mod.addImport("dagger_sdk", sdk_dep.module("dagger_sdk"));
     sdk_mod.linkLibrary(core_static);
     sdk_mod.addLibraryPath(.{ .cwd_relative = lib_dir });
     sdk_mod.addRPath(.{ .cwd_relative = lib_dir });
@@ -48,6 +43,6 @@ pub fn build(b: *std.Build) void {
         .root_module = sdk_mod,
     });
     const run_tests = b.addRunArtifact(tests);
-    const test_step = b.step("test", "Run thin Zig SDK tests against Zone Z2 libdagger_zig");
+    const test_step = b.step("test", "Run standalone Zig SDK tests against Zone Z2 libdagger_zig");
     test_step.dependOn(&run_tests.step);
 }

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Zone Z3: Zero-Friction Unified CLI (`ckx-dagger`).
 //!
-//! Unifies all sovereign Dagger `v1.0.0-beta.32` workflows under one binary:
+//! Unifies all sovereign Dagger `v1.0.0` workflows under one binary:
 //! - `doctor`: FIPS 140-3 POST, CNSA 2.0 posture, pinned upstream provenance, and live probes
 //! - `init`: scaffold hardened module + `@sha256:` pin + Phase 1 manifest + Phase 3 sandbox policy
 //! - `verify`: offline `ML-DSA-87` SLSA bundle, `trusted_root.json`, and RFC 9162 Merkle proof check
@@ -33,7 +33,7 @@ use libdagger_domain::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const CLI_VERSION: &str = "ckx-dagger 0.1.0 (Dagger v1.0.0-beta.32 / CNSA 2.0)";
+const CLI_VERSION: &str = "ckx-dagger 1.0.0-rc.2 (Dagger v1.0.0 / CNSA 2.0)";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const DEFAULT_TTL_SECS: u64 = 3600;
@@ -509,7 +509,7 @@ fn cmd_init(args: &[String]) -> CliOutcome {
     }
 
     let dagger_toml = format!(
-        "name = \"{name}\"\nengineVersion = \"v1.0.0-beta.32\"\ndisableDaggerInDagger = true\n\n[env]\nDO_NOT_TRACK = \"1\"\n"
+        "name = \"{name}\"\nengineVersion = \"v1.0.0\"\ndisableDaggerInDagger = true\n\n[env]\nDO_NOT_TRACK = \"1\"\n"
     );
     let module_json = serde_json::to_string_pretty(&json!({
         "module_ref": image,
@@ -1529,10 +1529,10 @@ fn cmd_check(args: &[String]) -> CliOutcome {
                     .to_string(),
                 v.get("upstream_tag")
                     .and_then(Value::as_str)
-                    .unwrap_or("v1.0.0-beta.32")
+                    .unwrap_or("v1.0.0")
                     .to_string(),
             ),
-            None => (String::new(), "v1.0.0-beta.32".to_string()),
+            None => (String::new(), "v1.0.0".to_string()),
         };
 
         let module_names: Vec<String> = fs::read_to_string(&dagger_toml_path)

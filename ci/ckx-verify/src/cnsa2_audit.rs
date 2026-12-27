@@ -99,38 +99,22 @@ const SKIP_DIRS: &[&str] = &[
     "__pycache__",
     "node_modules",
     ".git",
+    "engineering-audit",
 ];
 
 fn audit_rust_graphs(root: &Path) -> Result<usize, String> {
-    let standalone = std::env::var("AIRGAP_STANDALONE").as_deref() == Ok("1")
-        || !root
-            .join("../ckodex-libcontainer/crates/ckx-container/Cargo.toml")
-            .is_file();
     let mut audited = 0usize;
+    let offline = crate::cargo_offline_enabled();
     for ws in RUST_WORKSPACES {
-        if standalone && *ws == "runtime/rust" {
-            println!(
-                "CNSA 2.0 AUDIT NOTE: skipping {ws} (standalone mode; sibling ../ckodex-libcontainer absent)"
-            );
-            continue;
-        }
         let ws_dir = root.join(ws);
-        let out = run_cmd_checked(
-            "cargo",
-            &[
-                "tree",
-                "--offline",
-                "--locked",
-                "--edges",
-                "normal",
-                "--target",
-                "all",
-                "--prefix",
-                "none",
-            ],
-            &ws_dir,
-            &[],
-        )?;
+        let mut args = vec!["tree"];
+        if offline {
+            args.push("--offline");
+        }
+        args.extend([
+            "--locked", "--edges", "all", "--target", "all", "--prefix", "none",
+        ]);
+        let out = run_cmd_checked("cargo", &args, &ws_dir, &[])?;
         for line in out.lines() {
             let pkg = line.trim().split(' ').next().unwrap_or("");
             if BANNED_ACTIVE_CRATES.contains(&pkg) {

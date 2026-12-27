@@ -592,65 +592,54 @@ fn check_runtime_and_abi_parity(root: &Path) -> Result<Value, String> {
         &expected_syms,
     )?;
 
-    let standalone = std::env::var("AIRGAP_STANDALONE").as_deref() == Ok("1")
-        || !root
-            .join("../ckodex-libcontainer/crates/ckx-container/Cargo.toml")
-            .is_file();
-    let rust_manifests: Vec<&str> = if standalone {
-        eprintln!(
-            "note: standalone mode active (skipping runtime/rust in formal.rs; requires sibling ../ckodex-libcontainer)"
-        );
-        vec![
-            "client-core/rust/Cargo.toml",
-            "client-core/codegen/dagger-cabi-gen/Cargo.toml",
-            "sdks/rust/dagger-client/Cargo.toml",
-            "services/dagger-lb-rs/Cargo.toml",
-            "services/ckodex-gate/Cargo.toml",
-        ]
-    } else {
-        vec![
-            "runtime/rust/Cargo.toml",
-            "client-core/rust/Cargo.toml",
-            "client-core/codegen/dagger-cabi-gen/Cargo.toml",
-            "sdks/rust/dagger-client/Cargo.toml",
-            "services/dagger-lb-rs/Cargo.toml",
-            "services/ckodex-gate/Cargo.toml",
-        ]
-    };
+    let rust_manifests = [
+        "runtime/rust/Cargo.toml",
+        "client-core/rust/Cargo.toml",
+        "client-core/codegen/dagger-cabi-gen/Cargo.toml",
+        "sdks/rust/dagger-client/Cargo.toml",
+        "services/dagger-lb-rs/Cargo.toml",
+        "services/ckodex-gate/Cargo.toml",
+    ];
+    let offline = crate::cargo_offline_enabled();
     for m in &rust_manifests {
+        let mut args = vec!["test"];
+        if offline {
+            args.push("--offline");
+        }
+        args.extend(["--locked", "--manifest-path", m]);
         run_cmd_checked(
             "cargo",
-            &["test", "--offline", "--locked", "--manifest-path", m],
+            &args,
             root,
-            &[("RUSTFLAGS", "-D warnings")],
+            &[
+                ("RUSTFLAGS", "-D warnings"),
+                ("DAGGER_SESSION_TOKEN", "loopback-fixture"),
+            ],
         )?;
     }
 
-    let zig_standalone = standalone
-        || !root
-            .join("../ckodex-dagger-sdk-zig/dagger.zig/sdk/lib/build.zig")
-            .is_file();
-    let zig_dirs: Vec<&str> = if zig_standalone {
-        eprintln!(
-            "note: standalone mode active (skipping sdks/zig in formal.rs; requires sibling ../ckodex-dagger-sdk-zig)"
-        );
-        vec!["client-core/zig/libdagger-zig", "services/dagger-lb-zig"]
-    } else {
-        vec![
-            "client-core/zig/libdagger-zig",
-            "sdks/zig",
-            "services/dagger-lb-zig",
-        ]
-    };
+    let zig_dirs = [
+        "client-core/zig/libdagger-zig",
+        "sdks/zig",
+        "services/dagger-lb-zig",
+    ];
     for d in &zig_dirs {
         run_cmd_checked("zig", &["build", "test"], &root.join(d), &[])?;
     }
 
+    let mut go_env = vec![
+        ("CGO_ENABLED", "0"),
+        ("GOWORK", "off"),
+        ("DAGGER_SESSION_TOKEN", "loopback-fixture"),
+    ];
+    if offline {
+        go_env.push(("GOPROXY", "off"));
+    }
     run_cmd_checked(
         "go",
         &["test", "-count=1", "./..."],
         &root.join("sdks/go-purego"),
-        &[("CGO_ENABLED", "0"), ("GOWORK", "off"), ("GOPROXY", "off")],
+        &go_env,
     )?;
 
     crate::manifests::validate(root, false)?;
@@ -692,21 +681,19 @@ fn check_upstream_v1_artifacts(root: &Path) -> Result<Value, String> {
         })
         .unwrap_or_default();
 
-    let audit_out = run_cmd_checked(
-        "cargo",
-        &[
-            "run",
-            "--offline",
-            "--locked",
-            "--manifest-path",
-            "client-core/codegen/dagger-cabi-gen/Cargo.toml",
-            "--",
-            "--audit-upstream",
-            schema_rel,
-        ],
-        root,
-        &[],
-    )?;
+    let mut cabi_args = vec!["run"];
+    if crate::cargo_offline_enabled() {
+        cabi_args.push("--offline");
+    }
+    cabi_args.extend([
+        "--locked",
+        "--manifest-path",
+        "client-core/codegen/dagger-cabi-gen/Cargo.toml",
+        "--",
+        "--audit-upstream",
+        schema_rel,
+    ]);
+    let audit_out = run_cmd_checked("cargo", &cabi_args, root, &[])?;
     let last_line = audit_out
         .lines()
         .rev()
@@ -784,6 +771,10 @@ fn check_upstream_v1_artifacts(root: &Path) -> Result<Value, String> {
 
 fn check_dagger_1_0_parity_matrix(root: &Path) -> Result<Value, String> {
     let rd = |rel: &str| fs::read_to_string(root.join(rel)).unwrap_or_default();
+    let prov: Value =
+        serde_json::from_str(&rd("specs/upstream/UPSTREAM_PROVENANCE.json")).unwrap_or(Value::Null);
+    let upstream_tag = prov["upstream_tag"].as_str().unwrap_or("");
+    let expected_mod_ver = format!("engineVersion = \"{upstream_tag}\"");
     let dagger_toml = rd("ci/dagger.toml");
     let dagger_lock = rd("ci/dagger.lock");
     let rust_mod_toml = rd("ci/modules/rust-ci/dagger-module.toml");
@@ -804,7 +795,7 @@ fn check_dagger_1_0_parity_matrix(root: &Path) -> Result<Value, String> {
         ),
         (
             "split_module_manifest_dagger_module_toml",
-            rust_mod_toml.contains("engineVersion = \"v1.0.0-beta.32\""),
+            !upstream_tag.is_empty() && rust_mod_toml.contains(&expected_mod_ver),
         ),
         (
             "aot_codegen_check_generated_true",
@@ -933,7 +924,12 @@ pub fn run_all(root: &Path, manifest_path: &Path, receipt_path: &Path) -> Result
             "differential_and_upstream_verified": [
                 "39 OPA/Rego differential parity cases (CNSA 2.0 + 5x5 Trust-Zone matrix)",
                 "3-way C11 ABI conformance (67 tests each on Rust liblibdagger_ffi.a and Zig libdagger_zig.a; 32 LIBDAGGER_1.1 symbols verified in both Rust and Zig)",
-                "Full upstream Dagger v1.0.0-beta.32 149-type / 980-field introspection audit via dagger-cabi-gen",
+                format!(
+                    "Full upstream Dagger {} {}-type / {}-field introspection audit via dagger-cabi-gen",
+                    up_res["upstream_tag"].as_str().unwrap_or("unknown"),
+                    up_res["schema_audit"]["total_types"].as_u64().unwrap_or(0),
+                    up_res["schema_audit"]["total_fields"].as_u64().unwrap_or(0),
+                ),
                 "Upstream config.go engine.json key validation and NDJSON v2 ci/dagger.lock validation",
                 "14-point Dagger 1.0 parity feature matrix",
             ],

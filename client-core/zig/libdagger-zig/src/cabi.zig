@@ -128,6 +128,7 @@ pub const dagger_client_t = struct {
     pipe_read_fd: c_int,
     pipe_write_fd: c_int,
     next_request_id: u64,
+    pending_mu: RuntimeLock = .{},
     pending_events: std.ArrayListUnmanaged(PendingEvent) = .empty,
 };
 
@@ -144,6 +145,30 @@ pub const dagger_log_cb = ?*const fn (
     line_len: usize,
 ) callconv(.c) void;
 
+const RuntimeLock = struct {
+    mu: if (builtin.os.tag == .windows) std.atomic.Value(bool) else c.pthread_mutex_t =
+        if (builtin.os.tag == .windows) .init(false) else c.PTHREAD_MUTEX_INITIALIZER,
+
+    fn lock(self: *RuntimeLock) void {
+        if (builtin.os.tag == .windows) {
+            while (self.mu.cmpxchgWeak(false, true, .acquire, .monotonic) != null) {
+                std.atomic.spinLoopHint();
+            }
+        } else {
+            _ = c.pthread_mutex_lock(&self.mu);
+        }
+    }
+
+    fn unlock(self: *RuntimeLock) void {
+        if (builtin.os.tag == .windows) {
+            self.mu.store(false, .release);
+        } else {
+            _ = c.pthread_mutex_unlock(&self.mu);
+        }
+    }
+};
+var g_runtime_mu: RuntimeLock = .{};
+var g_scope_mu: RuntimeLock = .{};
 var g_initialized: bool = false;
 var g_fips_version: u32 = 0;
 var g_post_verified: bool = false;
@@ -185,14 +210,21 @@ fn allocBytes(slice: []const u8) !dagger_bytes_t {
 }
 
 fn appendJsonEscaped(buf: *std.ArrayListUnmanaged(u8), s: []const u8) !void {
+    const hex_digits = "0123456789abcdef";
     try buf.append(alloc, '"');
     for (s) |ch| {
         switch (ch) {
             '\\' => try buf.appendSlice(alloc, "\\\\"),
             '"' => try buf.appendSlice(alloc, "\\\""),
+            0x08 => try buf.appendSlice(alloc, "\\b"),
+            0x0c => try buf.appendSlice(alloc, "\\f"),
             '\n' => try buf.appendSlice(alloc, "\\n"),
             '\r' => try buf.appendSlice(alloc, "\\r"),
             '\t' => try buf.appendSlice(alloc, "\\t"),
+            0x00...0x07, 0x0b, 0x0e...0x1f => {
+                const esc = [_]u8{ '\\', 'u', '0', '0', hex_digits[ch >> 4], hex_digits[ch & 0x0f] };
+                try buf.appendSlice(alloc, &esc);
+            },
             else => try buf.append(alloc, ch),
         }
     }
@@ -299,6 +331,7 @@ fn buildGraphqlHttpRequest(
     path: []const u8,
     query: []const u8,
     scope_headers: ?*const ls.WireScopeHeaders,
+    require_token: bool,
 ) ![]u8 {
     var body_buf: std.ArrayListUnmanaged(u8) = .empty;
     defer body_buf.deinit(alloc);
@@ -307,13 +340,22 @@ fn buildGraphqlHttpRequest(
     try body_buf.append(alloc, '}');
 
     const token_c = c.getenv("DAGGER_SESSION_TOKEN");
-    const token_slice: []const u8 = if (token_c != null) std.mem.span(token_c.?) else "";
-    const auth_plain = try std.fmt.allocPrint(alloc, "{s}:", .{token_slice});
-    defer alloc.free(auth_plain);
-    const enc_len = std.base64.standard.Encoder.calcSize(auth_plain.len);
-    const auth_b64 = try alloc.alloc(u8, enc_len);
-    defer alloc.free(auth_b64);
-    _ = std.base64.standard.Encoder.encode(auth_b64, auth_plain);
+    const token_slice: []const u8 = if (token_c) |tp| std.mem.trim(u8, std.mem.span(tp), " \t\r\n") else "";
+    if (require_token and token_slice.len == 0) {
+        return error.MissingSessionToken;
+    }
+    var auth_hdr: []u8 = try alloc.dupe(u8, "");
+    defer alloc.free(auth_hdr);
+    if (token_slice.len > 0) {
+        const auth_plain = try std.fmt.allocPrint(alloc, "{s}:", .{token_slice});
+        defer alloc.free(auth_plain);
+        const enc_len = std.base64.standard.Encoder.calcSize(auth_plain.len);
+        const auth_b64 = try alloc.alloc(u8, enc_len);
+        defer alloc.free(auth_b64);
+        _ = std.base64.standard.Encoder.encode(auth_b64, auth_plain);
+        alloc.free(auth_hdr);
+        auth_hdr = try std.fmt.allocPrint(alloc, "Authorization: Basic {s}\r\n", .{auth_b64});
+    }
 
     var extra_hdr: []u8 = try alloc.dupe(u8, "");
     defer alloc.free(extra_hdr);
@@ -334,8 +376,8 @@ fn buildGraphqlHttpRequest(
 
     return try std.fmt.allocPrint(
         alloc,
-        "POST {s} HTTP/1.1\r\nHost: {s}\r\nAuthorization: Basic {s}\r\n{s}Content-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}",
-        .{ path, host_header, auth_b64, extra_hdr, body_buf.items.len, body_buf.items },
+        "POST {s} HTTP/1.1\r\nHost: {s}\r\n{s}{s}Content-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}",
+        .{ path, host_header, auth_hdr, extra_hdr, body_buf.items.len, body_buf.items },
     );
 }
 
@@ -345,8 +387,9 @@ fn executeHttp1OnWire(
     path: []const u8,
     query: []const u8,
     scope_headers: ?*const ls.WireScopeHeaders,
+    require_token: bool,
 ) ![]u8 {
-    const req = try buildGraphqlHttpRequest(host_header, path, query, scope_headers);
+    const req = try buildGraphqlHttpRequest(host_header, path, query, scope_headers, require_token);
     defer alloc.free(req);
     try wire.sendAll(req);
 
@@ -381,8 +424,23 @@ fn executeHttp1OnFd(
     path: []const u8,
     query: []const u8,
     scope_headers: ?*const ls.WireScopeHeaders,
+    require_token: bool,
 ) ![]u8 {
-    return executeHttp1OnWire(.{ .raw = fd }, host_header, path, query, scope_headers);
+    return executeHttp1OnWire(.{ .raw = fd }, host_header, path, query, scope_headers, require_token);
+}
+
+fn drainOneWakeByteNonBlocking(fd: c.fd_t) void {
+    if (fd < 0) return;
+    var pfd = [_]c.pollfd{.{
+        .fd = fd,
+        .events = c.POLL.IN,
+        .revents = 0,
+    }};
+    const rc = c.poll(&pfd, 1, 0);
+    if (rc > 0 and (pfd[0].revents & c.POLL.IN) != 0) {
+        var byte: [1]u8 = .{0};
+        _ = c.read(fd, &byte, 1);
+    }
 }
 
 const MAX_PENDING_EVENTS: usize = 4096;
@@ -436,7 +494,7 @@ fn executeLoopbackHttp(engine_uri: []const u8, query: []const u8, scope_headers:
     }
     setClientSocketTimeouts(fd, resolveSessionTimeoutSecs());
 
-    return try executeHttp1OnFd(fd, host_port, path, query, scope_headers);
+    return try executeHttp1OnFd(fd, host_port, path, query, scope_headers, true);
 }
 
 fn executeUnixSocket(engine_uri: []const u8, query: []const u8, scope_headers: ?*const ls.WireScopeHeaders) ![]u8 {
@@ -463,7 +521,7 @@ fn executeUnixSocket(engine_uri: []const u8, query: []const u8, scope_headers: ?
         return error.ConnectFailed;
     }
     setClientSocketTimeouts(fd, resolveSessionTimeoutSecs());
-    return try executeHttp1OnFd(fd, "dagger.local", "/query", query, scope_headers);
+    return try executeHttp1OnFd(fd, "dagger.local", "/query", query, scope_headers, false);
 }
 
 fn parseQueryParam(query_str: []const u8, target: []const u8) ?[]const u8 {
@@ -535,18 +593,21 @@ fn executeTlsGraphql(client: *dagger_client_t, query: []const u8, scope_headers:
     }
 
     const cert_z: ?[:0]u8 = if (parseQueryParam(q_part, "cert_path")) |cp|
-        try dupeZ(cp)
+        if (cp.len > 0) try dupeZ(cp) else null
     else
         null;
     defer if (cert_z) |cz| alloc.free(cz);
 
     const key_z: ?[:0]u8 = if (parseQueryParam(q_part, "key_path")) |kp|
-        try dupeZ(kp)
+        if (kp.len > 0) try dupeZ(kp) else null
     else
         null;
     defer if (key_z) |kz| alloc.free(kz);
 
-    const profile: root.cnsa2_crypto.Cnsa2Profile = if (g_active_profile == CRYPTO_CNSA2_TRANSITIONAL_X509)
+    g_runtime_mu.lock();
+    const active_prof = g_active_profile;
+    g_runtime_mu.unlock();
+    const profile: root.cnsa2_crypto.Cnsa2Profile = if (active_prof == CRYPTO_CNSA2_TRANSITIONAL_X509)
         .transitional
     else
         .strict;
@@ -586,7 +647,7 @@ fn executeTlsGraphql(client: *dagger_client_t, query: []const u8, scope_headers:
     defer tls_stream.deinit();
     setClientSocketTimeouts(fd, session_timeout);
 
-    return try executeHttp1OnWire(.{ .tls = &tls_stream }, host_port, path, query, scope_headers);
+    return try executeHttp1OnWire(.{ .tls = &tls_stream }, host_port, path, query, scope_headers, cert_z == null or key_z == null);
 }
 
 fn executeForClientScoped(
@@ -637,6 +698,8 @@ export fn dagger_init(
         setErr(err_out, "dagger_init: crypto profile violates CNSA 2.0 policy");
         return DAGGER_ERR_CRYPTO_POLICY_VIOLATION;
     }
+    g_runtime_mu.lock();
+    defer g_runtime_mu.unlock();
     if (opts.simulate_post_failure) {
         g_initialized = false;
         g_fips_version = 0;
@@ -700,6 +763,8 @@ export fn dagger_fips_status(
         setErr(err_out, "dagger_fips_status: info_out must not be NULL");
         return DAGGER_ERR_INVALID_ARG;
     };
+    g_runtime_mu.lock();
+    defer g_runtime_mu.unlock();
     if (!g_initialized) {
         setErr(err_out, "dagger_fips_status: module not initialized");
         return DAGGER_ERR_FIPS_POST_FAILED;
@@ -729,7 +794,10 @@ export fn dagger_client_open(
     };
     client_out.* = null;
 
-    if (!g_initialized or (builtin.mode != .debug and !g_post_verified)) {
+    g_runtime_mu.lock();
+    const is_ready = g_initialized and (builtin.mode == .debug or g_post_verified);
+    g_runtime_mu.unlock();
+    if (!is_ready) {
         setErr(err_out, "dagger_client_open: FIPS POST required");
         return DAGGER_ERR_FIPS_POST_FAILED;
     }
@@ -874,6 +942,8 @@ export fn dagger_client_drain_events(
     }
     count_out.* = 0;
 
+    client.pending_mu.lock();
+    defer client.pending_mu.unlock();
     var drained: usize = 0;
     while (drained < max_events and client.pending_events.items.len > 0) {
         const ev = client.pending_events.orderedRemove(0);
@@ -955,8 +1025,11 @@ export fn dagger_client_set_secret(
     }
 
     const h = alloc.create(dagger_handle_t) catch return DAGGER_ERR_INTERNAL;
-    h.* = .{ .id = client.next_request_id };
+    client.pending_mu.lock();
+    const id = client.next_request_id;
     client.next_request_id += 1;
+    client.pending_mu.unlock();
+    h.* = .{ .id = id };
     handle_out.* = h;
     return DAGGER_OK;
 }
@@ -1109,7 +1182,7 @@ export fn dagger_execute_graphql(
     }
 
     const payload = executeForClient(client, q_ptr[0..query_len]) catch |err| {
-        if (err == error.CryptoPolicyViolation) {
+        if (err == error.CryptoPolicyViolation or err == error.MissingSessionToken) {
             setErr(err_out, "dagger_execute_graphql: crypto policy violation");
             return DAGGER_ERR_CRYPTO_POLICY_VIOLATION;
         }
@@ -1155,7 +1228,7 @@ export fn dagger_eval_async(
     }
 
     const payload = executeForClient(client, q_ptr[0..query_len]) catch |err| {
-        const rc: c_int = if (err == error.CryptoPolicyViolation)
+        const rc: c_int = if (err == error.CryptoPolicyViolation or err == error.MissingSessionToken)
             DAGGER_ERR_CRYPTO_POLICY_VIOLATION
         else if (err == error.InvalidUri)
             DAGGER_ERR_INVALID_ARG
@@ -1168,31 +1241,54 @@ export fn dagger_eval_async(
         return rc;
     };
 
-    const req_id = client.next_request_id;
-    client.next_request_id += 1;
-    const cb_view: dagger_bytes_t = .{ .data = payload.ptr, .len = payload.len };
+    const cb_payload: ?[]u8 = if (on_complete != null)
+        alloc.dupe(u8, payload) catch {
+            alloc.free(payload);
+            return DAGGER_ERR_INTERNAL;
+        }
+    else
+        null;
+    defer if (cb_payload) |cp| alloc.free(cp);
 
-    if (client.pending_events.items.len >= MAX_PENDING_EVENTS) {
-        const evicted = client.pending_events.orderedRemove(0);
-        alloc.free(evicted.payload);
-    }
-    client.pending_events.append(alloc, .{
-        .request_id = req_id,
-        .status = DAGGER_OK,
-        .payload = payload,
-    }) catch {
-        alloc.free(payload);
-        return DAGGER_ERR_INTERNAL;
+    const write_ok = blk: {
+        client.pending_mu.lock();
+        defer client.pending_mu.unlock();
+        const req_id = client.next_request_id;
+        client.next_request_id += 1;
+
+        if (client.pending_events.items.len >= MAX_PENDING_EVENTS) {
+            const evicted = client.pending_events.orderedRemove(0);
+            alloc.free(evicted.payload);
+            drainOneWakeByteNonBlocking(client.pipe_read_fd);
+        }
+        client.pending_events.append(alloc, .{
+            .request_id = req_id,
+            .status = DAGGER_OK,
+            .payload = payload,
+        }) catch {
+            alloc.free(payload);
+            return DAGGER_ERR_INTERNAL;
+        };
+
+        const wake: [1]u8 = .{1};
+        if (c.write(client.pipe_write_fd, &wake, 1) != 1) {
+            if (client.pending_events.pop()) |pushed| {
+                alloc.free(pushed.payload);
+            }
+            break :blk false;
+        }
+        break :blk true;
     };
 
-    const wake: [1]u8 = .{1};
-    if (c.write(client.pipe_write_fd, &wake, 1) != 1) {
+    if (!write_ok) {
         setErr(err_out, "dagger_eval_async: failed signaling poll fd");
         return DAGGER_ERR_IO;
     }
 
     if (on_complete) |cb| {
-        cb(userdata, DAGGER_OK, cb_view, null);
+        if (cb_payload) |cp| {
+            cb(userdata, DAGGER_OK, .{ .data = cp.ptr, .len = cp.len }, null);
+        }
     }
     return DAGGER_OK;
 }
@@ -1242,12 +1338,14 @@ export fn dagger_verify_artifact(
         setErr(err_out, "dagger_verify_artifact: immutable @sha256:<64-hex> digest required");
         return DAGGER_ERR_SLSA_UNVERIFIED;
     }
-    if (opts.bundle_path == null or opts.trusted_root_path == null) {
-        setErr(err_out, "dagger_verify_artifact: bundle_path and trusted_root_path required");
+    const b_c = opts.bundle_path orelse {
+        setErr(err_out, "dagger_verify_artifact: bundle_path required");
         return DAGGER_ERR_SLSA_UNVERIFIED;
-    }
-    const b_c = opts.bundle_path.?;
-    const tr_c = opts.trusted_root_path.?;
+    };
+    const tr_c = opts.trusted_root_path orelse {
+        setErr(err_out, "dagger_verify_artifact: trusted_root_path required");
+        return DAGGER_ERR_SLSA_UNVERIFIED;
+    };
     if (b_c[0] == 0 or tr_c[0] == 0) {
         setErr(err_out, "dagger_verify_artifact: bundle_path and trusted_root_path must be non-empty");
         return DAGGER_ERR_SLSA_UNVERIFIED;
@@ -1312,7 +1410,10 @@ export fn dagger_scope_boot(
     if (scope_out_opt) |so| {
         so.* = null;
     }
-    if (!g_initialized or (builtin.mode != .debug and !g_post_verified)) {
+    g_runtime_mu.lock();
+    const is_ready = g_initialized and (builtin.mode == .debug or g_post_verified);
+    g_runtime_mu.unlock();
+    if (!is_ready) {
         setErr(err_out, "dagger_scope_boot: FIPS POST required before booting scope");
         return DAGGER_ERR_FIPS_POST_FAILED;
     }
@@ -1366,7 +1467,11 @@ export fn dagger_scope_boot(
         if (opts.reset_evidence_json) |rj_c| {
             const rj = std.mem.trim(u8, std.mem.span(rj_c), " \t\r\n");
             if (rj.len > 0) {
-                gate_rc = ls.verifyResetEvidenceJson(alloc, rj, scope_urn, g_trusted_root_json);
+                g_runtime_mu.lock();
+                const tr_copy: ?[]u8 = if (g_trusted_root_json) |tr| (alloc.dupe(u8, tr) catch null) else null;
+                g_runtime_mu.unlock();
+                defer if (tr_copy) |tc| alloc.free(tc);
+                gate_rc = ls.verifyResetEvidenceJson(alloc, rj, scope_urn, tr_copy);
                 if (gate_rc == DAGGER_ERR_CRYPTO_POLICY_VIOLATION) {
                     reason = "reset evidence algorithm must be ML-DSA-87";
                 } else if (gate_rc != DAGGER_OK) {
@@ -1462,6 +1567,8 @@ export fn dagger_scope_derive(
         setErr(err_out, "dagger_scope_derive: invalid allowed_pool");
         return DAGGER_ERR_INVALID_ARG;
     }
+    g_scope_mu.lock();
+    defer g_scope_mu.unlock();
     switch (ls.deriveScope(parent, opts, cid, curn)) {
         .ok => |child| {
             child_out.* = child;
@@ -1495,6 +1602,8 @@ export fn dagger_scope_cancel(
         setErr(err_out, "dagger_scope_cancel: invalid cancel level");
         return DAGGER_ERR_INVALID_ARG;
     }
+    g_scope_mu.lock();
+    defer g_scope_mu.unlock();
     scope.cancel(cause, level);
     return DAGGER_OK;
 }
@@ -1510,6 +1619,8 @@ export fn dagger_scope_heartbeat(
         setErr(err_out, "dagger_scope_heartbeat: NULL scope");
         return DAGGER_ERR_INVALID_ARG;
     };
+    g_scope_mu.lock();
+    defer g_scope_mu.unlock();
     scope.recordHeartbeat(acked, remote_revoked);
     return DAGGER_OK;
 }
@@ -1528,6 +1639,8 @@ export fn dagger_scope_status(
         setErr(err_out, "dagger_scope_status: NULL status_out");
         return DAGGER_ERR_INVALID_ARG;
     };
+    g_scope_mu.lock();
+    defer g_scope_mu.unlock();
     out.* = scope.statusSnapshot();
     return DAGGER_OK;
 }
@@ -1546,7 +1659,12 @@ export fn dagger_scope_export_observability(
         setErr(err_out, "dagger_scope_export_observability: NULL json_out");
         return DAGGER_ERR_INVALID_ARG;
     };
-    const json = scope.exportObservabilityJson(alloc) catch return DAGGER_ERR_INTERNAL;
+    g_scope_mu.lock();
+    const json = scope.exportObservabilityJson(alloc) catch {
+        g_scope_mu.unlock();
+        return DAGGER_ERR_INTERNAL;
+    };
+    g_scope_mu.unlock();
     defer alloc.free(json);
     out.* = allocBytes(json) catch return DAGGER_ERR_INTERNAL;
     return DAGGER_OK;
@@ -1574,28 +1692,60 @@ export fn dagger_execute_graphql_scoped(
     const resp_out = response_out_opt orelse return DAGGER_ERR_INVALID_ARG;
     if (query_len == 0) return DAGGER_ERR_INVALID_ARG;
 
-    if (scope.cancelled or scope.remainingMs() == 0) {
-        if (!scope.cancelled) {
-            scope.cancel(ls.CAUSE_DEADLINE, ls.LEVEL_HARD);
-        }
-        if (cancel_receipt_out_opt) |co| {
-            const json = scope.emitSignedReceiptJson(alloc, "cancelled_action", "cancelled") catch null;
-            if (json) |j| {
-                defer alloc.free(j);
-                co.* = allocBytes(j) catch .{ .data = null, .len = 0 };
+    const ScopePrep = union(enum) {
+        proceed: ls.WireScopeHeaders,
+        cancelled,
+        receipt_err,
+        internal_err,
+    };
+    const prep: ScopePrep = blk: {
+        g_scope_mu.lock();
+        defer g_scope_mu.unlock();
+        if (scope.cancelled or scope.remainingMs() == 0) {
+            if (!scope.cancelled) {
+                scope.cancel(ls.CAUSE_DEADLINE, ls.LEVEL_HARD);
             }
+            var receipt_failed = false;
+            if (cancel_receipt_out_opt) |co| {
+                if (scope.emitSignedReceiptJson(alloc, "cancelled_action", "cancelled")) |j| {
+                    defer alloc.free(j);
+                    if (allocBytes(j)) |bytes| {
+                        co.* = bytes;
+                    } else |_| {
+                        receipt_failed = true;
+                    }
+                } else |_| {
+                    receipt_failed = true;
+                }
+            }
+            scope.recordActionEvent(false);
+            if (receipt_failed) {
+                break :blk .receipt_err;
+            }
+            break :blk .cancelled;
         }
-        scope.recordActionEvent(false);
-        setErr(err_out, "dagger_execute_graphql_scoped: scope cancelled");
-        return DAGGER_ERR_CANCELLED;
-    }
-
-    var wire = scope.buildWireHeaders(alloc) catch return DAGGER_ERR_INTERNAL;
+        const wh = scope.buildWireHeaders(alloc) catch break :blk .internal_err;
+        break :blk .{ .proceed = wh };
+    };
+    var wire = switch (prep) {
+        .proceed => |wh| wh,
+        .cancelled => {
+            setErr(err_out, "dagger_execute_graphql_scoped: scope cancelled");
+            return DAGGER_ERR_CANCELLED;
+        },
+        .receipt_err => {
+            setErr(err_out, "dagger_execute_graphql_scoped: failed emitting cancellation receipt");
+            return DAGGER_ERR_INTERNAL;
+        },
+        .internal_err => return DAGGER_ERR_INTERNAL,
+    };
     defer wire.deinit(alloc);
 
     const payload = executeForClientScoped(client, q_ptr[0..query_len], &wire) catch |err| {
+        g_scope_mu.lock();
         scope.recordActionEvent(false);
-        if (err == error.CryptoPolicyViolation) {
+        g_scope_mu.unlock();
+        if (err == error.CryptoPolicyViolation or err == error.MissingSessionToken) {
             setErr(err_out, "dagger_execute_graphql_scoped: crypto policy violation");
             return DAGGER_ERR_CRYPTO_POLICY_VIOLATION;
         }
@@ -1607,7 +1757,9 @@ export fn dagger_execute_graphql_scoped(
         return DAGGER_ERR_IO;
     };
     defer alloc.free(payload);
+    g_scope_mu.lock();
     scope.recordActionEvent(true);
+    g_scope_mu.unlock();
     resp_out.* = allocBytes(payload) catch return DAGGER_ERR_INTERNAL;
     return DAGGER_OK;
 }
@@ -1642,7 +1794,12 @@ export fn dagger_scope_shutdown(
         setErr(err_out, "I12: invalid shutdown plan phase budgets");
         return DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION;
     }
-    const json = scope.shutdown(alloc) catch return DAGGER_ERR_INTERNAL;
+    g_scope_mu.lock();
+    const json = scope.shutdown(alloc) catch {
+        g_scope_mu.unlock();
+        return DAGGER_ERR_INTERNAL;
+    };
+    g_scope_mu.unlock();
     defer alloc.free(json);
     if (receipt_json_out_opt) |ro| {
         ro.* = allocBytes(json) catch return DAGGER_ERR_INTERNAL;
@@ -1652,6 +1809,8 @@ export fn dagger_scope_shutdown(
 
 export fn dagger_scope_free(scope_opt: ?*ls.ScopeNode) callconv(.c) void {
     const scope = scope_opt orelse return;
+    g_scope_mu.lock();
+    defer g_scope_mu.unlock();
     scope.release();
 }
 
@@ -1682,10 +1841,10 @@ export fn dagger_error_free(err_opt: ?*dagger_error_t) callconv(.c) void {
 }
 
 test "cabi decodes RFC 9112 chunked HTTP bodies" {
-    const raw = "25\r\n{\"data\":{\"version\":\"v1.0.0-beta.32\"}}\r\n0\r\n\r\n";
+    const raw = "1d\r\n{\"data\":{\"version\":\"v1.0.0\"}}\r\n0\r\n\r\n";
     const decoded = try decodeChunkedBody(raw);
     defer alloc.free(decoded);
-    try std.testing.expectEqualStrings("{\"data\":{\"version\":\"v1.0.0-beta.32\"}}", decoded);
+    try std.testing.expectEqualStrings("{\"data\":{\"version\":\"v1.0.0\"}}", decoded);
 }
 
 fn testTmpPathZ(buf: []u8, comptime fmt: []const u8, args: anytype) ![:0]const u8 {
@@ -2256,4 +2415,15 @@ test "cabi adversarial null, struct_size, flags, double-free, and secret bounds 
 
 test "decodeChunkedBody rejects overflow chunk length" {
     try std.testing.expectError(error.ChunkTooLarge, decodeChunkedBody("ffffffffffffffff\r\n"));
+}
+
+test "appendJsonEscaped escapes all RFC 8259 control characters" {
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
+    defer buf.deinit(alloc);
+    const input = "a\"b\\c\x00\x08\x0c\n\r\t\x1f";
+    try appendJsonEscaped(&buf, input);
+    try std.testing.expectEqualStrings(
+        "\"a\\\"b\\\\c\\u0000\\b\\f\\n\\r\\t\\u001f\"",
+        buf.items,
+    );
 }

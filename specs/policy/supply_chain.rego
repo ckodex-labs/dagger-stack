@@ -33,6 +33,11 @@ deny contains msg if {
 }
 
 deny contains msg if {
+	not input.sbom.formats
+	msg := "MISSING_SBOM_FORMATS: sbom.formats is required"
+}
+
+deny contains msg if {
 	some fmt in required_sbom_formats
 	not fmt in input.sbom.formats
 	msg := sprintf("MISSING_SBOM_FORMAT: %s is mandatory", [fmt])

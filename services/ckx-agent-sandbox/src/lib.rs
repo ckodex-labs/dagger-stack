@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Zone Z3: Governed AI Agent Sandbox Runtime (`ckx-agent-sandbox`).
 //!
-//! Wraps content-addressed Dagger `v1.0.0-beta.32` containers with:
+//! Wraps content-addressed Dagger `v1.0.0` containers with:
 //! - Proof-before-execution authorization via `ckodex-gate` (`POST /v1/sandbox/authorize-step`)
 //! - Strict `ML-DSA-87` attenuated capability leases (zero `protected-rw` privilege)
 //! - Append-only SHA-384 checkpoint DAG with speculative `branch`, `rewind`, and `replay`
@@ -167,7 +167,7 @@ fn gql_quote(s: &str) -> String {
     out
 }
 
-/// Builds a Dagger `v1.0.0-beta.32` GraphQL query for a single sandboxed `withExec` step.
+/// Builds a Dagger `v1.0.0` GraphQL query for a single sandboxed `withExec` step.
 #[must_use]
 pub fn build_dagger_sandbox_graphql(
     base_image_ref: &str,
@@ -197,7 +197,7 @@ pub fn build_dagger_sandbox_graphql(
     }
 }
 
-/// Parses a Dagger `v1.0.0-beta.32` GraphQL response into [`ExecBackendOutput`].
+/// Parses a Dagger `v1.0.0` GraphQL response into [`ExecBackendOutput`].
 pub fn parse_dagger_sandbox_response(
     raw_json: &str,
     from_node: bool,
@@ -247,7 +247,7 @@ pub fn parse_dagger_sandbox_response(
     })
 }
 
-/// Live Dagger `v1.0.0-beta.32` GraphQL backend over loopback session HTTP.
+/// Live Dagger `v1.0.0` GraphQL backend over loopback session HTTP.
 #[derive(Debug, Clone)]
 pub struct DaggerGraphQlBackend {
     endpoint: String,

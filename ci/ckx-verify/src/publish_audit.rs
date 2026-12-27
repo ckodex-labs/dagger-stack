@@ -35,6 +35,9 @@ const SKIP_DIRS: &[&str] = &[
     "artifacts",
     "node_modules",
     "__pycache__",
+    "engineering-audit",
+    ".claude",
+    ".100x",
 ];
 
 const REQUIRED_CODEOWNERS_PATHS: &[&str] = &[
@@ -83,7 +86,40 @@ const REQUIRED_MATRIX_MARKERS: &[&str] = &[
     "DER-2026-01",
     "POAM-2026-02",
     "POAM-2026-03",
+    "POAM-2026-04",
 ];
+
+fn load_open_poam_items(root: &Path) -> Result<Vec<String>, String> {
+    let poam_path = root.join("compliance/assessment/ckodex-poam-oscal.json");
+    let raw = fs::read_to_string(&poam_path)
+        .map_err(|e| format!("read '{}': {e}", poam_path.display()))?;
+    let val: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("parse '{}': {e}", poam_path.display()))?;
+    let risks = val
+        .pointer("/plan-of-action-and-milestones/risks")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "ckodex-poam-oscal.json missing risks array".to_string())?;
+    let mut items = Vec::new();
+    for risk in risks {
+        if risk["status"].as_str() != Some("open") {
+            continue;
+        }
+        let title = risk["title"].as_str().unwrap_or("");
+        let id = if title.contains("DER-2026-01") {
+            "DER-2026-01".to_string()
+        } else if let Some(tok) = title.split([':', ' ']).next()
+            && !tok.is_empty()
+        {
+            tok.to_string()
+        } else {
+            continue;
+        };
+        if !items.contains(&id) {
+            items.push(id);
+        }
+    }
+    Ok(items)
+}
 
 fn load_promoted_digests(root: &Path) -> Result<BTreeSet<String>, String> {
     let raw = fs::read_to_string(root.join("deploy/image-digests.lock.json"))
@@ -338,7 +374,7 @@ fn check_no_workstation_leaks(root: &Path) -> Result<usize, String> {
     Ok(scanned)
 }
 
-fn check_slsa_source_policy(root: &Path) -> Result<(), String> {
+fn check_slsa_source_policy(root: &Path) -> Result<String, String> {
     let raw = fs::read_to_string(root.join("compliance/slsa-source-policy.json"))
         .map_err(|e| format!("read compliance/slsa-source-policy.json: {e}"))?;
     let val: Value =
@@ -349,15 +385,35 @@ fn check_slsa_source_policy(root: &Path) -> Result<(), String> {
     if val["target_level"].as_str() != Some("SLSA_SOURCE_LEVEL_3") {
         return Err("slsa-source-policy.json must target SLSA_SOURCE_LEVEL_3".to_string());
     }
+    let enforced = val["current_enforced_level"]
+        .as_str()
+        .ok_or_else(|| {
+            "slsa-source-policy.json must honestly declare current_enforced_level=SLSA_SOURCE_LEVEL_2_BOOTSTRAP"
+                .to_string()
+        })?;
+    if enforced != "SLSA_SOURCE_LEVEL_2_BOOTSTRAP" {
+        return Err(
+            "slsa-source-policy.json must honestly declare current_enforced_level=SLSA_SOURCE_LEVEL_2_BOOTSTRAP"
+                .to_string(),
+        );
+    }
     for flag in [
         "require_signed_commits",
         "require_signed_tags",
-        "require_two_party_review",
+        "require_two_party_review_for_ga",
         "codeowners_enforced",
     ] {
         if val[flag].as_bool() != Some(true) {
             return Err(format!("slsa-source-policy.json {flag} must be true"));
         }
+    }
+    if val["require_two_party_review"].as_bool() == Some(true)
+        && val["two_party_review_enforced_on_github"].as_bool() != Some(true)
+    {
+        return Err(
+            "slsa-source-policy.json contradicts active GitHub ruleset (require_two_party_review=true without enforcement)"
+                .to_string(),
+        );
     }
     if val["allow_force_push"].as_bool() != Some(false)
         || val["allow_deletions"].as_bool() != Some(false)
@@ -390,7 +446,7 @@ fn check_slsa_source_policy(root: &Path) -> Result<(), String> {
             return Err(format!("slsa-source-policy.json missing trust zone '{z}'"));
         }
     }
-    Ok(())
+    Ok(enforced.to_string())
 }
 
 fn check_matrix_and_cargo_config(root: &Path) -> Result<(), String> {
@@ -492,12 +548,13 @@ fn check_airgap_readiness(root: &Path) -> Result<usize, String> {
     let makefile =
         fs::read_to_string(root.join("Makefile")).map_err(|e| format!("read Makefile: {e}"))?;
     for req in [
-        "export CARGO_NET_OFFLINE := true",
+        "AIRGAP_OFFLINE ?=",
         "export CARGO_NET_GIT_FETCH_WITH_CLI := false",
         "export DO_NOT_TRACK := 1",
         "export DOTNET_CLI_TELEMETRY_OPTOUT := 1",
         "export SBOM_TOOLS_OFFLINE := 1",
         "airgap-bundle:",
+        "CARGO_NET_OFFLINE=true",
     ] {
         if !makefile.contains(req) {
             return Err(format!(
@@ -515,18 +572,18 @@ fn check_airgap_readiness(root: &Path) -> Result<usize, String> {
             continue;
         }
         if cargo_cmd_re.is_match(t)
-            && !t.contains("--offline")
+            && !t.contains("--locked")
             && !t.contains("$(WIN_CARGO_FLAGS)")
             && !t.contains("$(CKX_VERIFY)")
         {
             return Err(format!(
-                "Makefile:{} invokes cargo without --offline",
+                "Makefile:{} invokes cargo without --locked",
                 idx + 1
             ));
         }
-        if go_cmd_re.is_match(t) && !t.contains("GOPROXY=off") {
+        if go_cmd_re.is_match(t) && !t.contains("GOPROXY=off") && !t.contains("$(GO_PROXY_ENV)") {
             return Err(format!(
-                "Makefile:{} invokes go without GOPROXY=off",
+                "Makefile:{} invokes go without GOPROXY=off or $(GO_PROXY_ENV)",
                 idx + 1
             ));
         }
@@ -544,7 +601,10 @@ fn check_airgap_readiness(root: &Path) -> Result<usize, String> {
 
     let wf_gate = fs::read_to_string(root.join(".github/workflows/ssdlc-slsa-release-gate.yml"))
         .map_err(|e| format!("read .github/workflows/ssdlc-slsa-release-gate.yml: {e}"))?;
-    for req in ["public-offline-standalone-gate", "CKX_ENCLAVE_RUNNER"] {
+    for req in [
+        "public-offline-standalone-gate",
+        "enclave-supplemental-assurance",
+    ] {
         if !wf_gate.contains(req) {
             return Err(format!(
                 ".github/workflows/ssdlc-slsa-release-gate.yml missing required public-CI marker '{req}'"
@@ -561,17 +621,22 @@ fn emit_bundle(
     workflows: usize,
     leak_scanned: usize,
     airgap_checked: usize,
+    slsa_source_enforced: &str,
 ) -> Result<(), String> {
     if out_dir.exists() {
         fs::remove_dir_all(out_dir).map_err(|e| format!("clean '{}': {e}", out_dir.display()))?;
     }
     fs::create_dir_all(out_dir).map_err(|e| format!("mkdir '{}': {e}", out_dir.display()))?;
 
+    let open_poam_items = load_open_poam_items(root)?;
     let report = json!({
         "schema": "ckodex.publish-readiness.v1",
         "oscal_version": "1.2.3",
         "cyclonedx_version": "1.7",
-        "slsa_source_level": "SLSA_SOURCE_LEVEL_3",
+        "slsa_source_target_level": "SLSA_SOURCE_LEVEL_3",
+        "slsa_source_enforced_level": slsa_source_enforced,
+        "attestation_tier": "LOCAL_DEV_ATTESTATION",
+        "ephemeral_local_key": true,
         "slsa_vsa_version": "1.0",
         "workflows_checked": workflows,
         "files_leak_scanned": leak_scanned,
@@ -579,7 +644,7 @@ fn emit_bundle(
         "airgap_ready": true,
         "workstation_leaks": 0,
         "governance_files": ["LICENSE", "NOTICE", "SECURITY.md", "CONTRIBUTING.md", "CHANGELOG.md", "CODEOWNERS"],
-        "open_poam_items": ["DER-2026-01", "POAM-2026-02", "POAM-2026-03"],
+        "open_poam_items": open_poam_items,
         "status": "READY_FOR_PUBLISH_REVIEW",
     });
     let report_bytes =
@@ -720,7 +785,6 @@ fn emit_bundle(
         sha384_hex(&oci_i),
     );
     fs::write(out_dir.join("SHA384SUMS"), sums).map_err(|e| format!("write SHA384SUMS: {e}"))?;
-    let _ = root;
     Ok(())
 }
 
@@ -750,14 +814,21 @@ pub fn run(root: &Path, out_dir: Option<&Path>) -> Result<(), String> {
     let promoted = load_promoted_digests(root)?;
     let workflows = check_workflows(root, &promoted)?;
     let leak_scanned = check_no_workstation_leaks(root)?;
-    check_slsa_source_policy(root)?;
+    let enforced = check_slsa_source_policy(root)?;
     check_matrix_and_cargo_config(root)?;
     let airgap_checked = check_airgap_readiness(root)?;
     if let Some(dir) = out_dir {
-        emit_bundle(root, dir, workflows, leak_scanned, airgap_checked)?;
+        emit_bundle(
+            root,
+            dir,
+            workflows,
+            leak_scanned,
+            airgap_checked,
+            &enforced,
+        )?;
     }
     println!(
-        "PUBLISH READINESS AUDIT PASSED: workflows={workflows}, files_leak_scanned={leak_scanned}, airgap_assets_checked={airgap_checked}, slsa_source_level=3, vsa=1.0, workstation_leaks=0"
+        "PUBLISH READINESS AUDIT PASSED: workflows={workflows}, files_leak_scanned={leak_scanned}, airgap_assets_checked={airgap_checked}, slsa_source_enforced={enforced}, slsa_source_target=SLSA_SOURCE_LEVEL_3, attestation_tier=LOCAL_DEV_ATTESTATION, vsa=1.0, workstation_leaks=0"
     );
     Ok(())
 }
@@ -787,6 +858,20 @@ mod tests {
         .unwrap();
         let store = OciLayoutStore::open(&out_dir.join("oci-layout")).unwrap();
         assert_eq!(store.verify_all().unwrap().manifests_verified, 2);
+        let report: Value = serde_json::from_slice(
+            &fs::read(out_dir.join("publish-readiness-report.json")).unwrap(),
+        )
+        .unwrap();
+        let poams: Vec<&str> = report["open_poam_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            poams.contains(&"POAM-2026-04"),
+            "missing POAM-2026-04 in {poams:?}"
+        );
 
         // Tampered VSA signature fails closed
         let mut bad_env = vsa_env;

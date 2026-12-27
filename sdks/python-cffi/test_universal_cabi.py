@@ -352,7 +352,6 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
         srv.shutdown()
 
     # Verify _ManagedHandle.close() waits for active _borrow_ptr() before invoking native destructor
-    import threading
     import time as _time
 
     freed_at: list[float] = []

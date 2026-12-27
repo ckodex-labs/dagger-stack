@@ -57,6 +57,9 @@ pub const ossl = struct {
     pub const NID_commonName: c_int = 13;
     pub const NID_subject_alt_name: c_int = 85;
     pub const NID_basic_constraints: c_int = 87;
+    pub const NID_X9_62_id_ecPublicKey: c_int = 408;
+    pub const NID_rsaEncryption: c_int = 6;
+    pub const NID_secp384r1: c_int = 715;
     pub const MBSTRING_ASC: c_int = 0x1001;
 
     pub extern "c" fn TLS_server_method() ?*const SSL_METHOD;
@@ -117,6 +120,16 @@ pub const ossl = struct {
     pub extern "c" fn EVP_PKEY_keygen_init(ctx: *EVP_PKEY_CTX) c_int;
     pub extern "c" fn EVP_PKEY_keygen(ctx: *EVP_PKEY_CTX, ppkey: *?*EVP_PKEY) c_int;
     pub extern "c" fn EVP_PKEY_free(pkey: *EVP_PKEY) void;
+    pub extern "c" fn EVP_PKEY_is_a(pkey: *const EVP_PKEY, name: [*:0]const u8) c_int;
+    pub extern "c" fn EVP_PKEY_get_base_id(pkey: *const EVP_PKEY) c_int;
+    pub extern "c" fn EVP_PKEY_get_bits(pkey: *const EVP_PKEY) c_int;
+    pub extern "c" fn EVP_PKEY_get_utf8_string_param(
+        pkey: *const EVP_PKEY,
+        key_name: [*:0]const u8,
+        str: [*]u8,
+        max_buf_sz: usize,
+        out_len: *usize,
+    ) c_int;
     pub extern "c" fn EVP_PKEY_get_raw_public_key(pkey: *const EVP_PKEY, pub_buf: [*]u8, len: *usize) c_int;
     pub extern "c" fn EVP_PKEY_new_raw_public_key_ex(
         libctx: ?*OSSL_LIB_CTX,
@@ -134,6 +147,7 @@ pub const ossl = struct {
 
     pub extern "c" fn X509_new() ?*X509;
     pub extern "c" fn X509_free(x: *X509) void;
+    pub extern "c" fn X509_get0_pubkey(x: *const X509) ?*EVP_PKEY;
     pub extern "c" fn X509_set_version(x: *X509, version: c_long) c_int;
     pub extern "c" fn X509_get_serialNumber(x: *X509) *ASN1_INTEGER;
     pub extern "c" fn ASN1_INTEGER_set(a: *ASN1_INTEGER, v: c_long) c_int;
@@ -258,7 +272,37 @@ fn configureCnsa2Ctx(ctx: *ossl.SSL_CTX, profile: Cnsa2Profile) CryptoError!void
     }
 }
 
-fn verifyNegotiatedHandshake(ssl: *ossl.SSL, profile: Cnsa2Profile) CryptoError!void {
+fn verifyPeerSpki(ssl: *const ossl.SSL, profile: Cnsa2Profile, require_peer: bool) CryptoError!void {
+    const peer = ossl.SSL_get1_peer_certificate(ssl) orelse {
+        if (require_peer) return CryptoError.CryptoPolicyViolation;
+        return;
+    };
+    defer ossl.X509_free(peer);
+    const pkey = ossl.X509_get0_pubkey(peer) orelse return CryptoError.CryptoPolicyViolation;
+    if (ossl.EVP_PKEY_is_a(pkey, "ML-DSA-87") == 1) return;
+    if (profile == .strict) {
+        return CryptoError.CryptoPolicyViolation;
+    }
+    const base_id = ossl.EVP_PKEY_get_base_id(pkey);
+    if (base_id == ossl.NID_X9_62_id_ecPublicKey) {
+        var grp_buf: [64]u8 = undefined;
+        var out_len: usize = 0;
+        if (ossl.EVP_PKEY_get_utf8_string_param(pkey, "group", &grp_buf, grp_buf.len, &out_len) == 1) {
+            const grp = std.mem.sliceTo(grp_buf[0..@min(out_len, grp_buf.len)], 0);
+            if (std.mem.eql(u8, grp, "P-384") or std.mem.eql(u8, grp, "secp384r1")) {
+                return;
+            }
+        }
+        return CryptoError.CryptoPolicyViolation;
+    }
+    if (base_id == ossl.NID_rsaEncryption) {
+        if (ossl.EVP_PKEY_get_bits(pkey) >= 3072) return;
+        return CryptoError.CryptoPolicyViolation;
+    }
+    return CryptoError.CryptoPolicyViolation;
+}
+
+fn verifyNegotiatedHandshake(ssl: *ossl.SSL, profile: Cnsa2Profile, require_peer: bool) CryptoError!void {
     if (ossl.SSL_version(ssl) != ossl.TLS1_3_VERSION) {
         return CryptoError.CryptoPolicyViolation;
     }
@@ -275,6 +319,7 @@ fn verifyNegotiatedHandshake(ssl: *ossl.SSL, profile: Cnsa2Profile) CryptoError!
     if (!profile.groupAllowed(grp_name)) {
         return CryptoError.CryptoPolicyViolation;
     }
+    try verifyPeerSpki(ssl, profile, require_peer);
 }
 
 const DerSlice = struct {
@@ -526,16 +571,18 @@ pub const Cnsa2TlsServerCtx = struct {
 
         if (ossl.SSL_set_fd(ssl, fd) != 1) return CryptoError.OpenSslFailed;
         if (ossl.SSL_accept(ssl) != 1) return CryptoError.TlsHandshakeFailed;
-        try verifyNegotiatedHandshake(ssl, self.profile);
+        try verifyNegotiatedHandshake(ssl, self.profile, false);
 
         var spiffe: ?[]u8 = null;
         if (ossl.SSL_get1_peer_certificate(ssl)) |peer| {
             defer ossl.X509_free(peer);
             var der_ptr: ?[*]u8 = null;
             const der_len = ossl.i2d_X509(peer, @ptrCast(&der_ptr));
-            if (der_len > 0 and der_ptr != null) {
-                defer ossl.CRYPTO_free(der_ptr, "cnsa2_crypto.zig", @src().line);
-                spiffe = extractSpiffeUriSan(self.allocator, der_ptr.?[0..@intCast(der_len)]) catch null;
+            if (der_len > 0) {
+                if (der_ptr) |dp| {
+                    defer ossl.CRYPTO_free(dp, "cnsa2_crypto.zig", @src().line);
+                    spiffe = extractSpiffeUriSan(self.allocator, dp[0..@intCast(der_len)]) catch null;
+                }
             }
         }
 
@@ -611,7 +658,7 @@ pub const Cnsa2TlsClientCtx = struct {
             return CryptoError.CryptoPolicyViolation;
         }
         if (ossl.SSL_connect(ssl) != 1) return CryptoError.TlsHandshakeFailed;
-        try verifyNegotiatedHandshake(ssl, self.profile);
+        try verifyNegotiatedHandshake(ssl, self.profile, true);
 
         return .{
             .allocator = self.allocator,
@@ -653,10 +700,10 @@ pub const MlDsa87Signer = struct {
 
         if (ossl.EVP_PKEY_keygen_init(kctx) != 1) return CryptoError.OpenSslFailed;
         var pkey_opt: ?*ossl.EVP_PKEY = null;
-        if (ossl.EVP_PKEY_keygen(kctx, &pkey_opt) != 1 or pkey_opt == null) {
+        if (ossl.EVP_PKEY_keygen(kctx, &pkey_opt) != 1) {
             return CryptoError.OpenSslFailed;
         }
-        const pkey = pkey_opt.?;
+        const pkey = pkey_opt orelse return CryptoError.OpenSslFailed;
         errdefer ossl.EVP_PKEY_free(pkey);
 
         var pk_bytes: [2592]u8 = undefined;
@@ -763,31 +810,6 @@ fn decodeHexAlloc(allocator: std.mem.Allocator, hex_str: []const u8) ![]u8 {
     return out;
 }
 
-fn extractJsonStringField(json: []const u8, field_name: []const u8) ?[]const u8 {
-    var i: usize = 0;
-    while (i < json.len) {
-        const q1 = std.mem.indexOfScalarPos(u8, json, i, '"') orelse return null;
-        const q2 = std.mem.indexOfScalarPos(u8, json, q1 + 1, '"') orelse return null;
-        const key = json[q1 + 1 .. q2];
-        var pos = q2 + 1;
-        while (pos < json.len and (json[pos] == ' ' or json[pos] == '\t' or json[pos] == '\r' or json[pos] == '\n')) : (pos += 1) {}
-        if (pos < json.len and json[pos] == ':') {
-            pos += 1;
-            while (pos < json.len and (json[pos] == ' ' or json[pos] == '\t' or json[pos] == '\r' or json[pos] == '\n')) : (pos += 1) {}
-            if (pos < json.len and json[pos] == '"') {
-                const v_end = std.mem.indexOfScalarPos(u8, json, pos + 1, '"') orelse return null;
-                if (std.mem.eql(u8, key, field_name)) {
-                    return json[pos + 1 .. v_end];
-                }
-                i = v_end + 1;
-                continue;
-            }
-        }
-        i = q2 + 1;
-    }
-    return null;
-}
-
 fn verifyPinnedSignerInRoot(
     allocator: std.mem.Allocator,
     trusted_root_json: []const u8,
@@ -797,6 +819,22 @@ fn verifyPinnedSignerInRoot(
         return CryptoError.SlsaUnverified;
     defer parsed.deinit();
     if (parsed.value != .object) return CryptoError.SlsaUnverified;
+    const offline_v = parsed.value.object.get("offlineOnly") orelse return CryptoError.CryptoPolicyViolation;
+    if (offline_v != .bool or !offline_v.bool) return CryptoError.CryptoPolicyViolation;
+    const tuf_v = parsed.value.object.get("tufRequired") orelse return CryptoError.CryptoPolicyViolation;
+    if (tuf_v != .bool or tuf_v.bool) return CryptoError.CryptoPolicyViolation;
+    const tlogs_v = parsed.value.object.get("tlogs") orelse return CryptoError.SlsaUnverified;
+    if (tlogs_v != .array or tlogs_v.array.items.len == 0) return CryptoError.SlsaUnverified;
+    var has_sha384_tlog = false;
+    for (tlogs_v.array.items) |tl| {
+        if (tl != .object) continue;
+        const h = tl.object.get("hashAlgorithm") orelse continue;
+        if (h == .string and std.mem.eql(u8, h.string, "SHA2_384")) {
+            has_sha384_tlog = true;
+            break;
+        }
+    }
+    if (!has_sha384_tlog) return CryptoError.CryptoPolicyViolation;
     const signers_val = parsed.value.object.get("trustedSigners") orelse return CryptoError.SlsaUnverified;
     if (signers_val != .array or signers_val.array.items.len == 0) return CryptoError.SlsaUnverified;
     for (signers_val.array.items) |entry| {
@@ -826,16 +864,22 @@ pub fn verifySignedOfflineBundle(
     if (!std.mem.startsWith(u8, trimmed, "{") or !std.mem.endsWith(u8, trimmed, "}")) {
         return CryptoError.SlsaUnverified;
     }
-    const artifact_digest_ref = extractJsonStringField(trimmed, "artifact_digest_ref") orelse
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, trimmed, .{}) catch
         return CryptoError.SlsaUnverified;
-    const algorithm = extractJsonStringField(trimmed, "algorithm") orelse
-        return CryptoError.SlsaUnverified;
-    const payload_sha384 = extractJsonStringField(trimmed, "payload_sha384") orelse
-        return CryptoError.SlsaUnverified;
-    const verifying_key_hex = extractJsonStringField(trimmed, "verifying_key_hex") orelse
-        return CryptoError.SlsaUnverified;
-    const signature_hex = extractJsonStringField(trimmed, "signature_hex") orelse
-        return CryptoError.SlsaUnverified;
+    defer parsed.deinit();
+    if (parsed.value != .object) return CryptoError.SlsaUnverified;
+    const obj = parsed.value.object;
+    const getStr = struct {
+        fn get(m: std.json.ObjectMap, k: []const u8) ?[]const u8 {
+            const v = m.get(k) orelse return null;
+            return if (v == .string) v.string else null;
+        }
+    }.get;
+    const artifact_digest_ref = getStr(obj, "artifact_digest_ref") orelse return CryptoError.SlsaUnverified;
+    const algorithm = getStr(obj, "algorithm") orelse return CryptoError.SlsaUnverified;
+    const payload_sha384 = getStr(obj, "payload_sha384") orelse return CryptoError.SlsaUnverified;
+    const verifying_key_hex = getStr(obj, "verifying_key_hex") orelse return CryptoError.SlsaUnverified;
+    const signature_hex = getStr(obj, "signature_hex") orelse return CryptoError.SlsaUnverified;
 
     if (!std.mem.eql(u8, artifact_digest_ref, expected_digest_ref)) {
         return CryptoError.SlsaUnverified;
@@ -973,7 +1017,7 @@ test "mldsa87 signs verifies with context and verifies signed offline bundles" {
     const vk_sha384 = std.fmt.bytesToHex(pk_dig, .lower);
     const root_json = try std.fmt.allocPrint(
         std.testing.allocator,
-        "{{\"offlineOnly\":true,\"tufRequired\":false,\"trustedSigners\":[{{\"algorithm\":\"ML-DSA-87\",\"verifyingKeySha384\":\"{s}\"}}]}}",
+        "{{\"offlineOnly\":true,\"tufRequired\":false,\"tlogs\":[{{\"hashAlgorithm\":\"SHA2_384\"}}],\"trustedSigners\":[{{\"algorithm\":\"ML-DSA-87\",\"verifyingKeySha384\":\"{s}\"}}]}}",
         .{vk_sha384},
     );
     defer std.testing.allocator.free(root_json);
@@ -988,6 +1032,28 @@ test "mldsa87 signs verifies with context and verifies signed offline bundles" {
     try std.testing.expectError(
         CryptoError.CryptoPolicyViolation,
         verifySignedOfflineBundle(std.testing.allocator, digest_ref, bad_alg_json, root_json),
+    );
+
+    const online_root_json = try std.fmt.allocPrint(
+        std.testing.allocator,
+        "{{\"offlineOnly\":false,\"tufRequired\":false,\"tlogs\":[{{\"hashAlgorithm\":\"SHA2_384\"}}],\"trustedSigners\":[{{\"algorithm\":\"ML-DSA-87\",\"verifyingKeySha384\":\"{s}\"}}]}}",
+        .{vk_sha384},
+    );
+    defer std.testing.allocator.free(online_root_json);
+    try std.testing.expectError(
+        CryptoError.CryptoPolicyViolation,
+        verifySignedOfflineBundle(std.testing.allocator, digest_ref, bundle_json, online_root_json),
+    );
+
+    const weak_tlog_root = try std.fmt.allocPrint(
+        std.testing.allocator,
+        "{{\"offlineOnly\":true,\"tufRequired\":false,\"tlogs\":[{{\"hashAlgorithm\":\"SHA2_256\"}}],\"trustedSigners\":[{{\"algorithm\":\"ML-DSA-87\",\"verifyingKeySha384\":\"{s}\"}}]}}",
+        .{vk_sha384},
+    );
+    defer std.testing.allocator.free(weak_tlog_root);
+    try std.testing.expectError(
+        CryptoError.CryptoPolicyViolation,
+        verifySignedOfflineBundle(std.testing.allocator, digest_ref, bundle_json, weak_tlog_root),
     );
 }
 
@@ -1133,13 +1199,14 @@ test "strict cnsa2 mldsa87 mlkem1024 mtls succeeds and rejects tls12 x25519 and 
     tls1.deinit();
 
     // 2. Negative: TLS 1.2 client fails closed
-    const bad_tls12_ctx = ossl.SSL_CTX_new(ossl.TLS_client_method().?).?;
+    const bad_tls12_meth = ossl.TLS_client_method() orelse return error.OpenSslFailed;
+    const bad_tls12_ctx = ossl.SSL_CTX_new(bad_tls12_meth) orelse return error.OpenSslFailed;
     defer ossl.SSL_CTX_free(bad_tls12_ctx);
     const tls_v1_2: c_long = 0x0303;
     _ = ossl.SSL_CTX_ctrl(bad_tls12_ctx, ossl.SSL_CTRL_SET_MAX_PROTO_VERSION, tls_v1_2, null);
     const fd2 = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
     _ = c.connect(fd2, @ptrCast(&dst), @sizeOf(c.sockaddr.in));
-    const ssl2 = ossl.SSL_new(bad_tls12_ctx).?;
+    const ssl2 = ossl.SSL_new(bad_tls12_ctx) orelse return error.OpenSslFailed;
     defer {
         ossl.SSL_free(ssl2);
         _ = c.close(fd2);
@@ -1148,7 +1215,8 @@ test "strict cnsa2 mldsa87 mlkem1024 mtls succeeds and rejects tls12 x25519 and 
     try std.testing.expect(ossl.SSL_connect(ssl2) != 1);
 
     // 3. Negative: X25519 / P-256 only client fails closed against MLKEM1024 server
-    const bad_ecc_ctx = ossl.SSL_CTX_new(ossl.TLS_client_method().?).?;
+    const bad_ecc_meth = ossl.TLS_client_method() orelse return error.OpenSslFailed;
+    const bad_ecc_ctx = ossl.SSL_CTX_new(bad_ecc_meth) orelse return error.OpenSslFailed;
     defer ossl.SSL_CTX_free(bad_ecc_ctx);
     _ = ossl.SSL_CTX_ctrl(bad_ecc_ctx, ossl.SSL_CTRL_SET_MIN_PROTO_VERSION, ossl.TLS1_3_VERSION, null);
     _ = ossl.SSL_CTX_ctrl(bad_ecc_ctx, ossl.SSL_CTRL_SET_GROUPS_LIST, 0, @ptrCast(@constCast("X25519:P-256")));
@@ -1156,7 +1224,7 @@ test "strict cnsa2 mldsa87 mlkem1024 mtls succeeds and rejects tls12 x25519 and 
     _ = ossl.SSL_CTX_use_PrivateKey_file(bad_ecc_ctx, cli_key_p.ptr, ossl.SSL_FILETYPE_PEM);
     const fd3 = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
     _ = c.connect(fd3, @ptrCast(&dst), @sizeOf(c.sockaddr.in));
-    const ssl3 = ossl.SSL_new(bad_ecc_ctx).?;
+    const ssl3 = ossl.SSL_new(bad_ecc_ctx) orelse return error.OpenSslFailed;
     defer {
         ossl.SSL_free(ssl3);
         _ = c.close(fd3);

@@ -484,7 +484,7 @@ fn plain_http(
 }
 
 #[test]
-#[ignore = "requires live Dagger v1.0.0-beta.32 session (dagger api with-session)"]
+#[ignore = "requires live Dagger v1.0.0 session (dagger api with-session)"]
 fn live_dagger_sandbox_real_container_branch_rewind_and_quarantine() {
     let port = std::env::var("DAGGER_SESSION_PORT").expect("DAGGER_SESSION_PORT must be set");
     let token = std::env::var("DAGGER_SESSION_TOKEN").unwrap_or_default();

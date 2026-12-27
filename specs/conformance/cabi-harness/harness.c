@@ -306,7 +306,7 @@ int main(void) {
     /* 11. Offline SLSA L3 / @sha256: verification */
     dagger_verify_options_t vopts = {0};
     vopts.struct_size = sizeof(vopts);
-    vopts.artifact_digest_ref = "registry.internal.corp/dagger/engine:v1.0.0-beta.32";
+    vopts.artifact_digest_ref = "registry.internal.corp/dagger/engine:v1.0.0";
     vopts.bundle_path = "specs/conformance/airgap-fixtures/signed-bundle-mldsa87.json";
     vopts.trusted_root_path = "specs/conformance/airgap-fixtures/trusted-root.json";
     vopts.require_offline = true;

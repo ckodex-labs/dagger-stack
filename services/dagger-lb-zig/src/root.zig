@@ -158,7 +158,12 @@ pub fn selectTopEngine(
     var best_score: u64 = 0;
     for (engines) |eng| {
         const s = rendezvousScore(workspace_identity, check_target, eng);
-        if (best == null or s > best_score or (s == best_score and std.mem.order(u8, eng, best.?) == .lt)) {
+        if (best) |b| {
+            if (s > best_score or (s == best_score and std.mem.order(u8, eng, b) == .lt)) {
+                best = eng;
+                best_score = s;
+            }
+        } else {
             best = eng;
             best_score = s;
         }
@@ -343,16 +348,26 @@ pub const RendezvousRouter = struct {
                 continue;
             }
             const s = rendezvousScore(workspace_identity, check_target, node.engine_id);
-            if (best_idx == null or s > best_score or
-                (s == best_score and std.mem.order(u8, node.engine_id, self.engines[best_idx.?].engine_id) == .lt))
-            {
+            if (best_idx) |bi| {
+                if (s > best_score or
+                    (s == best_score and std.mem.order(u8, node.engine_id, self.engines[bi].engine_id) == .lt))
+                {
+                    best_idx = idx;
+                    best_score = s;
+                }
+            } else {
                 best_idx = idx;
                 best_score = s;
             }
             if (!node.isOverloaded(self.max_cpu_bps, self.max_mem_bps)) {
-                if (best_non_overloaded_idx == null or s > best_non_overloaded_score or
-                    (s == best_non_overloaded_score and std.mem.order(u8, node.engine_id, self.engines[best_non_overloaded_idx.?].engine_id) == .lt))
-                {
+                if (best_non_overloaded_idx) |bni| {
+                    if (s > best_non_overloaded_score or
+                        (s == best_non_overloaded_score and std.mem.order(u8, node.engine_id, self.engines[bni].engine_id) == .lt))
+                    {
+                        best_non_overloaded_idx = idx;
+                        best_non_overloaded_score = s;
+                    }
+                } else {
                     best_non_overloaded_idx = idx;
                     best_non_overloaded_score = s;
                 }
@@ -611,15 +626,21 @@ pub fn main(init: std.process.Init) !void {
     const tls_ca = flagValue(args, "--tls-ca");
     const tls_cert = flagValue(args, "--tls-cert");
     const tls_key = flagValue(args, "--tls-key");
-    const tls_cfg_opt: ?proxy.TlsConfig = if (tls_ca != null and tls_cert != null and tls_key != null)
-        .{
-            .ca_path = try dupeZ(arena, tls_ca.?),
-            .cert_path = try dupeZ(arena, tls_cert.?),
-            .key_path = try dupeZ(arena, tls_key.?),
-            .profile = profile,
-            .require_client_auth = true,
-        }
-    else if (tls_ca == null and tls_cert == null and tls_key == null)
+    const tls_cfg_opt: ?proxy.TlsConfig = if (tls_ca) |ca|
+        if (tls_cert) |cert|
+            if (tls_key) |key|
+                .{
+                    .ca_path = try dupeZ(arena, ca),
+                    .cert_path = try dupeZ(arena, cert),
+                    .key_path = try dupeZ(arena, key),
+                    .profile = profile,
+                    .require_client_auth = true,
+                }
+            else
+                return error.IncompleteTlsArgs
+        else
+            return error.IncompleteTlsArgs
+    else if (tls_cert == null and tls_key == null)
         null
     else
         return error.IncompleteTlsArgs;
@@ -630,15 +651,21 @@ pub fn main(init: std.process.Init) !void {
     const up_key = flagValue(args, "--upstream-tls-key") orelse if (upstream_mtls) tls_key else null;
     const up_sni = if (flagValue(args, "--upstream-tls-server-name")) |s| try dupeZ(arena, s) else null;
 
-    const up_tls_opt: ?proxy.UpstreamTlsConfig = if (up_ca != null and up_cert != null and up_key != null)
-        .{
-            .ca_path = try dupeZ(arena, up_ca.?),
-            .cert_path = try dupeZ(arena, up_cert.?),
-            .key_path = try dupeZ(arena, up_key.?),
-            .profile = profile,
-            .server_name_override = up_sni,
-        }
-    else if (up_ca == null and up_cert == null and up_key == null)
+    const up_tls_opt: ?proxy.UpstreamTlsConfig = if (up_ca) |ca|
+        if (up_cert) |cert|
+            if (up_key) |key|
+                .{
+                    .ca_path = try dupeZ(arena, ca),
+                    .cert_path = try dupeZ(arena, cert),
+                    .key_path = try dupeZ(arena, key),
+                    .profile = profile,
+                    .server_name_override = up_sni,
+                }
+            else
+                return error.IncompleteUpstreamTlsArgs
+        else
+            return error.IncompleteUpstreamTlsArgs
+    else if (up_cert == null and up_key == null)
         null
     else
         return error.IncompleteUpstreamTlsArgs;
@@ -716,15 +743,15 @@ test "matches golden Rendezvous hashring vectors identically to Rust" {
 
     try std.testing.expectEqualStrings(
         "engine-rw-04",
-        selectTopEngine("git.internal.corp/platform/rust-ci", "security-gate", &engines).?,
+        selectTopEngine("git.internal.corp/platform/rust-ci", "security-gate", &engines) orelse return error.TestUnexpectedResult,
     );
     try std.testing.expectEqualStrings(
         "engine-rw-03",
-        selectTopEngine("git.internal.corp/platform/zig-ci", "release-matrix", &engines).?,
+        selectTopEngine("git.internal.corp/platform/zig-ci", "release-matrix", &engines) orelse return error.TestUnexpectedResult,
     );
     try std.testing.expectEqualStrings(
         "engine-rw-04",
-        selectTopEngine("git.internal.corp/core/ckx-libcontainer", "oci-conformance", &engines).?,
+        selectTopEngine("git.internal.corp/core/ckx-libcontainer", "oci-conformance", &engines) orelse return error.TestUnexpectedResult,
     );
 }
 

@@ -3,8 +3,8 @@
     "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7cf001",
     "metadata": {
       "title": "ckodex-dagger-platform Security Assessment Results",
-      "last-modified": "2026-12-25T21:00:00-05:00",
-      "version": "1.0.0",
+      "last-modified": "2026-12-26T19:00:00-05:00",
+      "version": "1.0.0-rc.2",
       "oscal-version": "1.2.3"
     },
     "import-ap": {
@@ -13,10 +13,10 @@
     "results": [
       {
         "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c0001",
-        "title": "Deep Security Assessment + FIPS 140-3 + SLSA L3 + 7-SDK Verification",
+        "title": "Deep Security Assessment + FIPS 140-3 + SLSA Build L3 (Source L2 Bootstrap) + 7-SDK Verification",
         "description": "Consolidated automated and bare-metal verification results. Active derogations remain truthfully marked not-satisfied.",
         "start": "2026-12-23T00:00:00Z",
-        "end": "2026-12-25T21:00:00-05:00",
+        "end": "2026-12-26T19:00:00-05:00",
         "reviewed-controls": {
           "control-selections": [{ "include-all": {} }]
         },
@@ -24,14 +24,14 @@
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001",
             "title": "Formal Proofs, Policy & Zero-Debt Gates",
-            "description": "Lean 4 37/37 theorems (0 forbidden axioms), Z3 10/10 unsat, OPA 18/18, negative-tamper 3/3, audit-cnsa2 0 banned deps/primitives, zero-debt 0 violations across 171+ files.",
+            "description": "Lean 4 37/37 theorems (0 forbidden axioms), Z3 10/10 unsat, OPA 19/19 (default-deny), negative-tamper 3/3, audit-cnsa2 0 banned deps/primitives, zero-debt 0 violations across 171+ files.",
             "methods": ["TEST"],
             "collected": "2026-12-23T16:30:00-05:00"
           },
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1002",
             "title": "Universal C11 ABI & 4-SDK Schema Parity (incl. C#)",
-            "description": "94/94 objects, 28/28 enums, 5/5 inputs, 931/931 fields across Rust, Swift, C# (plus Zig objects/enums); C# pure-BCL suite 28/28 passed on Rust and Zig backends and builds cleanly on .NET 8 and .NET 11.",
+            "description": "101/101 objects, 29/29 enums, 5/5 inputs, 982/982 fields across Rust, Swift, C# (plus Zig 101/101 objects, 29/29 enums); C# pure-BCL suite 32/32 passed on Rust and Zig backends and builds cleanly on .NET 8 and .NET 11.",
             "methods": ["TEST"],
             "collected": "2026-12-23T16:30:00-05:00"
           },
@@ -45,7 +45,7 @@
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1004",
             "title": "Bare-Metal Linux Runtime Stress Proof",
-            "description": "Tiers 1-4 passed on kernel 7.0.0-44-generic with live engine:v1.0.0-beta.32 and ckx-dagger-shim (CapEff=0, NoNewPrivs=1, Seccomp=2, Dagger-in-Dagger blocked, 64/64 MLKEM1024 mTLS, 84/84 ML-DSA-87 receipts).",
+            "description": "Tiers 1-4 passed on kernel 7.0.0-44-generic with live engine:v1.0.0-beta.32 and ckx-dagger-shim (CapEff=0, NoNewPrivs=1, Seccomp=2, Dagger-in-Dagger blocked, 64/64 MLKEM1024 mTLS, 84/84 ML-DSA-87 receipts) (historical RC1 baseline on v1.0.0-beta.32; v1.0.0 GA bare-metal Linux re-qualification pending).",
             "methods": ["TEST"],
             "collected": "2026-12-22T22:53:00-05:00"
           }

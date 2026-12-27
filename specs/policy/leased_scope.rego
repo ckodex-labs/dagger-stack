@@ -2,6 +2,17 @@ package ckodex.monorepo.leased_scope
 
 import rego.v1
 
+# Default-deny: at least one governed scope section must be present
+deny contains msg if {
+	not input.derive
+	not input.heartbeat
+	not input.cancel
+	not input.evidence_lease
+	not input.boot
+	not input.shutdown
+	msg := "MISSING_SCOPE_INPUT: at least one leased scope operation (derive, heartbeat, cancel, evidence_lease, boot, shutdown) is required"
+}
+
 # I1: Authority attenuation only (no pool or network escalation)
 deny contains msg if {
 	d := input.derive

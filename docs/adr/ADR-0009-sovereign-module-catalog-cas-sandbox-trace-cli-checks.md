@@ -5,7 +5,7 @@
 
 ## Context
 
-Following completion of the trust-zone monorepo (`Z0`–`Z4`), 100% polyglot schema parity against Dagger `v1.0.0-beta.32`, embedded `regorus`, browser WASM kernel, and zero-technical-debt hardening (ADR-0001 through ADR-0008), six platform capabilities were required to make the sovereign Dagger stack production-complete for teams, CI runners, and AI agents without weakening CNSA 2.0 or Zone `Z0` immutability.
+Following completion of the trust-zone monorepo (`Z0`–`Z4`), 100% polyglot schema parity against Dagger (historical 2026-12-20 `v1.0.0-beta.32` baseline; superseded by `v1.0.0` GA), embedded `regorus`, browser WASM kernel, and zero-technical-debt hardening (ADR-0001 through ADR-0008), six platform capabilities were required to make the sovereign Dagger stack production-complete for teams, CI runners, and AI agents without weakening CNSA 2.0 or Zone `Z0` immutability.
 
 ## Decision
 
@@ -27,14 +27,14 @@ Following completion of the trust-zone monorepo (`Z0`–`Z4`), 100% polyglot sch
 
 4. **Phase 4 — Sovereign Trace & Cache-Diff Studio (`adde9be`):**
    - Pure zero-float critical-path analyzer (`cache_hit_ratio_bps` in `0..=10_000`) and semantic cache-diff engine distinguishing root-cause misses from downstream cascades.
-   - Wired into `sdks/wasm-browser/kernel` (`analyze_trace`, `diff_traces`), bounded local OTLP/HTTP JSON trace collector in `sdks/wasm-browser/web/bridge.py` (`POST /v1/traces`, `GET /v1/traces`, zero WebSockets), and Panel 4 in the offline cockpit UI.
+   - Wired into `sdks/wasm-browser/kernel` (`analyze_trace`, `diff_traces`), bounded local OTLP/HTTP JSON trace collector in historical `sdks/wasm-browser/web/bridge.py` (`POST /v1/traces`, `GET /v1/traces`, zero WebSockets; superseded by `ckx-dagger studio`), and Panel 4 in the offline cockpit UI.
 
 5. **Phase 5 — Zero-Friction `ckx-dagger` CLI (`5c66402`):**
    - Unified `#![forbid(unsafe_code)]` Rust CLI (`services/ckx-dagger`) covering `doctor`, `init`, `verify`, `lease mint|attenuate`, `cas check`, `sandbox`, `trace analyze|diff|push`, `query`, and `--self-check` with `--json` output.
 
 6. **Phase 6 — Native `dagger check` + `Changeset` Governance:**
    - Pure `evaluate_changeset` (enforcing frozen Zone `Z0` immutability, path-traversal quarantine, prefix/size bounds, and `FAIL`/`FAIL_EARLY` conflict modes) and `evaluate_check_suite` (hard-invariant dominance for required checks).
-   - Typed `Changeset` and `Check` GraphQL builders in `sdks/rust/dagger-client/src/v1.rs` matching `v1.0.0-beta.32` introspection exactly.
+   - Typed `Changeset` and `Check` GraphQL builders in `sdks/rust/dagger-client/src/v1.rs` matching historical `v1.0.0-beta.32` introspection (now updated to Dagger `v1.0.0` GA).
    - `ckx-dagger check` and `ckx-dagger changeset check` commands plus `specs/proto/ckx/check/v1/check.proto`.
 
 ## Invariants Preserved
@@ -42,3 +42,8 @@ Following completion of the trust-zone monorepo (`Z0`–`Z4`), 100% polyglot sch
 - All 9 frozen Zone `Z0` files remain byte-for-byte unchanged (`specs/formal/manifest.sha384.json`).
 - Zero active 256-bit ECC, zero `TLS 1.2`, zero WebSockets, zero `unsafe` inside domain/service kernels, zero production `.unwrap()`/`.expect()`, zero `#[allow(`, zero `TODO`/`FIXME`.
 - All Rust workspaces resolve strictly `--offline --locked` with zero banned dependencies in `ci/ckx-verify` (`audit-cnsa2`).
+
+## Update Note (`v1.0.0-rc.2`)
+
+- **Zero-Python Studio Bridge:** `sdks/wasm-browser/web/bridge.py` was replaced by the pure-Rust `ckx-dagger studio` command (`services/ckx-dagger/src/studio.rs`).
+- **Dagger `v1.0.0` GA:** Generated schemas, `v1.rs` builders, and parity gates now target official Dagger `v1.0.0` GA (`specs/upstream/UPSTREAM_PROVENANCE.json`).

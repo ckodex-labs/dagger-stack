@@ -712,7 +712,7 @@ mod tests {
             let req = String::from_utf8_lossy(&req_buf).to_string();
             assert!(req.contains("POST /query HTTP/1.1"), "got req={req:?}");
             assert!(req.contains("Authorization: Basic dG9rZW4tMTIzOg=="));
-            let chunk_body = "25\r\n{\"data\":{\"version\":\"v1.0.0-beta.32\"}}\r\n0\r\n\r\n";
+            let chunk_body = "1d\r\n{\"data\":{\"version\":\"v1.0.0\"}}\r\n0\r\n\r\n";
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{chunk_body}"
             );
@@ -731,7 +731,7 @@ mod tests {
 
         cancel.store(false, Ordering::SeqCst);
         let resp = client.execute_graphql("{version}", Some(&cancel)).unwrap();
-        assert_eq!(resp, r#"{"data":{"version":"v1.0.0-beta.32"}}"#);
+        assert_eq!(resp, r#"{"data":{"version":"v1.0.0"}}"#);
         handle.join().unwrap();
 
         assert!(matches!(

@@ -25,7 +25,6 @@ const CATALOG_SCHEMA: &str = "ckodex.dagger.module-catalog.v1";
 const DAGGER_MODULE_MEDIA_TYPE: &str = "application/vnd.ckodex.dagger.module.v1+gzip";
 const STATIC_MODULE_MEDIA_TYPE: &str = "application/vnd.ckodex.static.module.v1+gzip";
 const CATALOG_MANIFEST_MEDIA_TYPE: &str = "application/vnd.ckodex.module.catalog.v1+json";
-const DEFAULT_EPOCH: u64 = 1_735_689_600;
 
 const SKIP_DIRS: &[&str] = &[
     "target",
@@ -44,12 +43,14 @@ const SKIP_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
-fn read_release_version(root: &Path) -> String {
-    fs::read_to_string(root.join("RELEASE_VERSION"))
-        .map(|s| s.trim().to_string())
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "1.0.0-rc.1".to_string())
+fn read_release_version(root: &Path) -> Result<String, String> {
+    let path = root.join("RELEASE_VERSION");
+    let raw = fs::read_to_string(&path).map_err(|e| format!("read '{}': {e}", path.display()))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("RELEASE_VERSION is empty".to_string());
+    }
+    Ok(trimmed.to_string())
 }
 
 fn collect_module_entries(
@@ -169,7 +170,8 @@ fi\n";
 /// validates CycloneDX `1.7` + CBOM -> OSCAL `1.2.3`, signs with `ML-DSA-87`, and packs
 /// an offline OCI Image Layout `1.0.0`.
 pub fn build_module_package(root: &Path, out_dir: &Path, source_only: bool) -> Result<(), String> {
-    let version = read_release_version(root);
+    let version = read_release_version(root)?;
+    let epoch = crate::resolve_source_date_epoch(root);
     if out_dir.exists() {
         fs::remove_dir_all(out_dir).map_err(|e| format!("clean '{}': {e}", out_dir.display()))?;
     }
@@ -207,7 +209,7 @@ pub fn build_module_package(root: &Path, out_dir: &Path, source_only: bool) -> R
 
         let archive_name = format!("ckodex-module-{mod_name}-{version}.tar.gz");
         let archive_bytes =
-            write_deterministic_tar_gz(&entries, DEFAULT_EPOCH, &out_dir.join(&archive_name))?;
+            write_deterministic_tar_gz(&entries, epoch, &out_dir.join(&archive_name))?;
         let s256 = sha256_hex(&archive_bytes);
         let s384 = sha384_hex(&archive_bytes);
         sums.push((s384.clone(), archive_name.clone()));
@@ -370,7 +372,7 @@ pub fn build_module_package(root: &Path, out_dir: &Path, source_only: bool) -> R
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         let archive_name = format!("ckodex-{name}-{version}.tar.gz");
         let archive_bytes =
-            write_deterministic_tar_gz(&entries, DEFAULT_EPOCH, &out_dir.join(&archive_name))?;
+            write_deterministic_tar_gz(&entries, epoch, &out_dir.join(&archive_name))?;
         let s256 = sha256_hex(&archive_bytes);
         let s384 = sha384_hex(&archive_bytes);
         sums.push((s384.clone(), archive_name.clone()));
@@ -414,7 +416,7 @@ pub fn build_module_package(root: &Path, out_dir: &Path, source_only: bool) -> R
     let cdx_doc = crate::sbom_audit::build_sdk_packages_cyclonedx_1_7(
         root,
         &version,
-        DEFAULT_EPOCH,
+        epoch,
         &sbom_entries,
         &abi_entries,
     );
@@ -444,7 +446,7 @@ pub fn build_module_package(root: &Path, out_dir: &Path, source_only: bool) -> R
     let manifest = json!({
         "schema": CATALOG_SCHEMA,
         "release_version": version,
-        "source_date_epoch": DEFAULT_EPOCH,
+        "source_date_epoch": epoch,
         "source_only": source_only,
         "cyclonedx_version": "1.7",
         "oscal_version": "1.2.3",

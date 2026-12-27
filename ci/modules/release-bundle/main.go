@@ -53,6 +53,7 @@ func (m *ReleaseBundle) GenerateDualSboms(ctx context.Context) *dagger.Directory
 		WithEnvVariable("DO_NOT_TRACK", "1").
 		WithEnvVariable("FETCH_LICENSE", "false").
 		WithEnvVariable("CDXGEN_IN_CONTAINER", "true").
+		WithEnvVariable("CDXGEN_OFFLINE", "true").
 		WithEnvVariable("SOURCE_DATE_EPOCH", m.SourceDateEpoch).
 		WithExec([]string{
 			"sh", "-c",

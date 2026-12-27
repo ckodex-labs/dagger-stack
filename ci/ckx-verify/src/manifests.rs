@@ -378,6 +378,8 @@ pub fn validate_with_options(
             .map_err(|e| format!("read provenance: {e}"))?,
     )
     .map_err(|e| format!("parse provenance: {e}"))?;
+    let upstream_tag = prov["upstream_tag"].as_str().unwrap_or("");
+    let expected_engine_ver = format!("engineVersion = \"{upstream_tag}\"");
     let schema_sha384 = prov["schema_sha384"].as_str().unwrap_or("");
     let stamp = format!("schema_sha384={schema_sha384}");
     let go_env = [("GOPROXY", "off"), ("CGO_ENABLED", "0"), ("GOWORK", "off")];
@@ -388,9 +390,9 @@ pub fn validate_with_options(
         let mod_dir = ci_dir.join("modules").join(mod_name);
         let mod_toml = fs::read_to_string(mod_dir.join("dagger-module.toml"))
             .map_err(|e| format!("read {mod_name}/dagger-module.toml: {e}"))?;
-        if !mod_toml.contains("engineVersion = \"v1.0.0-beta.32\"") {
+        if upstream_tag.is_empty() || !mod_toml.contains(&expected_engine_ver) {
             return Err(format!(
-                "{mod_name}/dagger-module.toml engineVersion mismatch"
+                "{mod_name}/dagger-module.toml engineVersion mismatch (expected {expected_engine_ver})"
             ));
         }
         for gen_rel in ["dagger.gen.go", "internal/dagger/dagger.gen.go"] {

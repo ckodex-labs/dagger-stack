@@ -1,6 +1,6 @@
 .{
     .name = .libdagger_zig,
-    .version = "0.1.0",
+    .version = "1.0.0-rc.2",
     .fingerprint = 0x579f4d42c53f281c,
     .minimum_zig_version = "0.15.0",
     .dependencies = .{},

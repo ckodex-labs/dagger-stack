@@ -33,7 +33,7 @@ async function runOfflineTests() {
   assert.equal(info.ok, true);
   assert.equal(info.target, "wasm32-unknown-unknown");
   assert.equal(info.crypto_profile, "CNSA-2.0-STRICT");
-  assert.equal(info.upstream_dagger_tag, "v1.0.0-beta.32");
+  assert.equal(info.upstream_dagger_tag, "v1.0.0");
 
   // 1. Embedded Microsoft regorus evaluation inside V8 WASM
   const goodCrypto = {
@@ -391,7 +391,7 @@ async function runLive() {
     assert.equal(httpKernel.info().target, "wasm32-unknown-unknown");
 
     const verJob = await kernel.runLiveJob(bridgeGraphqlUrl, { job: "version" });
-    assert.match(verJob.response.data.version, /^v1\.0\.0-beta\.32/);
+    assert.match(verJob.response.data.version, /^v1\.0\.0(\+|$)/);
 
     const dirJob = await kernel.runLiveJob(bridgeGraphqlUrl, {
       job: "directory_write_read",

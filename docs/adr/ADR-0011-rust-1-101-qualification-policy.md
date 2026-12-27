@@ -1,6 +1,6 @@
 # ADR-0011: Rust 1.101.0 Side-by-Side Qualification Policy (`CKX-TSC-001`)
 
-- **Status:** Proposed — Qualified Candidate (Wave-2 Custodian Verdict: `QUALIFIED_CANDIDATE`; `8 PASS`, `0 WARN`, `0 FAIL`; rollback `1.100.1` intact)
+- **Status:** Proposed — Qualified Candidate (`rust-toolchain.toml` pins **`1.100.1`** as the production baseline; `1.101.0` remains side-by-side in qualification only)
 - **Date:** 2026-12-25
 - **Committed Qualification Run (`git_sha`):** `b8cd4fc2c7a64cb207ecad5e034cdb5e2396a4d0` (superseded earlier Wave-1 `CONDITIONAL` run `edabbafb3606ba6aa9deba693c0e70a303d23396` after runtime `default_repo_root()` discovery eliminated `env!("CARGO_MANIFEST_DIR")`)
 - **Evidence:** [`ci/qualify/rust-1.101/m0-inventory.json`](../../ci/qualify/rust-1.101/m0-inventory.json), [`ci/qualify/rust-1.101/qualification-results.json`](../../ci/qualify/rust-1.101/qualification-results.json), [`ci/qualify/rust-1.101/custodian-verify.go`](../../ci/qualify/rust-1.101/custodian-verify.go)
@@ -45,7 +45,7 @@ Rust `1.101.0` (`rustc 1.101.0 (4fe83d837 2026-12-22)`, `cargo 1.101.0 (6b5fa479
 | `std::sync::SyncView` | Present in `std::sync` (`SyncView::new` resolves; `.load()` does not exist — `E0599`) | Defer adoption until exact API surface is audited against `services/ckodex-gate/src/server.rs`, `services/ckx-agent-sandbox/src/lib.rs`, and `services/dagger-lb-rs/src/lib.rs`. |
 | `#[optimize(speed\|size\|none)]` | `AVAILABLE_STABLE` (compiled with `-O`) | Permitted only with benchmark evidence; **forbidden** on unverified cryptographic hot paths. |
 | `pointer::is_aligned` / `align_offset` / ZST | `PASS` | Standard alignment check; ZSTs remain forbidden in `extern "C"` signatures. |
-| `trim-paths = "object"` | Partial (pure Rust clean; `env!("CARGO_MANIFEST_DIR")` leaks path) | Enable in `ci/modules/rust-ci/main.go`; remove or remap `CARGO_MANIFEST_DIR` embeddings before claiming universal byte-for-byte reproducibility. |
+| `trim-paths = "object"` | `PASS` (Wave-2 resolved; Wave-1 `env!("CARGO_MANIFEST_DIR")` leak eliminated) | Enabled in `ci/modules/rust-ci/main.go`. Wave-1's `REPRO-001` warning in `ckx-verify` was resolved in Wave-2 via runtime `default_repo_root()` discovery (zero residual paths in `dagger-cabi-gen` and `ckx-verify`); any future crate must similarly avoid or remap compile-time `CARGO_MANIFEST_DIR` embeddings. |
 | Git CLI default-fetch refusal | `PASS` | Hermetic offline env refuses remote git checkouts (`--offline`). |
 
 ## Honest Custodian Verdict

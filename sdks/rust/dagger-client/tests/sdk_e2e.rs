@@ -131,7 +131,7 @@ fn generated_full_schema_rust_sdk_builds_valid_graphql_across_container_cache_se
                 r#"{"data":{"directory":{"dockerBuild":{"id":"ctr-built-1"}}}}"#
             } else {
                 assert!(raw.contains("{version}"));
-                r#"{"data":{"version":"v1.0.0-beta.32"}}"#
+                r#"{"data":{"version":"v1.0.0"}}"#
             };
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -182,7 +182,7 @@ fn generated_full_schema_rust_sdk_builds_valid_graphql_across_container_cache_se
         .id()
         .unwrap();
     assert_eq!(built_id, "ctr-built-1");
-    assert_eq!(q.version().unwrap(), "v1.0.0-beta.32");
+    assert_eq!(q.version().unwrap(), "v1.0.0");
 
     srv.join().unwrap();
 }
@@ -207,7 +207,7 @@ fn scoped_dagger_client_derives_cancels_emits_receipt_and_enforces_quarantine_ga
         let (mut sock, _) = listener.accept().unwrap();
         let mut buf = [0u8; 2048];
         let _ = sock.read(&mut buf).unwrap();
-        let body = r#"{"data":{"version":"v1.0.0-beta.32"}}"#;
+        let body = r#"{"data":{"version":"v1.0.0"}}"#;
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.len(),
@@ -281,7 +281,7 @@ fn scoped_dagger_client_derives_cancels_emits_receipt_and_enforces_quarantine_ga
     let client = DaggerClient::open(&format!("http://{addr}/query")).unwrap();
     let scoped = client.scoped(root_scope.clone());
     let ok = scoped.execute_graphql("{version}").unwrap();
-    assert!(ok.response.contains("v1.0.0-beta.32"));
+    assert!(ok.response.contains("v1.0.0"));
 
     let child = scoped
         .derive_child(ScopeAttenuation {

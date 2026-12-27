@@ -8,6 +8,17 @@ import (
 )
 
 var validTargetRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+var validBinaryNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+func validateBuildInputs(target, binaryName string) error {
+	if !validTargetRe.MatchString(target) {
+		return fmt.Errorf("invalid Rust target triple %q", target)
+	}
+	if binaryName == "" || binaryName == "." || binaryName == ".." || !validBinaryNameRe.MatchString(binaryName) {
+		return fmt.Errorf("invalid Rust binary name %q", binaryName)
+	}
+	return nil
+}
 
 // RustCi implements air-gapped build, security gate, and SBOM primitives for Rust workspaces.
 type RustCi struct {
@@ -99,7 +110,10 @@ func (m *RustCi) Build(
 	binaryName string,
 	// +optional
 	internalCA *dagger.File,
-) *dagger.File {
+) (*dagger.File, error) {
+	if err := validateBuildInputs(target, binaryName); err != nil {
+		return nil, err
+	}
 	ctr := m.baseEnv(vendorDir, internalCA).
 		WithExec([]string{
 			"cargo", "build",
@@ -109,7 +123,7 @@ func (m *RustCi) Build(
 			"--target", target,
 		})
 
-	return ctr.File(fmt.Sprintf("/src/target/%s/release/%s", target, binaryName))
+	return ctr.File(fmt.Sprintf("/src/target/%s/release/%s", target, binaryName)), nil
 }
 
 // SecurityGate runs offline CVE auditing, license/ban checks, and duplicate-dependency reporting.
@@ -214,7 +228,8 @@ if find "/tmp/ckx-repro-a/target/$target/release" -maxdepth 1 -type f -executabl
   echo "BIN=$(basename "$BIN_A") SHA_A=$SHA_A SHA_B=$SHA_B"
   test "$SHA_A" = "$SHA_B"
   if strings "$BIN_A" | grep -q "/tmp/ckx-repro-"; then
-    echo "WARN: residual /tmp/ckx-repro- path detected in $BIN_A"
+    echo "ERROR: residual /tmp/ckx-repro- path detected in $BIN_A" >&2
+    exit 1
   fi
 fi
 `

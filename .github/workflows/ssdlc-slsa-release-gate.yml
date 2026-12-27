@@ -11,15 +11,13 @@ permissions: {}
 
 jobs:
   public-offline-standalone-gate:
-    name: Public Standalone Gate (Go Modules, C11 ABI, Rust Codegen, C#, WASM)
+    name: Public Standalone Gate (Rust 1.100.1, Go 1.27, C11 ABI, C#, WASM, Sanity)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
       DO_NOT_TRACK: "1"
-      CARGO_NET_OFFLINE: "true"
       CARGO_NET_GIT_FETCH_WITH_CLI: "false"
-      GOPROXY: "off"
       CGO_ENABLED: "0"
       GOWORK: "off"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -28,31 +26,52 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify offline Go CI modules (zero external deps)
+      - name: Verify pinned Rust toolchain (1.100.1)
+        run: rustup show active-toolchain && rustc --version && cargo --version
+      - name: Verify and test offline Go CI modules (zero external deps)
         run: |
           for mod in rust-ci zig-ci build-fips verify-parity release-bundle parity-watch; do
-            (cd "ci/modules/$mod" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go build ./...)
+            (cd "ci/modules/$mod" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go build ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go test -v ./...)
           done
-      - name: Run pure-std Rust dagger-cabi-gen tests offline
-        run: cd client-core/codegen/dagger-cabi-gen && cargo fmt --check && cargo test --offline --locked
-      - name: Run pure C11 ABI stub conformance harness
-        run: make -C specs/conformance/cabi-harness test
-      - name: Build pure-BCL C# SDK offline (zero NuGet)
-        run: dotnet build sdks/csharp/src/Ckodex.Dagger/Ckodex.Dagger.csproj -c Release -p:RestoreSources="" --verbosity quiet
-      - name: Syntax-check browser WASM JS modules
+      - name: Test standalone Rust runtime, codegen, and core workspaces
+        env:
+          DAGGER_SESSION_TOKEN: loopback-fixture
         run: |
-          for f in sdks/wasm-browser/web/dagger-wasm.mjs sdks/wasm-browser/web/cockpit.mjs sdks/wasm-browser/web/test_wasm_browser.mjs; do
-            node --check "$f"
-          done
+          (cd runtime/rust && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
+          (cd client-core/codegen/dagger-cabi-gen && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
+          (cd client-core/rust && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
+          (cd sdks/rust/dagger-client && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
+      - name: Run pure C11 ABI stub and Rust conformance harness
+        run: make -C specs/conformance/cabi-harness test test-rust
+      - name: Build and test pure-BCL C# SDK offline (zero NuGet)
+        env:
+          DAGGER_SESSION_TOKEN: loopback-fixture
+        run: dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release
+      - name: Build and test browser WASM kernel and JS runtime
+        run: |
+          (cd sdks/wasm-browser/kernel && cargo test --locked && cargo build --locked --target wasm32-unknown-unknown --release --target-dir target-wasm)
+          node sdks/wasm-browser/web/test_wasm_browser.mjs
+      - name: Run ckx-verify governance, CNSA 2.0, zero-debt, SDK audit, and sanity gates
+        run: |
+          cargo build --locked --manifest-path ci/ckx-verify/Cargo.toml
+          cargo test --locked --manifest-path ci/ckx-verify/Cargo.toml
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- schema-diff-test
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sdk-coverage
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- audit-cnsa2
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- zero-debt
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sdk-audit
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sanity-gates
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- publish-audit
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- json-check
 
-  ssdlc-slsa-full-assurance:
-    name: SSDLC, SLSA Build/Source L3, VSA & Publish Readiness Gate
-    if: vars.CKX_TOOLCHAIN_REGISTRY != '' || vars.CKX_ENCLAVE_RUNNER == 'true'
+  enclave-supplemental-assurance:
+    name: Enclave Supplemental Gate (Formal, DMZ Lockstep, Air-Gap Bundles)
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     container:
-      image: ${{ vars.CKX_TOOLCHAIN_REGISTRY || 'registry.internal.corp' }}/toolchains/verify-formal@sha256:bceeea5048be0c419b382795118d8f82efcaf2bb96d8e5e7d96297b5a06fa5e9
+      image: registry.internal.corp/toolchains/verify-formal@sha256:bceeea5048be0c419b382795118d8f82efcaf2bb96d8e5e7d96297b5a06fa5e9
     env:
       DO_NOT_TRACK: "1"
       CARGO_NET_OFFLINE: "true"
@@ -69,13 +88,13 @@ jobs:
           persist-credentials: false
       - name: Run full offline assurance, packaging, and publish-readiness gates
         run: |
-          make verify
-          make lint
-          make sdk-audit
-          make dogfood-ci
-          make module-package
-          make scrutiny-bundle
-          make publish-audit
+          AIRGAP_OFFLINE=1 make verify
+          AIRGAP_OFFLINE=1 make lint
+          AIRGAP_OFFLINE=1 make sdk-audit
+          AIRGAP_OFFLINE=1 make dogfood-ci
+          AIRGAP_OFFLINE=1 make module-package
+          AIRGAP_OFFLINE=1 make scrutiny-bundle
+          AIRGAP_OFFLINE=1 make publish-audit
       - name: Upload publish readiness and scrutiny evidence bundles
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

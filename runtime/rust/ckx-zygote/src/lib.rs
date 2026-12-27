@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
 //! Zone Z1: Resident zero-execve Zygote UDS adapter (`ckx-zygote`).
 //!
-//! Delegates all OCI specification validation, container ID path checks, and
-//! BuildKit/Dagger hardening directly to the canonical `ckx-container` crate
-//! (`../ckodex-libcontainer/crates/ckx-container`), while exposing a framed
-//! `CKXZ` v1 Unix domain socket server with SHA-384-keyed compiled-spec caching,
-//! strict OCI container FSM transitions, and `EBUSY` -> `MNT_DETACH` unmount
-//! accounting.
+//! Provides an in-process OCI specification hardening compiler, pure-Rust cBPF
+//! seccomp compiler, and strict OCI container lifecycle FSM backed by the
+//! self-contained `ckx-oci-contract` crate, exposing a framed `CKXZ` v1 Unix
+//! domain socket server with SHA-384-keyed compiled-spec caching and
+//! `EBUSY` -> `MNT_DETACH` unmount accounting. OS-level namespace/cgroup
+//! `execve` and `SO_PEERCRED` enforcement run in the Linux deployment shim.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -18,12 +18,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use ckx_container::error::LibcontainerAdapterError;
-#[cfg(not(target_os = "linux"))]
-use ckx_container::oci::harden_dagger_oci_spec;
-use ckx_container::oci::{
+use ckx_oci_contract::error::LibcontainerAdapterError;
+use ckx_oci_contract::oci::{
     HardenedContainerConfig, OciAdmissionProfile, compile_hardened_oci_spec,
-    validate_oci_container_id, validate_oci_spec_with_profile,
+    harden_dagger_oci_spec, validate_oci_container_id, validate_oci_spec_with_profile,
 };
 use oci_spec::runtime::Spec;
 
@@ -346,121 +344,36 @@ pub fn validate_and_compile_oci_spec(
     spec: &Spec,
     profile: OciAdmissionProfile,
 ) -> Result<Vec<SeccompBpfInsn>, ZygoteError> {
+    validate_oci_spec_with_profile(spec, profile)?;
     let compiled_cbpf =
         if let Some(seccomp) = spec.linux().as_ref().and_then(|l| l.seccomp().as_ref()) {
             compile_oci_seccomp_cbpf(seccomp)?
         } else {
             Vec::new()
         };
-
-    #[cfg(target_os = "linux")]
-    {
-        // `ckx-container` gates `linux.seccomp` behind optional LGPL `libseccomp-sys`.
-        // We already validated and compiled `linux.seccomp` via `compile_oci_seccomp_cbpf`,
-        // so pass a clone with `seccomp = None` solely for the remaining OCI checks while
-        // preserving the intact `linux.seccomp` on the caller's `Spec`.
-        let mut check_spec = spec.clone();
-        if let Some(linux) = check_spec.linux_mut() {
-            linux.set_seccomp(None);
-        }
-        validate_oci_spec_with_profile(&check_spec, profile)?;
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        validate_oci_spec_with_profile(spec, profile)?;
-    }
-
     Ok(compiled_cbpf)
 }
 
-/// Parses raw Dagger/BuildKit OCI `config.json`, hardens it via canonical `ckx-container`,
+/// Parses raw Dagger/BuildKit OCI `config.json`, hardens it via `ckx-oci-contract`,
 /// validates it under [`OciAdmissionProfile::CriPodSandbox`], and verifies cBPF compilation.
 pub fn harden_and_admit_dagger_spec_json(spec_json: &str) -> Result<Spec, ZygoteError> {
     let raw: Spec = serde_json::from_str(spec_json)?;
-    #[cfg(target_os = "linux")]
-    {
-        use oci_spec::runtime::{Capabilities, Capability, LinuxCapabilitiesBuilder};
-        let mut hardened = raw.clone();
-
-        // Enforce process hardening and reject privilege-escalation capabilities.
-        let forbidden_caps = [
-            Capability::SysAdmin,
-            Capability::SysNice,
-            Capability::Bpf,
-            Capability::NetAdmin,
-            Capability::SysPtrace,
-            Capability::SysModule,
-            Capability::SysRawio,
-            Capability::SysBoot,
-            Capability::DacReadSearch,
-            Capability::Setuid,
-            Capability::Setgid,
-            Capability::Mknod,
-        ];
-        if let Some(proc) = hardened.process_mut() {
-            if let Some(caps) = proc.capabilities() {
-                for set in [
-                    caps.bounding(),
-                    caps.effective(),
-                    caps.inheritable(),
-                    caps.permitted(),
-                    caps.ambient(),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    for bad in forbidden_caps {
-                        if set.contains(&bad) {
-                            return Err(ZygoteError::InvalidEnvelope(format!(
-                                "forbidden escalation capability {bad:?} in Dagger OCI spec"
-                            )));
-                        }
-                    }
-                }
-            }
-            proc.set_no_new_privileges(Some(true));
-            let empty_caps = LinuxCapabilitiesBuilder::default()
-                .bounding(Capabilities::new())
-                .effective(Capabilities::new())
-                .inheritable(Capabilities::new())
-                .permitted(Capabilities::new())
-                .ambient(Capabilities::new())
-                .build()
-                .map_err(|e| ZygoteError::InvalidEnvelope(e.to_string()))?;
-            proc.set_capabilities(Some(empty_caps));
-        }
-
-        let seccomp = hardened
-            .linux()
-            .as_ref()
-            .and_then(|l| l.seccomp().clone())
-            .ok_or_else(|| {
-                ZygoteError::InvalidEnvelope(
-                    "Dagger OCI spec MUST include a default-deny linux.seccomp policy".to_owned(),
-                )
-            })?;
-        let filtered_seccomp = strip_forbidden_seccomp_syscalls(&seccomp)?;
-        let _cbpf = compile_oci_seccomp_cbpf(&filtered_seccomp)?;
-
-        // Pass `seccomp = None` solely into `ckx-container`'s Linux validator because
-        // `ckx-container` gates `linux.seccomp` behind optional LGPL `libseccomp-sys`.
-        let mut check_spec = hardened.clone();
-        if let Some(linux) = check_spec.linux_mut() {
-            linux.set_seccomp(None);
-        }
-        validate_oci_spec_with_profile(&check_spec, OciAdmissionProfile::CriPodSandbox)?;
-
-        if let Some(linux) = hardened.linux_mut() {
-            linux.set_seccomp(Some(filtered_seccomp));
-        }
-        Ok(hardened)
+    let mut hardened = harden_dagger_oci_spec(&raw)?;
+    let seccomp = hardened
+        .linux()
+        .as_ref()
+        .and_then(|l| l.seccomp().clone())
+        .ok_or_else(|| {
+            ZygoteError::InvalidEnvelope(
+                "Dagger OCI spec MUST include a default-deny linux.seccomp policy".to_owned(),
+            )
+        })?;
+    let filtered_seccomp = strip_forbidden_seccomp_syscalls(&seccomp)?;
+    if let Some(linux) = hardened.linux_mut() {
+        linux.set_seccomp(Some(filtered_seccomp));
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let hardened = harden_dagger_oci_spec(&raw)?;
-        let _cbpf = validate_and_compile_oci_spec(&hardened, OciAdmissionProfile::CriPodSandbox)?;
-        Ok(hardened)
-    }
+    let _cbpf = validate_and_compile_oci_spec(&hardened, OciAdmissionProfile::CriPodSandbox)?;
+    Ok(hardened)
 }
 
 /// Cache of compiled hardened OCI specs and cBPF seccomp bytecode indexed by SHA-384 digest.
@@ -513,27 +426,14 @@ impl HardenedSpecCache {
                 self.misses += 1;
                 let args = vec!["/bin/sh".to_owned(), "-c".to_owned(), "true".to_owned()];
                 #[cfg(target_os = "linux")]
-                let mut cfg = if let Some((uid, gid)) = current_rootless_uid_gid() {
+                let cfg = if let Some((uid, gid)) = current_rootless_uid_gid() {
                     HardenedContainerConfig::minimal_rootless_sandbox(container_id, args, uid, gid)
                 } else {
                     HardenedContainerConfig::minimal_sandbox(container_id, args)
                 };
                 #[cfg(not(target_os = "linux"))]
                 let cfg = HardenedContainerConfig::minimal_sandbox(container_id, args);
-                #[cfg(target_os = "linux")]
-                {
-                    cfg.enable_seccomp = false;
-                }
-                #[cfg(target_os = "linux")]
-                let mut spec = compile_hardened_oci_spec(&cfg)?;
-                #[cfg(not(target_os = "linux"))]
                 let spec = compile_hardened_oci_spec(&cfg)?;
-                #[cfg(target_os = "linux")]
-                {
-                    if let Some(linux) = spec.linux_mut() {
-                        linux.set_seccomp(Some(default_deny_sandbox_seccomp()?));
-                    }
-                }
                 let cbpf =
                     validate_and_compile_oci_spec(&spec, OciAdmissionProfile::HardenedSandbox)?;
                 Ok(&vac.insert((spec, cbpf)).0)
@@ -620,9 +520,39 @@ impl ZygoteServer {
         }
 
         let path = sock_path.as_ref().to_path_buf();
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let stage_dir = parent.join(format!(
+            ".ckx-zygote-stage-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir(&stage_dir)?;
+        std::fs::set_permissions(&stage_dir, std::fs::Permissions::from_mode(0o700))?;
+        let stage_sock = stage_dir.join("bind.sock");
+        let listener = match UnixListener::bind(&stage_sock) {
+            Ok(l) => l,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&stage_dir);
+                return Err(e);
+            }
+        };
+        if let Err(e) =
+            std::fs::set_permissions(&stage_sock, std::fs::Permissions::from_mode(0o600))
+        {
+            drop(listener);
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            return Err(e);
+        }
         let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        if let Err(e) = std::fs::rename(&stage_sock, &path) {
+            drop(listener);
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            return Err(e);
+        }
+        let _ = std::fs::remove_dir(&stage_dir);
         listener.set_nonblocking(true)?;
 
         let stop = Arc::new(AtomicBool::new(false));

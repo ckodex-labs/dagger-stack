@@ -41,7 +41,7 @@ cargo run --offline --locked --manifest-path services/ckodex-gate/Cargo.toml -- 
 cargo run --offline --locked --manifest-path services/ckx-dagger/Cargo.toml -- doctor
 
 # 4. Build hardened non-root (65532:65532) container image
-docker build -f deploy/Dockerfile.ckx-services --build-arg CARGO_FEATURES=fips --target ckx-dagger -t ckx-dagger:1.0.0-rc.1-fips .
+docker build -f deploy/Dockerfile.ckx-services --build-arg CARGO_FEATURES=fips --target ckx-dagger -t ckx-dagger:1.0.0-rc.2-fips .
 ```
 
 ### Expected Evidence Receipts

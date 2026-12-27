@@ -21,7 +21,7 @@
   "host": {
     "os": "Darwin",
     "arch": "arm64",
-    "cpu": "Apple M3 Max"
+    "cpu": "ARM64 Darwin Workstation"
   },
   "compilers": {
     "cc": "Apple clang version 21.0.0 (clang-2100.5.3.3)",

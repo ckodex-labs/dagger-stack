@@ -180,7 +180,7 @@ final class DaggerClientTests: XCTestCase {
             case 0: return #"{"data":{"cacheVolume":{"id":"cache-vol-1"}}}"#
             case 1: return #"{"data":{"container":{"from":{"withMountedCache":{"withExec":{"stdout":"swift-gen-ok"}}}}}}"#
             case 2: return #"{"data":{"directory":{"dockerBuild":{"id":"ctr-swift-1"}}}}"#
-            case 3: return #"{"data":{"version":"v1.0.0-beta.32"}}"#
+            case 3: return #"{"data":{"version":"v1.0.0"}}"#
             case 4: return #"{"data":{"raw_qb":"ok"}}"#
             case 5: return #"{"data":{"swift_async":"ok"}}"#
             default: return #"{"data":{"swift_scoped":"ok"}}"#
@@ -241,7 +241,7 @@ final class DaggerClientTests: XCTestCase {
         XCTAssertEqual(builtId, "ctr-swift-1")
 
         let ver = try q.version()
-        XCTAssertEqual(ver, "v1.0.0-beta.32")
+        XCTAssertEqual(ver, "v1.0.0")
 
         // Low-level C11 QueryBuilder
         let qb = try lib.newQueryBuilder()

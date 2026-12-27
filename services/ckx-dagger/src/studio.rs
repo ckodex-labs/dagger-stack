@@ -743,7 +743,17 @@ fn forward_graphql(
     port: u16,
     body: &[u8],
 ) -> Result<(u16, Vec<u8>), (u16, &'static str, &'static str)> {
-    let token = std::env::var("DAGGER_SESSION_TOKEN").unwrap_or_default();
+    let token = std::env::var("DAGGER_SESSION_TOKEN")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if token.is_empty() {
+        return Err((
+            401,
+            "Unauthorized",
+            "DAGGER_SESSION_TOKEN is required and must be non-empty",
+        ));
+    }
     let auth_b64 = encode_base64(format!("{token}:").as_bytes());
     let addr = format!("127.0.0.1:{port}");
     let mut upstream = TcpStream::connect(&addr)

@@ -407,10 +407,16 @@ pub const ScopeNode = struct {
         _ = std.fmt.bufPrint(sig_hex, "{x}", .{sig}) catch return error.OutOfMemory;
         const vk_hex = self.shared.signer.verifyingKeyHex();
 
+        const esc_lid = try jsonEscapeAlloc(allocator, self.lease_id);
+        defer allocator.free(esc_lid);
+        const esc_urn = try jsonEscapeAlloc(allocator, self.scope_urn);
+        defer allocator.free(esc_urn);
+        const esc_tp = try jsonEscapeAlloc(allocator, tp);
+        defer allocator.free(esc_tp);
         const tok_json = try std.fmt.allocPrint(
             allocator,
             "{{\"lease_id\":\"{s}\",\"scope_urn\":\"{s}\",\"deadline_remaining_ms\":{d},\"traceparent\":\"{s}\",\"algorithm\":\"ML-DSA-87\",\"verifying_key_hex\":\"{s}\",\"signature_hex\":\"{s}\"}}",
-            .{ self.lease_id, self.scope_urn, rem, tp, vk_hex, sig_hex },
+            .{ esc_lid, esc_urn, rem, esc_tp, vk_hex, sig_hex },
         );
         defer allocator.free(tok_json);
 
@@ -472,10 +478,16 @@ pub const ScopeNode = struct {
             !std.mem.eql(u8, kind, "init_failed"),
         );
 
+        const esc_kind = try jsonEscapeAlloc(allocator, kind);
+        defer allocator.free(esc_kind);
+        const esc_urn = try jsonEscapeAlloc(allocator, self.scope_urn);
+        defer allocator.free(esc_urn);
+        const esc_lid = try jsonEscapeAlloc(allocator, self.lease_id);
+        defer allocator.free(esc_lid);
         return std.fmt.allocPrint(
             allocator,
             "{{\"receipt_kind\":\"{s}\",\"scope_urn\":\"{s}\",\"lease_id\":\"{s}\",\"receipt_sha384\":\"{s}\",\"merkle_leaf_index\":{d},\"merkle_root_sha384\":\"{s}\",\"algorithm\":\"ML-DSA-87\",\"verifying_key_hex\":\"{s}\",\"signature_hex\":\"{s}\"}}",
-            .{ kind, self.scope_urn, self.lease_id, r_sha, leaf.idx, leaf.root_hex, vk_hex, sig_hex },
+            .{ esc_kind, esc_urn, esc_lid, r_sha, leaf.idx, leaf.root_hex, vk_hex, sig_hex },
         );
     }
 
@@ -495,8 +507,21 @@ pub const ScopeNode = struct {
                 if (!ch.cancelled) {
                     ch.cancel(CAUSE_SHUTDOWN, LEVEL_SOFT);
                 }
-                const ch_r = ch.shutdown(allocator) catch continue;
-                allocator.free(ch_r);
+                if (ch.shutdown(allocator)) |ch_r| {
+                    allocator.free(ch_r);
+                } else |err| {
+                    var op_buf: [128]u8 = undefined;
+                    const op = std.fmt.bufPrint(&op_buf, "scope.shutdown.child_error:{s}", .{@errorName(err)}) catch "scope.shutdown.child_error";
+                    self.shared.emitEvent(
+                        "decision",
+                        "I11",
+                        ch.lease_id,
+                        ch.scope_urn,
+                        ch.phase,
+                        op,
+                        false,
+                    );
+                }
             }
         }
         const receipt = try self.emitSignedReceiptJson(allocator, "shutdown", null);
@@ -524,15 +549,26 @@ pub const ScopeNode = struct {
             if (!ev.status_ok) cancelled_count += 1;
         }
 
+        const esc_lease_id = try jsonEscapeAlloc(allocator, self.lease_id);
+        defer allocator.free(esc_lease_id);
+        const esc_scope_urn = try jsonEscapeAlloc(allocator, self.scope_urn);
+        defer allocator.free(esc_scope_urn);
+        const esc_phase = try jsonEscapeAlloc(allocator, phaseName(self.phase));
+        defer allocator.free(esc_phase);
+        const esc_tp = try jsonEscapeAlloc(allocator, tp);
+        defer allocator.free(esc_tp);
+        const esc_root = try jsonEscapeAlloc(allocator, &self.shared.last_merkle_root);
+        defer allocator.free(esc_root);
+
         const header = try std.fmt.allocPrint(
             allocator,
             "{{\"lease_id\":\"{s}\",\"scope_urn\":\"{s}\",\"phase\":\"{s}\",\"traceparent\":\"{s}\",\"channels\":[\"telemetry\",\"execution\",\"decision\",\"evidence\"],\"evidence_merkle_root_sha384\":\"{s}\",\"cancelled_span_count\":{d},\"quarantined\":{s},\"open_children\":{d},\"event_count\":{d},\"events\":[",
             .{
-                self.lease_id,
-                self.scope_urn,
-                phaseName(self.phase),
-                tp,
-                self.shared.last_merkle_root,
+                esc_lease_id,
+                esc_scope_urn,
+                esc_phase,
+                esc_tp,
+                esc_root,
                 cancelled_count,
                 if (self.hasQuarantine()) "true" else "false",
                 self.openChildrenCount(),
@@ -544,18 +580,30 @@ pub const ScopeNode = struct {
 
         for (self.shared.events.items, 0..) |ev, idx| {
             if (idx > 0) try buf.append(allocator, ',');
+            const ev_channel = try jsonEscapeAlloc(allocator, ev.channel);
+            defer allocator.free(ev_channel);
+            const ev_inv = try jsonEscapeAlloc(allocator, ev.invariant);
+            defer allocator.free(ev_inv);
+            const ev_lid = try jsonEscapeAlloc(allocator, ev.lease_id);
+            defer allocator.free(ev_lid);
+            const ev_urn = try jsonEscapeAlloc(allocator, ev.scope_urn);
+            defer allocator.free(ev_urn);
+            const ev_phase = try jsonEscapeAlloc(allocator, ev.phase);
+            defer allocator.free(ev_phase);
+            const ev_op = try jsonEscapeAlloc(allocator, ev.operation);
+            defer allocator.free(ev_op);
             const item = try std.fmt.allocPrint(
                 allocator,
                 "{{\"seq\":{d},\"timestamp_unix_ms\":{d},\"channel\":\"{s}\",\"invariant\":\"{s}\",\"lease_id\":\"{s}\",\"scope_urn\":\"{s}\",\"phase\":\"{s}\",\"operation\":\"{s}\",\"status_ok\":{s}}}",
                 .{
                     ev.seq,
                     ev.ts_ms,
-                    ev.channel,
-                    ev.invariant,
-                    ev.lease_id,
-                    ev.scope_urn,
-                    ev.phase,
-                    ev.operation,
+                    ev_channel,
+                    ev_inv,
+                    ev_lid,
+                    ev_urn,
+                    ev_phase,
+                    ev_op,
                     if (ev.status_ok) "true" else "false",
                 },
             );
@@ -579,9 +627,30 @@ pub const ScopeNode = struct {
     }
 };
 
+fn jsonEscapeAlloc(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (input) |ch| {
+        switch (ch) {
+            '"' => try out.appendSlice(allocator, "\\\""),
+            '\\' => try out.appendSlice(allocator, "\\\\"),
+            '\n' => try out.appendSlice(allocator, "\\n"),
+            '\r' => try out.appendSlice(allocator, "\\r"),
+            '\t' => try out.appendSlice(allocator, "\\t"),
+            0x00...0x08, 0x0b, 0x0c, 0x0e...0x1f => {
+                var ubuf: [6]u8 = undefined;
+                const esc = try std.fmt.bufPrint(&ubuf, "\\u{x:0>4}", .{ch});
+                try out.appendSlice(allocator, esc);
+            },
+            else => try out.append(allocator, ch),
+        }
+    }
+    return try out.toOwnedSlice(allocator);
+}
+
 fn nowUnixMs() u64 {
-    var ts: c.timespec = undefined;
-    _ = c.clock_gettime(c.CLOCK.REALTIME, &ts);
+    var ts: c.timespec = .{ .sec = 0, .nsec = 0 };
+    if (c.clock_gettime(c.CLOCK.REALTIME, &ts) != 0) return 0;
     if (ts.sec <= 0) return 0;
     const sec_u: u64 = @intCast(ts.sec);
     const nsec_u: u64 = if (ts.nsec > 0) @intCast(ts.nsec) else 0;
@@ -621,40 +690,20 @@ fn isHumanOrSecops(actor: []const u8) bool {
         std.mem.indexOf(u8, actor, "/human") != null;
 }
 
-fn jsonFindStringField(raw: []const u8, key: []const u8) ?[]const u8 {
-    var needle_buf: [128]u8 = undefined;
-    if (key.len + 3 > needle_buf.len) return null;
-    const needle = std.fmt.bufPrint(&needle_buf, "\"{s}\"", .{key}) catch return null;
-    const kpos = std.mem.indexOf(u8, raw, needle) orelse return null;
-    var pos = kpos + needle.len;
-    while (pos < raw.len and (raw[pos] == ' ' or raw[pos] == '\t' or raw[pos] == '\r' or raw[pos] == '\n')) : (pos += 1) {}
-    if (pos >= raw.len or raw[pos] != ':') return null;
-    pos += 1;
-    while (pos < raw.len and (raw[pos] == ' ' or raw[pos] == '\t' or raw[pos] == '\r' or raw[pos] == '\n')) : (pos += 1) {}
-    if (pos >= raw.len or raw[pos] != '"') return null;
-    pos += 1;
-    const start = pos;
-    while (pos < raw.len and raw[pos] != '"') : (pos += 1) {
-        if (raw[pos] == '\\' and pos + 1 < raw.len) pos += 1;
-    }
-    if (pos >= raw.len) return null;
-    return raw[start..pos];
+fn jsonGetString(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
+    const val = obj.get(key) orelse return null;
+    return switch (val) {
+        .string => |s| s,
+        else => null,
+    };
 }
 
-fn jsonFindU64Field(raw: []const u8, key: []const u8) ?u64 {
-    var needle_buf: [128]u8 = undefined;
-    if (key.len + 3 > needle_buf.len) return null;
-    const needle = std.fmt.bufPrint(&needle_buf, "\"{s}\"", .{key}) catch return null;
-    const kpos = std.mem.indexOf(u8, raw, needle) orelse return null;
-    var pos = kpos + needle.len;
-    while (pos < raw.len and (raw[pos] == ' ' or raw[pos] == '\t' or raw[pos] == '\r' or raw[pos] == '\n')) : (pos += 1) {}
-    if (pos >= raw.len or raw[pos] != ':') return null;
-    pos += 1;
-    while (pos < raw.len and (raw[pos] == ' ' or raw[pos] == '\t' or raw[pos] == '\r' or raw[pos] == '\n')) : (pos += 1) {}
-    const start = pos;
-    while (pos < raw.len and raw[pos] >= '0' and raw[pos] <= '9') : (pos += 1) {}
-    if (pos == start) return null;
-    return std.fmt.parseInt(u64, raw[start..pos], 10) catch null;
+fn jsonGetOptionalU64(obj: std.json.ObjectMap, key: []const u8) ?u64 {
+    const val = obj.get(key) orelse return 0;
+    return switch (val) {
+        .integer => |i| std.math.cast(u64, i),
+        else => null,
+    };
 }
 
 fn isPinnedResetAuthority(
@@ -693,18 +742,29 @@ pub fn verifyResetEvidenceJson(
     if (trimmed.len < 2 or trimmed[0] != '{' or trimmed[trimmed.len - 1] != '}') {
         return DAGGER_ERR_SCOPE_QUARANTINED;
     }
-    const algorithm = jsonFindStringField(trimmed, "algorithm") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
+    const parsed = std.json.parseFromSlice(
+        std.json.Value,
+        allocator,
+        trimmed,
+        .{ .duplicate_field_behavior = .@"error" },
+    ) catch return DAGGER_ERR_SCOPE_QUARANTINED;
+    defer parsed.deinit();
+    if (parsed.value != .object) {
+        return DAGGER_ERR_SCOPE_QUARANTINED;
+    }
+    const obj = parsed.value.object;
+    const algorithm = jsonGetString(obj, "algorithm") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
     if (!std.mem.eql(u8, algorithm, "ML-DSA-87")) {
         return DAGGER_ERR_CRYPTO_POLICY_VIOLATION;
     }
-    const scope_urn = jsonFindStringField(trimmed, "scope_urn") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
-    const q_sha = jsonFindStringField(trimmed, "quarantined_receipt_sha384") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
-    const actor = jsonFindStringField(trimmed, "approved_by_actor") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
-    const reason = jsonFindStringField(trimmed, "reason") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
-    const ts = jsonFindU64Field(trimmed, "issued_at_unix_ms") orelse 0;
-    const reset_sha = jsonFindStringField(trimmed, "reset_sha384") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
-    const vk_hex = jsonFindStringField(trimmed, "verifying_key_hex") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
-    const sig_hex = jsonFindStringField(trimmed, "signature_hex") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
+    const scope_urn = jsonGetString(obj, "scope_urn") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
+    const q_sha = jsonGetString(obj, "quarantined_receipt_sha384") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
+    const actor = jsonGetString(obj, "approved_by_actor") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
+    const reason = jsonGetString(obj, "reason") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
+    const ts = jsonGetOptionalU64(obj, "issued_at_unix_ms") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
+    const reset_sha = jsonGetString(obj, "reset_sha384") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
+    const vk_hex = jsonGetString(obj, "verifying_key_hex") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
+    const sig_hex = jsonGetString(obj, "signature_hex") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
 
     if (!std.mem.eql(u8, scope_urn, expected_scope_urn)) {
         return DAGGER_ERR_SCOPE_QUARANTINED;
@@ -972,9 +1032,71 @@ pub fn emitFallbackInitFailedJson(
     _ = std.fmt.bufPrint(sig_hex, "{x}", .{sig}) catch return error.OutOfMemory;
     const vk_hex = signer.verifyingKeyHex();
     const root_hex = root.sha384Hex(msg);
+    const esc_urn = try jsonEscapeAlloc(allocator, scope_urn);
+    defer allocator.free(esc_urn);
+    const esc_lid = try jsonEscapeAlloc(allocator, lease_id);
+    defer allocator.free(esc_lid);
+    const esc_reason = try jsonEscapeAlloc(allocator, reason);
+    defer allocator.free(esc_reason);
     return std.fmt.allocPrint(
         allocator,
         "{{\"receipt_kind\":\"init_failed\",\"scope_urn\":\"{s}\",\"lease_id\":\"{s}\",\"reason\":\"{s}\",\"receipt_sha384\":\"{s}\",\"merkle_leaf_index\":0,\"merkle_root_sha384\":\"{s}\",\"algorithm\":\"ML-DSA-87\",\"verifying_key_hex\":\"{s}\",\"signature_hex\":\"{s}\"}}",
-        .{ scope_urn, lease_id, reason, r_sha, root_hex, vk_hex, sig_hex },
+        .{ esc_urn, esc_lid, esc_reason, r_sha, root_hex, vk_hex, sig_hex },
     );
+}
+
+test "verifyResetEvidenceJson rejects duplicate keys, malformed JSON, and non-integer ts" {
+    const dup_json =
+        "{\"algorithm\":\"ML-DSA-87\",\"algorithm\":\"ML-DSA-87\",\"scope_urn\":\"urn:ckx:s\",\"quarantined_receipt_sha384\":\"a\",\"approved_by_actor\":\"human:op\",\"reason\":\"ok\",\"issued_at_unix_ms\":1,\"reset_sha384\":\"b\",\"verifying_key_hex\":\"c\",\"signature_hex\":\"d\"}";
+    try std.testing.expectEqual(
+        DAGGER_ERR_SCOPE_QUARANTINED,
+        verifyResetEvidenceJson(std.testing.allocator, dup_json, "urn:ckx:s", null),
+    );
+    try std.testing.expectEqual(
+        DAGGER_ERR_SCOPE_QUARANTINED,
+        verifyResetEvidenceJson(std.testing.allocator, "{\"algorithm\":\"ML-DSA-87\",", "urn:ckx:s", null),
+    );
+    const bad_ts =
+        "{\"algorithm\":\"ML-DSA-87\",\"scope_urn\":\"urn:ckx:s\",\"quarantined_receipt_sha384\":\"a\",\"approved_by_actor\":\"human:op\",\"reason\":\"ok\",\"issued_at_unix_ms\":\"1\",\"reset_sha384\":\"b\",\"verifying_key_hex\":\"c\",\"signature_hex\":\"d\"}";
+    try std.testing.expectEqual(
+        DAGGER_ERR_SCOPE_QUARANTINED,
+        verifyResetEvidenceJson(std.testing.allocator, bad_ts, "urn:ckx:s", null),
+    );
+}
+
+test "exportObservabilityJson and emitFallbackInitFailedJson escape special JSON characters" {
+    const sopts: dagger_scope_options_t = .{
+        .struct_size = @sizeOf(dagger_scope_options_t),
+        .flags = 0,
+        .lease_id = "lease\"\\1\n",
+        .scope_urn = "urn:ckx:scope:\"esc\"",
+        .capability_lock_sha384 = null,
+        .policy_bundle_sha384 = null,
+        .reset_evidence_json = null,
+        .deadline_ms = 5000,
+        .evidence_deadline_ms = 500,
+        .heartbeat_interval_ms = 500,
+        .budget_wall_ms = 5000,
+        .budget_output_bytes = 4096,
+        .budget_steps = 10,
+        .budget_checkpoints = 4,
+        .budget_branches = 2,
+        .allowed_pool = POOL_ISOLATED_PR_RO,
+        .last_shutdown_cause = CAUSE_NONE,
+        .allow_network = false,
+    };
+    const node = try bootScope(std.testing.allocator, &sopts, "lease\"\\1\n", "urn:ckx:scope:\"esc\"", "l", "p");
+    defer node.release();
+
+    const obs_json = try node.exportObservabilityJson(std.testing.allocator);
+    defer std.testing.allocator.free(obs_json);
+    const parsed_obs = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, obs_json, .{ .duplicate_field_behavior = .@"error" });
+    defer parsed_obs.deinit();
+    try std.testing.expectEqualStrings("lease\"\\1\n", parsed_obs.value.object.get("lease_id").?.string);
+
+    const fb_json = try emitFallbackInitFailedJson(std.testing.allocator, "lid\"1", "urn\\2", "bad\n\"reason\"");
+    defer std.testing.allocator.free(fb_json);
+    const parsed_fb = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, fb_json, .{ .duplicate_field_behavior = .@"error" });
+    defer parsed_fb.deinit();
+    try std.testing.expectEqualStrings("bad\n\"reason\"", parsed_fb.value.object.get("reason").?.string);
 }

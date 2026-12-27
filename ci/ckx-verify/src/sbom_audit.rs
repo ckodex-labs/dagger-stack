@@ -12,7 +12,6 @@ const ORG_NAME: &str = "CKODEX Sovereign Platform Engineering";
 const ORG_EMAIL: &str = "security@ckodex.internal";
 const VCS_URL: &str = "https://git.internal.corp/ckodex/dagger-stack";
 const SBOM_STANDARDS: &str = "cnsa2,pqc,cisa-2026,ntia,ssdf";
-const DEFAULT_EPOCH_S: u64 = 1_735_689_600;
 const SBOM_TOOLS_MIN_STANDARD_SCORE: &str = "80";
 const SBOM_TOOLS_MIN_CBOM_SCORE: &str = "85";
 
@@ -34,11 +33,8 @@ fn format_rfc3339_utc(epoch_s: u64) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
-fn read_epoch() -> u64 {
-    std::env::var("SOURCE_DATE_EPOCH")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_EPOCH_S)
+fn read_epoch(root: &Path) -> u64 {
+    crate::resolve_source_date_epoch(root)
 }
 
 fn read_version(root: &Path) -> String {
@@ -46,7 +42,7 @@ fn read_version(root: &Path) -> String {
         .map(|s| s.trim().to_string())
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "1.0.0-rc.1".to_string())
+        .unwrap_or_else(|| "1.0.0-rc.2".to_string())
 }
 
 fn hash_file_or_identity(root: &Path, rel: &str, identity: &str) -> (String, String) {
@@ -210,7 +206,7 @@ fn common_metadata(
 #[must_use]
 pub fn build_platform_cyclonedx_1_7(root: &Path) -> Value {
     let version = read_version(root);
-    let epoch = read_epoch();
+    let epoch = read_epoch(root);
     let root_ref = format!("pkg:ckodex/ckodex-dagger-platform@{version}");
 
     let internal_specs: &[(&str, &str, &str, &str)] = &[

@@ -175,7 +175,9 @@ impl RotatingSvidSource {
 
         let handle = thread::spawn(move || {
             while !stop_bg.load(Ordering::SeqCst) {
-                let _ = src.reload_if_changed();
+                if let Err(err) = src.reload_if_changed() {
+                    eprintln!("ckx-spiffe: SVID reload error: {err}");
+                }
                 let mut slept = Duration::ZERO;
                 while slept < step && !stop_bg.load(Ordering::SeqCst) {
                     let chunk = (step - slept).min(Duration::from_millis(25));

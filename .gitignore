@@ -35,5 +35,7 @@ specs/formal/lean/.lake/
 specs/upstream/drift-report.json
 .cache/
 .DS_Store
+.claude/
+.100x/
 !specs/proto/ckx/evidence/
 !specs/proto/ckx/evidence/**

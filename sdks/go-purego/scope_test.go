@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -484,4 +485,31 @@ func TestGateHeartbeatAndRemoteQuarantineCascade(t *testing.T) {
 		t.Fatalf("I5 expected 4 missed gate heartbeats to cancel scope")
 	}
 	_, _ = s2.Shutdown(DefaultShutdownPlan(), nil)
+}
+
+func TestWaitQuiescentNoGoroutineLeakOnTimeout(t *testing.T) {
+	scope, _, _, err := BootScope(context.Background(), baseBootCfg("quiescent-noleak", nil, nil, nil))
+	if err != nil {
+		t.Fatalf("BootScope: %v", err)
+	}
+	defer func() {
+		_, _ = scope.Shutdown(DefaultShutdownPlan(), nil)
+	}()
+
+	before := runtime.NumGoroutine()
+	scope.beginTask()
+	for i := 0; i < 20; i++ {
+		if scope.waitQuiescent(2 * time.Millisecond) {
+			t.Fatalf("expected waitQuiescent timeout while task is active (iter=%d)", i)
+		}
+	}
+	after := runtime.NumGoroutine()
+	if after > before+1 {
+		t.Fatalf("waitQuiescent leaked goroutines on timeout: before=%d after=%d", before, after)
+	}
+
+	scope.endTask()
+	if !scope.waitQuiescent(100 * time.Millisecond) {
+		t.Fatalf("expected waitQuiescent to return true immediately after endTask")
+	}
 }

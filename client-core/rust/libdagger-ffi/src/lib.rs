@@ -42,11 +42,46 @@ static RESET_AUTHORITIES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap:
 static EMPTY_CSTR: &[u8] = b"\0";
 
 #[cfg(unix)]
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: i16,
+    revents: i16,
+}
+
+#[cfg(all(
+    unix,
+    any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )
+))]
+type NfdsT = u32;
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+type NfdsT = std::os::raw::c_ulong;
+
+#[cfg(unix)]
 unsafe extern "C" {
     fn pipe(fds: *mut c_int) -> c_int;
     fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
     fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
     fn close(fd: c_int) -> c_int;
+    fn poll(fds: *mut PollFd, nfds: NfdsT, timeout: c_int) -> c_int;
 }
 
 #[cfg(windows)]
@@ -87,6 +122,27 @@ unsafe fn sys_write(fd: c_int, buf: *const c_void, count: usize) -> isize {
 unsafe fn sys_write(fd: c_int, buf: *const c_void, count: usize) -> isize {
     unsafe { _write(fd, buf, count as u32) as isize }
 }
+
+#[cfg(unix)]
+unsafe fn sys_drain_one_nonblocking(fd: c_int) {
+    const POLLIN: i16 = 0x0001;
+    if fd < 0 {
+        return;
+    }
+    let mut pfd = PollFd {
+        fd,
+        events: POLLIN,
+        revents: 0,
+    };
+    let rc = unsafe { poll(&mut pfd, 1, 0) };
+    if rc > 0 && (pfd.revents & POLLIN) != 0 {
+        let mut byte = 0u8;
+        let _ = unsafe { read(fd, (&mut byte as *mut u8).cast::<c_void>(), 1) };
+    }
+}
+
+#[cfg(windows)]
+unsafe fn sys_drain_one_nonblocking(_fd: c_int) {}
 
 #[cfg(unix)]
 unsafe fn sys_close(fd: c_int) -> c_int {
@@ -1199,8 +1255,17 @@ fn execute_for_client(
     {
         return Err(DomainError::Cancelled);
     }
-    let token = std::env::var("DAGGER_SESSION_TOKEN").unwrap_or_default();
+    let token = std::env::var("DAGGER_SESSION_TOKEN")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     if client.engine_uri.starts_with("http://") {
+        if token.is_empty() {
+            return Err(DomainError::CryptoPolicyViolation(
+                "DAGGER_SESSION_TOKEN is required and must be non-empty for HTTP Dagger engine"
+                    .to_string(),
+            ));
+        }
         let sess = LoopbackSessionClient::from_http_uri(&client.engine_uri, token)?;
         return Ok(sess.execute_graphql(query, cancel)?.into_bytes());
     }
@@ -1213,8 +1278,14 @@ fn execute_for_client(
             &client.engine_uri,
             client.ca_pem_path.as_deref(),
             client.active_profile,
-            token,
+            token.clone(),
         )?;
+        if (sess.config.cert_path.is_none() || sess.config.key_path.is_none()) && token.is_empty() {
+            return Err(DomainError::CryptoPolicyViolation(
+                "DAGGER_SESSION_TOKEN is required and must be non-empty for non-mTLS HTTPS/TLS Dagger engine"
+                    .to_string(),
+            ));
+        }
         let (resp, _info) = sess.execute_graphql(query, cancel)?;
         return Ok(resp.into_bytes());
     }
@@ -1383,6 +1454,8 @@ pub unsafe extern "C" fn dagger_eval_async(
                     inner.next_request_id += 1;
                     if inner.pending_events.len() >= MAX_PENDING_EVENTS {
                         let _ = inner.pending_events.pop_front();
+                        // SAFETY: Drain one pending wake byte non-blockingly before pushing the replacement.
+                        unsafe { sys_drain_one_nonblocking(c.pipe_read_fd) };
                     }
                     inner.pending_events.push_back(PendingEvent {
                         request_id: req_id,
@@ -1399,6 +1472,7 @@ pub unsafe extern "C" fn dagger_eval_async(
                         )
                     } != 1
                     {
+                        let _ = inner.pending_events.pop_back();
                         // SAFETY: Caller contract for `err_out`.
                         unsafe { set_err(err_out, "dagger_eval_async: pipe write failed") };
                         return DaggerStatus::ErrIo as c_int;
@@ -1933,8 +2007,17 @@ fn scoped_execute_for_client(
     query: &str,
     wire: &libdagger_adapters::WireScopeHeaders,
 ) -> Result<Vec<u8>, DomainError> {
-    let token = std::env::var("DAGGER_SESSION_TOKEN").unwrap_or_default();
+    let token = std::env::var("DAGGER_SESSION_TOKEN")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     if client.engine_uri.starts_with("http://") {
+        if token.is_empty() {
+            return Err(DomainError::CryptoPolicyViolation(
+                "DAGGER_SESSION_TOKEN is required and must be non-empty for HTTP Dagger engine"
+                    .to_string(),
+            ));
+        }
         let sess = LoopbackSessionClient::from_http_uri(&client.engine_uri, token)?;
         return Ok(sess.execute_graphql_scoped(query, wire, None)?.into_bytes());
     }
@@ -1947,8 +2030,14 @@ fn scoped_execute_for_client(
             &client.engine_uri,
             client.ca_pem_path.as_deref(),
             client.active_profile,
-            token,
+            token.clone(),
         )?;
+        if (sess.config.cert_path.is_none() || sess.config.key_path.is_none()) && token.is_empty() {
+            return Err(DomainError::CryptoPolicyViolation(
+                "DAGGER_SESSION_TOKEN is required and must be non-empty for non-mTLS HTTPS/TLS Dagger engine"
+                    .to_string(),
+            ));
+        }
         let (resp, _info) = sess.execute_graphql_scoped(query, wire, None)?;
         return Ok(resp.into_bytes());
     }
@@ -2894,7 +2983,13 @@ mod tests {
 
     #[test]
     fn ffi_executes_real_loopback_graphql_session() {
+        let _guard = TEST_FIPS_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         init_transitional();
+
+        let prev_tok = std::env::var_os("DAGGER_SESSION_TOKEN");
+        unsafe { std::env::remove_var("DAGGER_SESSION_TOKEN") };
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2945,8 +3040,30 @@ mod tests {
                     &mut err,
                 )
             },
+            DaggerStatus::ErrCryptoPolicyViolation as c_int
+        );
+        unsafe { dagger_error_free(err) };
+        err = std::ptr::null_mut();
+
+        unsafe { std::env::set_var("DAGGER_SESSION_TOKEN", "loopback-unit-test") };
+        assert_eq!(
+            unsafe {
+                dagger_execute_graphql(
+                    client,
+                    q.as_ptr(),
+                    q.as_bytes().len(),
+                    std::ptr::null(),
+                    &mut resp,
+                    &mut err,
+                )
+            },
             0
         );
+        if let Some(prev) = prev_tok {
+            unsafe { std::env::set_var("DAGGER_SESSION_TOKEN", prev) };
+        } else {
+            unsafe { std::env::remove_var("DAGGER_SESSION_TOKEN") };
+        }
         let slice = unsafe { std::slice::from_raw_parts(resp.data, resp.len) };
         assert_eq!(
             std::str::from_utf8(slice).unwrap(),
@@ -3261,7 +3378,13 @@ mod tests {
 
     #[test]
     fn ffi_fails_closed_on_missing_ca_or_offline_bundle_files() {
+        let _guard = TEST_FIPS_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         init_transitional();
+
+        let prev_tok = std::env::var_os("DAGGER_SESSION_TOKEN");
+        unsafe { std::env::set_var("DAGGER_SESSION_TOKEN", "tls-unit-test") };
 
         // 1. Missing ca_path file on tls:// must fail closed with ErrIo
         let bad_ca_uri = CString::new("tls://127.0.0.1:9?ca_path=/nonexistent/ckx-ca.pem").unwrap();
@@ -3285,19 +3408,22 @@ mod tests {
             data: std::ptr::null(),
             len: 0,
         };
-        assert_eq!(
-            unsafe {
-                dagger_execute_graphql(
-                    client,
-                    q.as_ptr(),
-                    q.as_bytes().len(),
-                    std::ptr::null(),
-                    &mut resp,
-                    &mut err,
-                )
-            },
-            DaggerStatus::ErrIo as c_int
-        );
+        let status_missing_ca = unsafe {
+            dagger_execute_graphql(
+                client,
+                q.as_ptr(),
+                q.as_bytes().len(),
+                std::ptr::null(),
+                &mut resp,
+                &mut err,
+            )
+        };
+        if let Some(prev) = prev_tok {
+            unsafe { std::env::set_var("DAGGER_SESSION_TOKEN", prev) };
+        } else {
+            unsafe { std::env::remove_var("DAGGER_SESSION_TOKEN") };
+        }
+        assert_eq!(status_missing_ca, DaggerStatus::ErrIo as c_int);
         unsafe {
             dagger_error_free(err);
             dagger_client_close(client);
@@ -3356,6 +3482,69 @@ mod tests {
         unsafe {
             dagger_error_free(err);
             dagger_client_close(client);
+        }
+    }
+
+    #[test]
+    fn ffi_rejects_tls_cert_path_query_bypass_without_token() {
+        let _guard = TEST_FIPS_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        init_transitional();
+
+        let prev_tok = std::env::var_os("DAGGER_SESSION_TOKEN");
+        unsafe { std::env::remove_var("DAGGER_SESSION_TOKEN") };
+
+        let cases = [
+            "tls://127.0.0.1:9?ca_path=/nonexistent/ca.pem&cert_path=",
+            "tls://127.0.0.1:9?ca_path=/nonexistent/ca.pem&x=cert_path=1",
+            "tls://127.0.0.1:9?ca_path=/nonexistent/ca.pem&cert_path=/nonexistent/cli.pem",
+        ];
+        let q = CString::new("{version}").unwrap();
+        for raw_uri in cases {
+            let uri = CString::new(raw_uri).unwrap();
+            let copts = DaggerClientOptions {
+                struct_size: size_of::<DaggerClientOptions>(),
+                flags: 0,
+                engine_uri: uri.as_ptr(),
+                spiffe_socket_path: std::ptr::null(),
+                ca_pem_path: std::ptr::null(),
+                oidc_jwks_path: std::ptr::null(),
+                allow_private_network_issuer: false,
+            };
+            let mut client: *mut DaggerClient = std::ptr::null_mut();
+            let mut err: *mut DaggerError = std::ptr::null_mut();
+            assert_eq!(
+                unsafe { dagger_client_open(&copts, &mut client, &mut err) },
+                0
+            );
+            let mut resp = DaggerBytes {
+                data: std::ptr::null(),
+                len: 0,
+            };
+            let status = unsafe {
+                dagger_execute_graphql(
+                    client,
+                    q.as_ptr(),
+                    q.as_bytes().len(),
+                    std::ptr::null(),
+                    &mut resp,
+                    &mut err,
+                )
+            };
+            unsafe {
+                dagger_error_free(err);
+                dagger_client_close(client);
+            }
+            assert_eq!(
+                status,
+                DaggerStatus::ErrCryptoPolicyViolation as c_int,
+                "URI {raw_uri} must not bypass DAGGER_SESSION_TOKEN enforcement"
+            );
+        }
+
+        if let Some(prev) = prev_tok {
+            unsafe { std::env::set_var("DAGGER_SESSION_TOKEN", prev) };
         }
     }
 

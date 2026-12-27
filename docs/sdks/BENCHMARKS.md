@@ -63,11 +63,11 @@ Every run writes machine-readable JSON (`schema: "ckodex.dagger.sdk-benchmarks.v
 
 ---
 
-## 4. Measured Results (Apple M3 Max, `edabbafb`, `WARMUP=100`, `SAMPLES=1000`)
+## 4. Measured Results (ARM64 Darwin Workstation, `edabbafb`, `WARMUP=100`, `SAMPLES=1000`)
 
 Exact measured latency and throughput recorded in [ci/bench/results/sdk-benchmarks.json](../../ci/bench/results/sdk-benchmarks.json) (`build_profile: "debug"` for C ABI native libraries; `release` for `wasm32-unknown-unknown` kernel):
 
-- **Host:** Darwin `arm64` — Apple M3 Max
+- **Host:** Darwin `arm64` — ARM64 Darwin Workstation
 - **Compilers:** Apple clang `21.0.0`, `rustc 1.100.1 (20ddd0171 2026-11-25)`, `zig 0.17.1`, `go1.27.5`, Swift `6.4.4`, .NET `11.0.101`, Node `v26.12.1`, Python `3.9.6` (user SDK only)
 - **Artifact sizes:** `liblibdagger_ffi.dylib` = `10,013,576` B (debug), `libdagger_zig.dylib` = `2,641,136` B (debug), `dagger_browser_kernel.wasm` = `2,031,534` B (release)
 

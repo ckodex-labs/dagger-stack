@@ -1,4 +1,5 @@
 module CDaggerABI {
     header "dagger.h"
+    header "dagger_loader.h"
     export *
 }

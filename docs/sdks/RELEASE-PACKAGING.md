@@ -39,6 +39,7 @@ cargo run --offline --locked --manifest-path ci/ckx-verify/Cargo.toml -- \
 - **Canonical ordering:** Directory entries are sorted lexicographically prior to insertion.
 - **Fixed ownership:** Archive `uid` and `gid` are normalized deterministically.
 - **No build caches:** Excludes `target/`, `target-cabi/`, `target-wasm/`, `.zig-cache/`, `zig-out/`, `.build/`, `bin/`, `obj/`, and `__pycache__/`.
+- **Self-contained legal & local dependency bundling:** Every SDK archive embeds root `LICENSE` and `NOTICE` (`<sdk>/LICENSE`, `<sdk>/NOTICE`), plus vendored local in-repo dependencies with rewritten internal manifest paths (zero escaping `../` dependencies) so `rust` (`client-core/rust/{libdagger-domain,libdagger-adapters,libdagger-ffi}`), `wasm-browser` (`client-core/rust/libdagger-domain` and `specs/policy/*.rego`), and `zig` (`client-core/zig/libdagger-zig` under `vendor/libdagger-zig` plus air-gap fixtures) build standalone. In-repo workspace builds pin Rust `1.100.1` via root [rust-toolchain.toml](../../rust-toolchain.toml).
 
 ---
 
@@ -60,7 +61,7 @@ artifacts/sdk-packages/
 | Field | Source |
 | :--- | :--- |
 | `schema` | `"ckodex.dagger.sdk-release-manifest.v1"` |
-| `release_version` | Exact contents of [RELEASE_VERSION](../../RELEASE_VERSION) (`1.0.0-rc.1`) |
+| `release_version` | Exact contents of [RELEASE_VERSION](../../RELEASE_VERSION) (`1.0.0-rc.2`) |
 | `git_commit` | `git rev-parse HEAD` |
 | `git_tree_clean` | Working-tree cleanliness boolean |
 | `source_date_epoch` | Deterministic archive epoch (`1704067200`) |
@@ -111,8 +112,13 @@ On a disconnected enclave workstation importing `artifacts/sdk-packages`:
 # 2. Verify archive digests + ML-DSA-87 signature against pinned trusted-root.json
 ckx-verify sdk-package --verify sdk-packages
 
-# 3. Verify unpacked ABI header matches LIBDAGGER_1.1 (0x00010100)
-tar -tzf sdk-packages/ckodex-dagger-sdk-rust-1.0.0-rc.1.tar.gz | grep dagger.h
+# 3. Verify unpacked ABI header matches LIBDAGGER_1.1 (0x00010100) and legal files are bundled
+tar -tzf sdk-packages/ckodex-dagger-sdk-rust-1.0.0-rc.2.tar.gz | grep -E 'dagger\.h|LICENSE|NOTICE'
+
+# 4. Verify repository release signatures with the published SSH allowed_signers file
+ssh-keygen -Y verify -f keys/ckodex-release-allowed-signers -I ckodex-release@ckodex.io -n file -s <artifact>.sig < <artifact>
 ```
+
+Published release signing keys live in [keys/ckodex-release-allowed-signers](../../keys/ckodex-release-allowed-signers) and [keys/ckodex-release.pub](../../keys/ckodex-release.pub).
 
 Reject the bundle immediately if `sdk-package --verify` exits non-zero, `trusted-root.json` does not match the enclave's out-of-band pinned root digest, or `git_tree_clean` is `false` for a production release.

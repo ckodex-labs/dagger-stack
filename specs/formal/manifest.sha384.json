@@ -4,11 +4,11 @@
     "specs/abi/dagger.h": "b501d9d2fe24a28cd098f548d53a89dff26fba973a935a936af7e7e613ec4f585a7c24aa498ff3484efeda3ed414aced",
     "specs/formal/lean/DaggerParity/Spec.lean": "aac8a2bb71d9f1c27abd6b2ad535cdd0b24a7452216000483aafa83539653ce1903c667137db63c703bdac28819866ad",
     "specs/formal/smt/dagger_parity.smt2": "0651b57c19d7d942b873aaabd69e2e4a4cf446b351ea2d44bdc116d23190e3499898356405b52010f44ba3a84362130e",
-    "specs/policy/fips_crypto.rego": "8f6bd2b16824b433d08255c780ae62d18032c5f17a76b4439279dd36f9f2a9e65042cd187e388b828aeb878dec5602c4",
-    "specs/policy/supply_chain.rego": "d63568c879746b781373d490721672c4a3095b8cdd2e15a0a4efad7ce860f3b59e99c154ff6c8ac050062a40f92c484e",
-    "specs/policy/zone_boundaries.rego": "f4f9ecb1deb8816ba16dcd92a6fe4dad92a8ec5d4e44b5d83f0ea50f3fba503aaf4c04e34d60412a182c7d0bc09696f2",
-    "specs/upstream/UPSTREAM_PROVENANCE.json": "8f8d562601f9e8630b149754433e430b092565bb56b242ad6e413adde04ec0424ae838df93220181aa586871d65f0bb6",
-    "specs/upstream/dagger-v1.0.0-beta.32-introspection.json": "156e00c487140f275a0feca52d942bc195fbb5896e41c53496641b764009e014f6970166e25b5f72dc8f9e22171ac48c"
+    "specs/policy/fips_crypto.rego": "22281cacb8eb62f723f79b75a3d5475388ab3aa6b6b27ad3ee71a42a430c6ab2b7823296659a3af6df6eb3c91db408fe",
+    "specs/policy/supply_chain.rego": "e96f777ebe138e62c7272ec705e7db154374c433feeb289847d5f4741774681fc8b813d374966d043f23f848d74e2b1b",
+    "specs/policy/zone_boundaries.rego": "0a2973ac83043976e55baf6659af929849c0539a9183c7de33f265bc5d3f07fc1f104d41982a99e59c937fa454d796cf",
+    "specs/upstream/UPSTREAM_PROVENANCE.json": "c03458e7a2ada73de335b32533a386e9855840e23072076a9c962ad6774b225e289fc0220c2f849ad36b4ca9b8aecf7d",
+    "specs/upstream/dagger-v1.0.0-introspection.json": "9b9fd5b83ba4f3e3529a7f29cb96573f4508eb76561f36e83264ea7651d508678247d02c810a244cca7c2a3d7599a86e"
   },
   "hash_algorithm": "SHA-384",
   "schema": "ckodex.formal.spec-manifest.v1"

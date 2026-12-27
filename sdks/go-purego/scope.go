@@ -792,7 +792,8 @@ type Scope struct {
 	grantedDeps       []DependencySpec
 	children          []*Scope
 	deriveSeq         uint64
-	wg                sync.WaitGroup
+	activeTasks       int
+	quiescentCh       chan struct{}
 	ctx               context.Context
 	cancelCause       context.CancelCauseFunc
 	stopParentWatch   func() bool
@@ -1169,19 +1170,39 @@ func (s *Scope) EvidenceLease(deadline time.Duration) (*EvidenceLease, error) {
 	}, nil
 }
 
+func (s *Scope) beginTask() {
+	s.mu.Lock()
+	if s.activeTasks == 0 {
+		s.quiescentCh = make(chan struct{})
+	}
+	s.activeTasks++
+	s.mu.Unlock()
+}
+
+func (s *Scope) endTask() {
+	s.mu.Lock()
+	s.activeTasks--
+	if s.activeTasks == 0 && s.quiescentCh != nil {
+		close(s.quiescentCh)
+		s.quiescentCh = nil
+	}
+	s.mu.Unlock()
+}
+
 func (s *Scope) waitQuiescent(timeout time.Duration) bool {
 	if timeout <= 0 {
 		return false
 	}
-	done := make(chan struct{})
-	go func() {
-		s.wg.Wait()
-		close(done)
-	}()
+	s.mu.Lock()
+	ch := s.quiescentCh
+	s.mu.Unlock()
+	if ch == nil {
+		return true
+	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case <-done:
+	case <-ch:
 		return true
 	case <-timer.C:
 		return false
@@ -1214,7 +1235,9 @@ func (s *Scope) Shutdown(plan ShutdownPlan, releaseDep func(string)) (*ShutdownR
 		if !s.waitQuiescent(plan.Cancel) {
 			// Phase 4: Abort (hard).
 			s.Cancel(CancelCause{Kind: CauseShutdown, Detail: string(ShutdownAbort)}, CancelHard)
-			_ = s.waitQuiescent(plan.Abort)
+			if !s.waitQuiescent(plan.Abort) {
+				s.emitEvent(ChannelDecision, "I11-I12", "scope.shutdown.abort_quiesce_timeout", fmt.Sprintf("abort quiesce timed out after %s", plan.Abort), false)
+			}
 		}
 	}
 
@@ -1226,7 +1249,9 @@ func (s *Scope) Shutdown(plan ShutdownPlan, releaseDep func(string)) (*ShutdownR
 				ShutdownDeadline: plan.ShutdownDeadline,
 				Finalize:         plan.Finalize,
 			}
-			_, _ = kid.Shutdown(kidPlan, nil)
+			if _, err := kid.Shutdown(kidPlan, nil); err != nil {
+				s.emitEvent(ChannelDecision, "I11", "scope.shutdown.child_error", fmt.Sprintf("child %s shutdown failed: %v", kid.LeaseID(), err), false)
+			}
 		}
 		kidRec := kid.CancelRecord()
 		clean := kidRec == nil || kidRec.EffectiveCause.Kind == CauseShutdown
@@ -1325,8 +1350,8 @@ func (c *Client) ExecuteGraphQLScoped(ctx context.Context, scope *Scope, query s
 		return nil, r, err
 	}
 
-	scope.wg.Add(1)
-	defer scope.wg.Done()
+	scope.beginTask()
+	defer scope.endTask()
 
 	tok, err := c.lib.NewCancelToken()
 	if err != nil {

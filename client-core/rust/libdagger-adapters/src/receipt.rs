@@ -588,6 +588,179 @@ struct JwkEntry {
     alg: String,
     #[serde(default)]
     kid: String,
+    #[serde(default)]
+    n: String,
+}
+
+fn decode_base64url_no_pad(input: &str) -> Result<Vec<u8>, DomainError> {
+    let s = input.trim().trim_end_matches('=');
+    let mut out = Vec::with_capacity((s.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in s.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => {
+                return Err(DomainError::OidcForbidden(
+                    "invalid base64url character in JWK modulus".to_string(),
+                ));
+            }
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1u32 << bits) - 1;
+        }
+    }
+    Ok(out)
+}
+
+fn rsa_jwk_modulus_bits(n_b64url: &str) -> Result<usize, DomainError> {
+    if n_b64url.trim().is_empty() {
+        return Err(DomainError::CryptoPolicyViolation(
+            "RSA JWK entry missing modulus 'n' (minimum 3072 bits required)".to_string(),
+        ));
+    }
+    let bytes = decode_base64url_no_pad(n_b64url)?;
+    let trimmed = match bytes.iter().position(|&b| b != 0) {
+        Some(idx) => &bytes[idx..],
+        None => return Ok(0),
+    };
+    let leading = trimmed[0].leading_zeros() as usize;
+    Ok(trimmed.len() * 8 - leading)
+}
+
+/// Parses an RFC-3339 timestamp (`YYYY-MM-DDTHH:MM:SS[Z|±HH:MM]`) to Unix seconds (UTC).
+pub fn parse_rfc3339_utc_seconds(raw: &str) -> Result<i64, DomainError> {
+    let s = raw.trim();
+    if s.len() < 20 {
+        return Err(DomainError::CryptoPolicyViolation(format!(
+            "invalid RFC-3339 derogation expiry '{s}'"
+        )));
+    }
+    let b = s.as_bytes();
+    if b[4] != b'-'
+        || b[7] != b'-'
+        || (b[10] != b'T' && b[10] != b't')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return Err(DomainError::CryptoPolicyViolation(format!(
+            "invalid RFC-3339 derogation expiry '{s}'"
+        )));
+    }
+    let parse_u = |range: std::ops::Range<usize>| -> Result<i64, DomainError> {
+        s[range].parse::<i64>().map_err(|_| {
+            DomainError::CryptoPolicyViolation(format!("invalid RFC-3339 expiry '{s}'"))
+        })
+    };
+    let year = parse_u(0..4)?;
+    let month = parse_u(5..7)?;
+    let day = parse_u(8..10)?;
+    let hour = parse_u(11..13)?;
+    let minute = parse_u(14..16)?;
+    let second = parse_u(17..19)?;
+    if !(1..=12).contains(&month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return Err(DomainError::CryptoPolicyViolation(format!(
+            "out-of-range RFC-3339 derogation expiry '{s}'"
+        )));
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    };
+    if !(1..=max_day).contains(&day) {
+        return Err(DomainError::CryptoPolicyViolation(format!(
+            "invalid day in RFC-3339 derogation expiry '{s}'"
+        )));
+    }
+    let rest = &s[19..];
+    let rest = if let Some(after_dot) = rest.strip_prefix('.') {
+        let end = after_dot
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(after_dot.len());
+        if end == 0 {
+            return Err(DomainError::CryptoPolicyViolation(format!(
+                "invalid fractional seconds in RFC-3339 expiry '{s}'"
+            )));
+        }
+        &after_dot[end..]
+    } else {
+        rest
+    };
+    let offset_secs: i64 = if rest == "Z" || rest == "z" {
+        0
+    } else if rest.len() == 6
+        && (rest.starts_with('+') || rest.starts_with('-'))
+        && rest.as_bytes()[3] == b':'
+    {
+        let sign = if rest.starts_with('+') { 1i64 } else { -1i64 };
+        let oh = rest[1..3].parse::<i64>().map_err(|_| {
+            DomainError::CryptoPolicyViolation(format!("invalid RFC-3339 tz '{s}'"))
+        })?;
+        let om = rest[4..6].parse::<i64>().map_err(|_| {
+            DomainError::CryptoPolicyViolation(format!("invalid RFC-3339 tz '{s}'"))
+        })?;
+        if oh > 23 || om > 59 {
+            return Err(DomainError::CryptoPolicyViolation(format!(
+                "out-of-range RFC-3339 tz '{s}'"
+            )));
+        }
+        sign * (oh * 3600 + om * 60)
+    } else {
+        return Err(DomainError::CryptoPolicyViolation(format!(
+            "missing timezone offset in RFC-3339 expiry '{s}'"
+        )));
+    };
+    // Howard Hinnant days_from_civil
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let utc_secs = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_secs;
+    Ok(utc_secs)
+}
+
+fn current_unix_s() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn has_valid_unexpired_derogation(d: &serde_json::Value) -> bool {
+    let authority_ok = d
+        .get("authority")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let expiry_ok = d
+        .get("expiry")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|s| parse_rfc3339_utc_seconds(s).ok())
+        .is_some_and(|exp| exp > current_unix_s());
+    d.is_object() && authority_ok && expiry_ok
 }
 
 /// Structured RFC 8615 JWKS validation rejecting 256-bit ECC and requiring approved P-384/RSA>=3072 keys.
@@ -624,7 +797,20 @@ pub fn validate_jwks_structured(raw: &str) -> Result<usize, DomainError> {
         }
         let ok = match k.kty.as_str() {
             "EC" => k.crv == "P-384" && k.alg == "ES384",
-            "RSA" => matches!(k.alg.as_str(), "RS384" | "RS512" | "PS384" | "PS512"),
+            "RSA" => {
+                if !matches!(k.alg.as_str(), "RS384" | "RS512" | "PS384" | "PS512") {
+                    false
+                } else {
+                    let bits = rsa_jwk_modulus_bits(&k.n)?;
+                    if bits < 3072 {
+                        return Err(DomainError::CryptoPolicyViolation(format!(
+                            "RSA JWKS key '{}' modulus is {bits} bits (minimum 3072 required)",
+                            k.kid
+                        )));
+                    }
+                    true
+                }
+            }
             _ => false,
         };
         if !ok {
@@ -888,15 +1074,10 @@ pub fn verify_offline_bundle_and_root_for_profile(
     let trusted_signers = validate_trusted_root_structured(root_str)?;
     let root_doc: TrustedRootDoc = serde_json::from_str(root_str)
         .map_err(|e| DomainError::SlsaUnverified(format!("invalid trusted_root.json: {e}")))?;
-    let has_derogation = root_doc.derogation.as_ref().is_some_and(|d| {
-        d.is_object()
-            && d.get("authority")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty())
-            && d.get("expiry")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty())
-    });
+    let has_derogation = root_doc
+        .derogation
+        .as_ref()
+        .is_some_and(has_valid_unexpired_derogation);
 
     let bundle_str = std::str::from_utf8(bundle_bytes).map_err(|_| {
         DomainError::SlsaUnverified("offline bundle must be valid UTF-8 JSON".to_string())
@@ -1325,5 +1506,42 @@ mod tests {
 
         let valid = r#"{"keys":[{"kid":"k3","kty":"EC","crv":"P-384","alg":"ES384"}]}"#;
         assert!(validate_jwks_structured(valid).is_ok());
+
+        // RSA-2048 (256 bytes = 2048 bits) must fail closed
+        let n_2048 = "w".repeat(342); // 342 base64url chars ~= 256 bytes (2048 bits)
+        let rsa_2048 =
+            format!(r#"{{"keys":[{{"kid":"k4","kty":"RSA","alg":"PS384","n":"{n_2048}"}}]}}"#);
+        assert!(validate_jwks_structured(&rsa_2048).is_err());
+
+        // RSA missing modulus 'n' must fail closed
+        let rsa_missing = r#"{"keys":[{"kid":"k5","kty":"RSA","alg":"RS384"}]}"#;
+        assert!(validate_jwks_structured(rsa_missing).is_err());
+
+        // RSA-3072 (384 bytes = 3072 bits) with MSB set passes modulus check
+        let n_3072 = "w".repeat(512);
+        let rsa_3072 =
+            format!(r#"{{"keys":[{{"kid":"k6","kty":"RSA","alg":"PS384","n":"{n_3072}"}}]}}"#);
+        assert!(validate_jwks_structured(&rsa_3072).is_ok());
+    }
+
+    #[test]
+    fn derogation_expiry_rejects_expired_and_malformed_rfc3339() {
+        assert!(parse_rfc3339_utc_seconds("never").is_err());
+        assert!(parse_rfc3339_utc_seconds("2026-13-01T00:00:00Z").is_err());
+        let expired = serde_json::json!({
+            "authority": "secops",
+            "expiry": "2020-01-01T00:00:00Z"
+        });
+        assert!(!has_valid_unexpired_derogation(&expired));
+        let malformed = serde_json::json!({
+            "authority": "secops",
+            "expiry": "not-a-timestamp"
+        });
+        assert!(!has_valid_unexpired_derogation(&malformed));
+        let future = serde_json::json!({
+            "authority": "secops",
+            "expiry": "2099-12-31T23:59:59Z"
+        });
+        assert!(has_valid_unexpired_derogation(&future));
     }
 }

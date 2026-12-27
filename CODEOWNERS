@@ -26,6 +26,8 @@
 /.github/                  @MChorfa
 /Makefile                  @MChorfa
 /RELEASE_VERSION           @MChorfa
+/rust-toolchain.toml       @MChorfa
+/keys/                     @MChorfa
 /LICENSE                   @MChorfa
 /NOTICE                    @MChorfa
 /SECURITY.md               @MChorfa

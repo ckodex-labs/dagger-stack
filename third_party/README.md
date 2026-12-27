@@ -2,7 +2,7 @@
 
 Populated across the DMZ transfer boundary using six artifact classes:
 
-1. **Container Images & Engine Binaries:** `crane copy --platform linux/amd64,linux/arm64` into Harbor/zot (`registry.internal.corp`); pin CLI binary to exact engine version (`v1.0.0-beta.32` / `v0.21.12`).
+1. **Container Images & Engine Binaries:** `crane copy --platform linux/amd64,linux/arm64` into Harbor/zot (`registry.internal.corp`); pin CLI binary to exact engine version (`v1.0.0`; legacy `v0.21.12` historical reference only).
 2. **Helm Charts:** Mirror `oci://registry.dagger.io/dagger-helm` via `oras copy` / `helm pull` into internal OCI 1.1 registry.
 3. **Audited Git Forks & SDKs:** Internal Git forge locked by immutable commit SHA in `dagger.lock`.
 4. **Committed Bindings & Lockfiles:** `dagger generate` run in staging, committed before air-gap transfer.

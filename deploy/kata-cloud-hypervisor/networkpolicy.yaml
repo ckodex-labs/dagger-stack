@@ -67,7 +67,15 @@ spec:
       ckodex.io/pool: untrusted-sandbox
   policyTypes:
     - Egress
-  egress: []
+  egress:
+    # Restrict untrusted sandbox strictly to internal OTLP collector telemetry
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              ckodex.io/enclave-infra: "true"
+      ports:
+        - protocol: TCP
+          port: 4318
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

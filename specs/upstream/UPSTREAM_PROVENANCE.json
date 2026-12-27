@@ -1,18 +1,18 @@
 {
-  "upstream_tag": "v1.0.0-beta.32",
-  "upstream_commit": "1a5c6d85e7e7eb6382409757a74da0d6b9db3cd3",
-  "cli_archive_sha256": "64e8673bad6ae20eea413f1ad5a19f4c048c2e99942afbe87fa27591b227deb6",
-  "schema_file": "specs/upstream/dagger-v1.0.0-beta.32-introspection.json",
-  "schema_sha384": "156e00c487140f275a0feca52d942bc195fbb5896e41c53496641b764009e014f6970166e25b5f72dc8f9e22171ac48c",
-  "total_types": 149,
-  "types_by_kind": {
-    "ENUM": 30,
-    "OBJECT": 102,
-    "SCALAR": 9,
-    "INPUT_OBJECT": 5,
-    "INTERFACE": 3
-  },
-  "total_fields": 980,
+  "cli_archive_sha256": "6dde9653f8d1427c4a96bdaf9c50df3a1bf09e0058dfa0dc11bcb1cde6314d76",
+  "engine_config_top_keys": [
+    "cacheVolumes",
+    "gc",
+    "logLevel",
+    "registries",
+    "remoteCache",
+    "security",
+    "shutdown",
+    "state",
+    "telemetry"
+  ],
+  "schema_file": "specs/upstream/dagger-v1.0.0-introspection.json",
+  "schema_sha384": "9b9fd5b83ba4f3e3529a7f29cb96573f4508eb76561f36e83264ea7651d508678247d02c810a244cca7c2a3d7599a86e",
   "secret_schemes": [
     "aws+ps",
     "aws+sm",
@@ -26,15 +26,15 @@
     "op",
     "vault"
   ],
-  "engine_config_top_keys": [
-    "cacheVolumes",
-    "gc",
-    "logLevel",
-    "registries",
-    "remoteCache",
-    "security",
-    "shutdown",
-    "state",
-    "telemetry"
-  ]
+  "total_fields": 1034,
+  "total_types": 158,
+  "types_by_kind": {
+    "ENUM": 31,
+    "INPUT_OBJECT": 5,
+    "INTERFACE": 4,
+    "OBJECT": 109,
+    "SCALAR": 9
+  },
+  "upstream_commit": "4392686067f392ae88daab8b8722162fed750a13",
+  "upstream_tag": "v1.0.0"
 }

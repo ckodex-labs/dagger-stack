@@ -4,8 +4,8 @@
 
 | Version | Supported | Assurance Profile |
 | :--- | :--- | :--- |
-| `1.0.0-rc.x` | Yes | CNSA 2.0 Sovereign Strict / FIPS 140-3 CMVP #5314 / SLSA Build L3 + Source L3 |
-| `< 1.0.0-rc.1` | No | Unsupported |
+| `1.0.0-rc.2` | Yes (pre-GA) | CNSA 2.0 Sovereign Strict / FIPS 140-3 CMVP #5314 / SLSA Source L2 Bootstrap (Target: L3) |
+| `<= 1.0.0-rc.1` | No | Superseded — see `CHANGELOG.md` |
 
 ## Reporting a Vulnerability
 
@@ -38,7 +38,9 @@ The repository enforces a five-zone trust architecture defined in [compliance/re
 - **Z3 (`sdks/`, `services/`):** Thin zero-crypto polyglot SDKs and hardened L7 proxies.
 - **Z4 (`ci/`, `deploy/`, `compliance/`, `third_party/`, `docs/`):** Offline CI modules, air-gap manifests, OSCAL 1.2.3 suite, and vendor staging.
 
-Banned primitives (`Ed25519`, `ECDSA-P256`, `X25519`, `X25519MLKEM768`, `TLS 1.2` and older, `ring`, `x-wing`, `libseccomp-sys`) are rejected fail-closed by `deny.toml` and `ckx-verify audit-cnsa2`.
+Banned primitives (`Ed25519`, `ECDSA-P256`, `X25519`, `X25519MLKEM768`, `TLS 1.2` and older, `ring`, `x-wing`, `libseccomp-sys`) are rejected fail-closed by `deny.toml` and `ckx-verify audit-cnsa2` (`cargo tree --locked --edges all --target all`). Note on Cargo lockfiles: `rustls-webpki` declares an optional `ring` feature, so Cargo records `ring@0.17.14` as an unactivated entry in `Cargo.lock`; zero active normal, build, or dev dependency edges reference or compile `ring`.
+
+Release signing public key: [keys/ckodex-release.pub](keys/ckodex-release.pub) and [keys/ckodex-release-allowed-signers](keys/ckodex-release-allowed-signers) (`ecdsa-sha2-nistp384`, fingerprint `SHA256:9UJjg6JAPTjkbvrGIGvOsXkgLbtxG0FgDa2a2SJX4dE`).
 
 ## Reproducible Offline Verification
 

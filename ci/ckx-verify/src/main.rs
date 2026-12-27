@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use ckx_verify::{
     cnsa2_audit, default_repo_root, dmz_stage, evidence_bundle, fips_audit, formal, json_check,
-    manifests, module_catalog, module_package, oscal, publish_audit, sbom_audit, schema,
-    sdk_assurance, slsa, zero_debt,
+    manifests, module_catalog, module_package, oscal, publish_audit, sanity_gates, sbom_audit,
+    schema, sdk_assurance, slsa, zero_debt,
 };
 use serde_json::Value;
 
@@ -45,6 +45,7 @@ fn run() -> Result<(), String> {
             zero_debt::audit(&root)?;
             Ok(())
         }
+        "sanity-gates" => sanity_gates::run(&root),
         "audit-cnsa2" => cnsa2_audit::run(&root),
         "fips-audit" => fips_audit::run(&root),
         "slsa-verify" => slsa::run(&root),

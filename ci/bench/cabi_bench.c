@@ -82,6 +82,7 @@ int main(int argc, char **argv) {
     const char *backend = "unknown";
     size_t warmup = 100;
     size_t n_samples = 1000;
+    bool allow_non_fips_dev = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--lib") == 0 && i + 1 < argc) {
@@ -92,11 +93,13 @@ int main(int argc, char **argv) {
             warmup = (size_t)strtoull(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--samples") == 0 && i + 1 < argc) {
             n_samples = (size_t)strtoull(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--non-fips-dev") == 0) {
+            allow_non_fips_dev = true;
         }
     }
 
     if (!lib_path || n_samples == 0) {
-        fprintf(stderr, "usage: cabi_bench --lib <path> --backend <name> [--warmup N] [--samples M]\n");
+        fprintf(stderr, "usage: cabi_bench --lib <path> --backend <name> [--warmup N] [--samples M] [--non-fips-dev]\n");
         return 1;
     }
 
@@ -133,7 +136,17 @@ int main(int argc, char **argv) {
     memset(&init_opts, 0, sizeof(init_opts));
     init_opts.struct_size = sizeof(init_opts);
     init_opts.crypto_profile = DAGGER_CRYPTO_CNSA2_STRICT;
+#ifdef CKX_BENCH_FIPS
+    init_opts.require_fips_post = true;
+#else
+    if (!allow_non_fips_dev) {
+        fprintf(stderr, "cabi_bench: refusing non-FIPS run without --non-fips-dev (or build with -DCKX_BENCH_FIPS=1)\n");
+        dlclose(lib);
+        return 2;
+    }
+    fprintf(stderr, "WARNING: NON-FIPS DEV BENCHMARK (NOT PRODUCTION ELIGIBLE)\n");
     init_opts.require_fips_post = false;
+#endif
     if (f_init(&init_opts, &err) != 0) {
         fprintf(stderr, "cabi_bench: dagger_init failed\n");
         if (err) f_error_free(err);

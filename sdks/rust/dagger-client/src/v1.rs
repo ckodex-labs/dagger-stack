@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Typed Dagger `v1.0.0-beta.32` fluent builders backed strictly by [`crate::DaggerClient`].
+//! Typed Dagger `v1.0.0` fluent builders backed strictly by [`crate::DaggerClient`].
 //!
 //! Zero direct network or cryptography code exists here: every query is compiled
 //! deterministically to GraphQL and executed through Zone Z2 `libdagger-ffi`.
@@ -27,7 +27,7 @@ impl CacheSharingMode {
     }
 }
 
-/// Merge conflict policy matching Dagger `v1.0.0-beta.32` `ChangesetsMergeConflict`.
+/// Merge conflict policy matching Dagger `v1.0.0` `ChangesetsMergeConflict`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangesetMergeConflict {
     FailEarly,

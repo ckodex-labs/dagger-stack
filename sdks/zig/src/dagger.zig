@@ -6,7 +6,7 @@ const c = std.c;
 
 /// Canonical upstream-parity Zig SDK (builders, Dagger 1.0 schema bindings,
 /// module runtime, secrets URI validator, and querybuilder — never duplicated here).
-pub const sdk = @import("dagger_sdk");
+pub const sdk = @import("sdk_core.zig");
 pub const resilience = @import("resilience.zig");
 
 /// Explicitly zeroizes a caller-owned secret plaintext buffer.
@@ -211,7 +211,7 @@ pub const CancelToken = struct {
         var err: ?*dagger_error_t = null;
         defer dagger_error_free(err);
         if (dagger_cancel_token_new(&tok, &err) != DAGGER_OK) return error.DaggerCancelTokenFailed;
-        return .{ .raw = tok.? };
+        return .{ .raw = tok orelse return error.DaggerCancelTokenFailed };
     }
 
     pub fn cancel(self: *const CancelToken) void {
@@ -245,7 +245,7 @@ pub const CabiSession = struct {
             .allow_private_network_issuer = false,
         };
         if (dagger_client_open(&copts, &cli, &err) != DAGGER_OK) return error.DaggerClientOpenFailed;
-        return .{ .raw = cli.? };
+        return .{ .raw = cli orelse return error.DaggerClientOpenFailed };
     }
 
     pub fn deinit(self: *CabiSession) void {
@@ -273,7 +273,7 @@ pub const CabiSession = struct {
             .plaintext_len = plaintext.len,
         };
         if (dagger_client_set_secret(raw, &sopts, &h, &err) != DAGGER_OK) return error.DaggerSecretFailed;
-        return h.?;
+        return h orelse return error.DaggerSecretFailed;
     }
 
     pub fn executeGraphql(self: *const CabiSession, allocator: std.mem.Allocator, query: []const u8, cancel_tok: ?CancelToken) ![]u8 {
@@ -346,7 +346,7 @@ pub const CabiScope = struct {
         defer dagger_bytes_free(&rcpt);
         if (dagger_scope_boot(opts, &raw, &rcpt, &err) != DAGGER_OK) return error.DaggerScopeBootFailed;
         const json = if (rcpt.data) |d| try allocator.dupe(u8, d[0..rcpt.len]) else try allocator.dupe(u8, "");
-        return .{ .scope = .{ .raw = raw.? }, .receipt_json = json };
+        return .{ .scope = .{ .raw = raw orelse return error.DaggerScopeBootFailed }, .receipt_json = json };
     }
 
     pub fn derive(self: *const CabiScope, opts: *const dagger_scope_derive_options_t) !CabiScope {
@@ -355,7 +355,7 @@ pub const CabiScope = struct {
         var err: ?*dagger_error_t = null;
         defer dagger_error_free(err);
         if (dagger_scope_derive(raw, opts, &child, &err) != DAGGER_OK) return error.DaggerScopeDeriveFailed;
-        return .{ .raw = child.? };
+        return .{ .raw = child orelse return error.DaggerScopeDeriveFailed };
     }
 
     pub fn cancel(self: *const CabiScope, cause: c_int, level: c_int, detail: ?[*:0]const u8) !void {
@@ -417,7 +417,7 @@ fn testTmpPathZ(buf: []u8, comptime fmt: []const u8, args: anytype) ![:0]const u
 
 test "thin zig sdk reuses canonical dagger_sdk and runs over Zone Z2 cabi session" {
     try std.testing.expectEqual(@as(u32, (1 << 16) | (1 << 8)), dagger_abi_version());
-    try std.testing.expectEqualStrings("v1.0.0-beta.32", sdk.core.version.engine_version);
+    try std.testing.expectEqualStrings("v1.0.0", sdk.core.version.engine_version);
     try std.testing.expectEqual(@as(usize, 11), sdk.core.secrets.allowed_secret_schemes.len);
     try std.testing.expect(@hasDecl(sdk.api, "Workspace"));
     try std.testing.expect(@hasDecl(sdk.api, "Changeset"));
@@ -492,18 +492,33 @@ test "thin zig sdk reuses canonical dagger_sdk and runs over Zone Z2 cabi sessio
     tok.cancel();
     try std.testing.expectError(error.DaggerExecuteFailed, session.executeSelection(std.testing.allocator, sel, tok));
 
+    const local_bundle = blk: {
+        if (c.fopen("fixtures/signed-bundle-mldsa87.json", "rb")) |fp| {
+            _ = c.fclose(fp);
+            break :blk true;
+        }
+        break :blk false;
+    };
+    const bundle_path: [*:0]const u8 = if (local_bundle)
+        "fixtures/signed-bundle-mldsa87.json"
+    else
+        "../../specs/conformance/airgap-fixtures/signed-bundle-mldsa87.json";
+    const trusted_root_path: [*:0]const u8 = if (local_bundle)
+        "fixtures/trusted-root.json"
+    else
+        "../../specs/conformance/airgap-fixtures/trusted-root.json";
     try std.testing.expectError(
         error.DaggerVerifyFailed,
         session.verifyArtifact(
             "registry.internal.corp/dagger/engine@sha256:64e8673bad6ae20eea413f1ad5a19f4c048c2e99942afbe87fa27591b227deb6",
             "/nonexistent/bundle.json",
-            "../../specs/conformance/airgap-fixtures/trusted-root.json",
+            trusted_root_path,
         ),
     );
     try session.verifyArtifact(
         "registry.internal.corp/dagger/engine@sha256:64e8673bad6ae20eea413f1ad5a19f4c048c2e99942afbe87fa27591b227deb6",
-        "../../specs/conformance/airgap-fixtures/signed-bundle-mldsa87.json",
-        "../../specs/conformance/airgap-fixtures/trusted-root.json",
+        bundle_path,
+        trusted_root_path,
     );
 
     // LIBDAGGER_1.1: Leased Scope parity check (I9, I10, I1-I3, I6, I11-I12)

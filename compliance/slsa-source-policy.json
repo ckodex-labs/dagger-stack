@@ -2,6 +2,7 @@
   "schema": "ckodex.slsa.source-policy.v1",
   "slsa_source_spec": "1.0",
   "target_level": "SLSA_SOURCE_LEVEL_3",
+  "current_enforced_level": "SLSA_SOURCE_LEVEL_2_BOOTSTRAP",
   "protected_branches": ["main", "release/*"],
   "immutable_tag_patterns": ["v*"],
   "require_signed_commits": true,
@@ -15,7 +16,9 @@
     "ssh-ed25519",
     "ecdsa-sha2-nistp256"
   ],
-  "require_two_party_review": true,
+  "require_two_party_review": false,
+  "require_two_party_review_for_ga": true,
+  "two_party_review_enforced_on_github": false,
   "allow_force_push": false,
   "allow_deletions": false,
   "history_retention_days": 2555,

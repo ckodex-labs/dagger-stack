@@ -70,6 +70,7 @@ pub const CircuitBreaker = struct {
     current_state: CircuitState = .closed,
     consecutive_failures: u32 = 0,
     opened_at_ns: ?u64 = null,
+    half_open_probe_in_flight: bool = false,
 
     pub fn init(failure_threshold: u32, open_cooldown_ns: u64) CircuitBreaker {
         return .{
@@ -95,16 +96,30 @@ pub const CircuitBreaker = struct {
 
     pub fn allowRequest(self: *CircuitBreaker, now_ns: u64) bool {
         self.refreshState(now_ns);
-        return self.current_state == .closed or self.current_state == .half_open;
+        return switch (self.current_state) {
+            .closed => true,
+            .open => false,
+            .half_open => {
+                if (self.half_open_probe_in_flight) return false;
+                self.half_open_probe_in_flight = true;
+                return true;
+            },
+        };
+    }
+
+    pub fn releaseProbe(self: *CircuitBreaker) void {
+        self.half_open_probe_in_flight = false;
     }
 
     pub fn recordSuccess(self: *CircuitBreaker) void {
         self.current_state = .closed;
         self.consecutive_failures = 0;
         self.opened_at_ns = null;
+        self.half_open_probe_in_flight = false;
     }
 
     pub fn recordFailure(self: *CircuitBreaker, now_ns: u64) void {
+        self.half_open_probe_in_flight = false;
         switch (self.current_state) {
             .half_open => {
                 self.current_state = .open;
@@ -177,6 +192,10 @@ test "CircuitBreaker transitions closed -> open -> half_open -> closed" {
 
     try std.testing.expectEqual(CircuitState.half_open, cb.stateAt(1200));
     try std.testing.expect(cb.allowRequest(1200));
+    // Second concurrent probe in half_open must be denied while probe is in flight.
+    try std.testing.expect(!cb.allowRequest(1201));
+    cb.releaseProbe();
+    try std.testing.expect(cb.allowRequest(1202));
 
     // Failure in half_open reopens immediately.
     cb.recordFailure(1250);

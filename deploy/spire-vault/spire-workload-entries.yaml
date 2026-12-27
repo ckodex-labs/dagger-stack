@@ -27,6 +27,7 @@ entries:
     selectors:
       - "k8s:ns:dagger-lb-system"
       - "k8s:sa:dagger-lb"
+      - "k8s:container-name:dagger-lb-rs"
 
   - spiffe_id: "spiffe://ckodex.internal/engines/protected-rw"
     parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
@@ -51,6 +52,7 @@ entries:
     selectors:
       - "k8s:ns:dagger-lb-system"
       - "k8s:sa:dagger-lb"
+      - "k8s:container-name:dagger-lb-rs"
 
   - spiffe_id: "spiffe://ckodex.internal/services/ckx-cas-proxy"
     parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
@@ -59,6 +61,7 @@ entries:
     selectors:
       - "k8s:ns:dagger-lb-system"
       - "k8s:sa:ckx-cas-proxy"
+      - "k8s:container-name:ckx-cas-proxy"
 
   - spiffe_id: "spiffe://ckodex.internal/services/ckx-agent-sandbox"
     parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
@@ -67,6 +70,7 @@ entries:
     selectors:
       - "k8s:ns:dagger-lb-system"
       - "k8s:sa:ckx-agent-sandbox"
+      - "k8s:container-name:ckx-agent-sandbox"
 
   - spiffe_id: "spiffe://ckodex.internal/engines/untrusted-sandbox"
     parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"

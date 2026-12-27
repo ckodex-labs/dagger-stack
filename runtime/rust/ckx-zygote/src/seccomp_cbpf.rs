@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use ckx_container::oci::validation::validate_seccomp_spec;
+use ckx_oci_contract::oci::validation::validate_seccomp_spec;
 use oci_spec::runtime::{Arch, LinuxSeccomp, LinuxSeccompAction};
 
 use crate::ZygoteError;
@@ -394,48 +394,7 @@ pub fn strip_forbidden_seccomp_syscalls(
 /// Builds a default-deny `LinuxSeccomp` profile suitable for `HardenedSpecCache` on Linux
 /// without invoking LGPL `libseccomp-sys`.
 pub fn default_deny_sandbox_seccomp() -> Result<LinuxSeccomp, ZygoteError> {
-    use oci_spec::runtime::{LinuxSeccompBuilder, LinuxSyscallBuilder};
-    let allow = LinuxSyscallBuilder::default()
-        .names(vec![
-            "read".to_owned(),
-            "write".to_owned(),
-            "close".to_owned(),
-            "fstat".to_owned(),
-            "mmap".to_owned(),
-            "mprotect".to_owned(),
-            "munmap".to_owned(),
-            "brk".to_owned(),
-            "rt_sigaction".to_owned(),
-            "rt_sigprocmask".to_owned(),
-            "rt_sigreturn".to_owned(),
-            "execve".to_owned(),
-            "exit".to_owned(),
-            "exit_group".to_owned(),
-            "futex".to_owned(),
-            "getrandom".to_owned(),
-            "openat".to_owned(),
-            "openat2".to_owned(),
-            "newfstatat".to_owned(),
-            "statx".to_owned(),
-            "set_tid_address".to_owned(),
-            "set_robust_list".to_owned(),
-            "prlimit64".to_owned(),
-            "rseq".to_owned(),
-            "clone3".to_owned(),
-            "close_range".to_owned(),
-            "faccessat2".to_owned(),
-            "clock_gettime".to_owned(),
-        ])
-        .action(LinuxSeccompAction::ScmpActAllow)
-        .build()
-        .map_err(|e| ZygoteError::InvalidEnvelope(e.to_string()))?;
-    LinuxSeccompBuilder::default()
-        .default_action(LinuxSeccompAction::ScmpActErrno)
-        .default_errno_ret(1u32)
-        .architectures(vec![Arch::ScmpArchNative])
-        .syscalls(vec![allow])
-        .build()
-        .map_err(|e| ZygoteError::InvalidEnvelope(e.to_string()))
+    ckx_oci_contract::oci::default_deny_sandbox_seccomp().map_err(ZygoteError::from)
 }
 
 /// Compiles a validated OCI [`LinuxSeccomp`] profile into verified Linux cBPF instructions.

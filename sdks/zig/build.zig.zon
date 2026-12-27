@@ -1,14 +1,11 @@
 .{
     .name = .dagger_zig_sdk,
-    .version = "0.1.0",
+    .version = "1.0.0-rc.2",
     .fingerprint = 0x85ce1c3b7efebae8,
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
         .libdagger_zig = .{
             .path = "../../client-core/zig/libdagger-zig",
-        },
-        .dagger_sdk = .{
-            .path = "../../../ckodex-dagger-sdk-zig/dagger.zig/sdk/lib",
         },
     },
     .paths = .{

@@ -178,7 +178,16 @@ fn run_server(args: impl Iterator<Item = String>) -> Result<(), String> {
     let backend: Arc<dyn SandboxExecBackend> = if use_mock {
         Arc::new(DeterministicMockBackend::new())
     } else if let Some(ep) = dagger_endpoint {
-        let token = std::env::var("DAGGER_SESSION_TOKEN").unwrap_or_default();
+        let token = std::env::var("DAGGER_SESSION_TOKEN")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if (ep.starts_with("http://") || ep.starts_with("https://")) && token.is_empty() {
+            return Err(
+                "DAGGER_SESSION_TOKEN is required and must be non-empty for HTTP(S) --dagger-endpoint"
+                    .to_string(),
+            );
+        }
         Arc::new(DaggerGraphQlBackend::new(ep, token))
     } else if let (Ok(port), Ok(token)) = (
         std::env::var("DAGGER_SESSION_PORT"),
