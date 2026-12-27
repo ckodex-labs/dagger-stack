@@ -3,7 +3,7 @@
     "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7cf001",
     "metadata": {
       "title": "ckodex-dagger-platform Security Assessment Results",
-      "last-modified": "2026-12-26T19:00:00-05:00",
+      "last-modified": "2026-12-26T22:00:00-05:00",
       "version": "1.0.0-rc.2",
       "oscal-version": "1.2.3"
     },
@@ -16,7 +16,7 @@
         "title": "Deep Security Assessment + FIPS 140-3 + SLSA Build L3 (Source L2 Bootstrap) + 7-SDK Verification",
         "description": "Consolidated automated and bare-metal verification results. Active derogations remain truthfully marked not-satisfied.",
         "start": "2026-12-23T00:00:00Z",
-        "end": "2026-12-26T19:00:00-05:00",
+        "end": "2026-12-26T22:00:00-05:00",
         "reviewed-controls": {
           "control-selections": [{ "include-all": {} }]
         },
@@ -24,7 +24,7 @@
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001",
             "title": "Formal Proofs, Policy & Zero-Debt Gates",
-            "description": "Lean 4 37/37 theorems (0 forbidden axioms), Z3 10/10 unsat, OPA 19/19 (default-deny), negative-tamper 3/3, audit-cnsa2 0 banned deps/primitives, zero-debt 0 violations across 171+ files.",
+            "description": "Lean 4 56/56 theorems (0 forbidden axioms), Z3 12/12 unsat, OPA 27/27 (default-deny), negative-tamper 3/3, audit-cnsa2 0 banned deps/primitives, zero-debt 0 violations across 212+ files.",
             "methods": ["TEST"],
             "collected": "2026-12-23T16:30:00-05:00"
           },
@@ -45,7 +45,7 @@
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1004",
             "title": "Bare-Metal Linux Runtime Stress Proof",
-            "description": "Tiers 1-4 passed on kernel 7.0.0-44-generic with live engine:v1.0.0-beta.32 and ckx-dagger-shim (CapEff=0, NoNewPrivs=1, Seccomp=2, Dagger-in-Dagger blocked, 64/64 MLKEM1024 mTLS, 84/84 ML-DSA-87 receipts) (historical RC1 baseline on v1.0.0-beta.32; v1.0.0 GA bare-metal Linux re-qualification pending).",
+            "description": "Tiers 1-4 passed on kernel 7.0.0-44-generic with live engine:v1.0.0-beta.32 and ckx-dagger-shim (CapEff=0, NoNewPrivs=1, Seccomp=2, Dagger-in-Dagger blocked, 64/64 MLKEM1024 mTLS, 84/84 ML-DSA-87 receipts) (historical 2026-12-22 RC1 baseline on v1.0.0-beta.32; GA v1.0.0 bare-metal Linux re-qualification tracked under POAM-2026-05).",
             "methods": ["TEST"],
             "collected": "2026-12-22T22:53:00-05:00"
           }
@@ -53,7 +53,7 @@
         "risks": [
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2001",
-            "title": "DER-2026-01: Transitional X.509/OIDC ECDSA-P384 / RSA>=3072 Derogation",
+            "title": "POAM-2026-01 (DER-2026-01): Transitional X.509/OIDC ECDSA-P384 / RSA>=3072 Derogation",
             "description": "Native ML-DSA-87 X.509 certificate OID verification is not yet universally available in AWS-LC FIPS #5314 or external IdPs. Compensated by ECDSA-P384-SHA384/RSA>=3072 roots in offline HSM, ML-DSA-87 dual-signed receipts, and TLS 1.3 + MLKEM1024/SecP384r1MLKEM1024 KEX. Expires 2027-12-31.",
             "statement": "Transitional X.509 authentication relies on P-384/RSA>=3072 until native ML-DSA-87 X.509 GA.",
             "status": "open"
@@ -78,6 +78,13 @@
             "description": "Container images and CI lockfiles are pinned to immutable @sha256 digests; live registry-side ML-DSA-87 admission signature enforcement remains pending operator registry integration.",
             "statement": "Track live registry-side ML-DSA-87 image signature enforcement until deployed and verified in the target enclave.",
             "status": "open"
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2005",
+            "title": "POAM-2026-05: GA v1.0.0 Bare-Metal Linux Re-Qualification",
+            "description": "Historical bare-metal Linux Tiers 1-4 stress evidence was collected on 2026-12-22 against engine:v1.0.0-beta.32 and requires refresh on GA v1.0.0.",
+            "statement": "Track GA v1.0.0 bare-metal Linux re-qualification until executed and verified with ckx-dagger-shim.",
+            "status": "open"
           }
         ],
         "findings": [
@@ -94,7 +101,7 @@
           },
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3002",
-            "title": "DER-2026-01: Native ML-DSA-87 X.509 & CMVP Boundary Tracking",
+            "title": "POAM-2026-01 (DER-2026-01): Native ML-DSA-87 X.509 & CMVP Boundary Tracking",
             "description": "Truthfully retained as not-satisfied (derogations never rewrite FAIL -> PASS). Mitigated by documented compensating controls and tracked in POAM-2026-01..03.",
             "target": { "type": "objective-id", "target-id": "sc-13_obj", "status": { "state": "not-satisfied" } },
             "related-observations": [
@@ -116,6 +123,18 @@
             ],
             "related-risks": [
               { "risk-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2004" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3004",
+            "title": "POAM-2026-01 (DER-2026-01): Native ML-DSA-87 X.509 Key Establishment & Custody (sc-12)",
+            "description": "Retained as not-satisfied to match SSP sc-12=partial until native ML-DSA-87 X.509 certificate OIDs replace transitional ECDSA-P384/RSA>=3072 roots under POAM-2026-01 (DER-2026-01).",
+            "target": { "type": "objective-id", "target-id": "sc-12_obj", "status": { "state": "not-satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1003" }
+            ],
+            "related-risks": [
+              { "risk-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2001" }
             ]
           }
         ]

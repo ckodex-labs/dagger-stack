@@ -19,3 +19,4 @@ libdagger-adapters = { path = "../../client-core/rust/libdagger-adapters" }
 libdagger-domain = { path = "../../client-core/rust/libdagger-domain" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+zeroize = "1.9.2"

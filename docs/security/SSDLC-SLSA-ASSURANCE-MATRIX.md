@@ -44,13 +44,14 @@ This document maps the repository's concrete controls, files, and offline verifi
 - **Time-Tampering & Replay Protection:** `libdagger-domain::time_guard` (`UtcTimestamp`, `ClockGuard`, bounded canonical `RCv1` `ReplayCache`) and `libdagger-adapters::time_guard` (`Cnsa2TimestampVerifier` with `ML-DSA-87` + constant-time `HMAC-SHA384`, authenticated snapshot round-tripping), wired live into `ckodex-gate --self-check` and `make dogfood-ci` (`TIME-TAMPER-*` drills).
 - **Datetime Hygiene:** `jiff 1.1` mandatory across Rust workspaces; `cargo-deny` runs with zero advisory exceptions (`ignore = []`) and permanently bans `chrono`, `chrono-tz`, `time-tz`, and `temporal`.
 - **Zero-Secret & Zero-Leak Hygiene:** `gitleaks` hook and `publish-audit` scan enforcing zero committed secrets and zero personal workstation paths.
-- **Air-Gap Transfer & Zero-Cache Verification:** `make airgap-bundle` stages offline vendors (`--standalone-only` supported for sibling-free 12-workspace builds), verifies `SHA384SUMS`, and proves zero-cache Rust/Go/C# builds with empty `CARGO_HOME`/`GOMODCACHE`/`NUGET_PACKAGES`; `sdks/csharp/NuGet.Config` clears NuGet feeds, and workflows use `vars.CKX_TOOLCHAIN_REGISTRY` with immutable `@sha256` pins. See [AIRGAP-TRANSFER-RUNBOOK.md](AIRGAP-TRANSFER-RUNBOOK.md).
+- **Air-Gap Transfer & Zero-Cache Verification:** `make airgap-bundle` stages offline vendors (`--standalone-only` stages the 11 host/SDK/service/CI workspaces excluding Linux-only `runtime/rust`), verifies `SHA384SUMS`, and proves zero-cache Rust/Go/C# builds with empty `CARGO_HOME`/`GOMODCACHE`/`NUGET_PACKAGES`; `sdks/csharp/NuGet.Config` clears NuGet feeds, and workflows use `vars.CKX_TOOLCHAIN_REGISTRY` with immutable `@sha256` pins. See [AIRGAP-TRANSFER-RUNBOOK.md](AIRGAP-TRANSFER-RUNBOOK.md).
 
 ## 5. Truthful Open POA&M & Derogation Register
 
 | ID | Scope | Expiry | Status |
 | :--- | :--- | :--- | :--- |
-| **`DER-2026-01`** | Transitional X.509 (`ECDSA-P384-SHA384` / `RSA >= 3072`) interoperability pending native `ML-DSA-87` X.509 OIDs | `2027-12-31` | Open (compensating controls active) |
+| **`POAM-2026-01` (`DER-2026-01`)** | Transitional X.509 (`ECDSA-P384-SHA384` / `RSA >= 3072`) interoperability pending native `ML-DSA-87` X.509 OIDs | `2027-12-31` | Open (compensating controls active) |
 | **`POAM-2026-02`** | Migration of `ML-DSA-87` signer backend to CMVP-validated AWS-LC FIPS provider once GA | `2027-09-30` | Open |
 | **`POAM-2026-03`** | Configured OpenSSL FIPS provider rollout in Zig enclave container images | `2027-03-31` | Open |
 | **`POAM-2026-04`** | Live enclave registry-side `ML-DSA-87` image signature enforcement (`CM-14`) | `2027-06-30` | Open |
+| **`POAM-2026-05`** | Bare-metal Linux runtime re-qualification against official Dagger `v1.0.0` GA (historical RC1 proof ran on `v1.0.0-beta.32`) | Pre-GA | Open |

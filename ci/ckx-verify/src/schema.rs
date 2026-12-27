@@ -738,6 +738,9 @@ fn fetch_text_https(root: &Path, url: &str) -> Result<String, String> {
     run_cmd_checked(
         "curl",
         &[
+            "--proto",
+            "=https",
+            "--tlsv1.3",
             "-fsSL",
             "--max-time",
             "30",
@@ -923,7 +926,17 @@ pub fn parity_sync(
         let url = format!("{DL_BASE}/{ver_no_v}/{tar_name}");
         run_cmd_checked(
             "curl",
-            &["-fsSL", "--max-time", "120", "-o", &tar_str, &url],
+            &[
+                "--proto",
+                "=https",
+                "--tlsv1.3",
+                "-fsSL",
+                "--max-time",
+                "120",
+                "-o",
+                &tar_str,
+                &url,
+            ],
             root,
             &[],
         )?;
@@ -1043,27 +1056,26 @@ pub fn parity_sync(
         // Regenerate all 6 Go CI module bindings with the new provenance stamp before formal checks.
         for mod_name in crate::CI_MODULES {
             let out_dir = format!("ci/modules/{mod_name}");
-            run_cmd_checked(
-                "cargo",
-                &[
-                    "run",
-                    "--locked",
-                    "--quiet",
-                    "--manifest-path",
-                    "client-core/codegen/dagger-cabi-gen/Cargo.toml",
-                    "--",
-                    "--emit-go-module",
-                    &new_schema_rel,
-                    "--module",
-                    mod_name,
-                    "--out-dir",
-                    &out_dir,
-                    "--provenance",
-                    "specs/upstream/UPSTREAM_PROVENANCE.json",
-                ],
-                root,
-                &[],
-            )?;
+            let mut gen_args = vec!["run"];
+            if crate::cargo_offline_enabled() {
+                gen_args.push("--offline");
+            }
+            gen_args.extend([
+                "--locked",
+                "--quiet",
+                "--manifest-path",
+                "client-core/codegen/dagger-cabi-gen/Cargo.toml",
+                "--",
+                "--emit-go-module",
+                &new_schema_rel,
+                "--module",
+                mod_name,
+                "--out-dir",
+                &out_dir,
+                "--provenance",
+                "specs/upstream/UPSTREAM_PROVENANCE.json",
+            ]);
+            run_cmd_checked("cargo", &gen_args, root, &[])?;
             let gen_a = format!("{out_dir}/dagger.gen.go");
             let gen_b = format!("{out_dir}/internal/dagger/dagger.gen.go");
             run_cmd_checked("gofmt", &["-w", &gen_a, &gen_b], root, &[])?;

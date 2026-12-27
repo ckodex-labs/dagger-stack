@@ -22,6 +22,7 @@ struct dagger_handle {
 struct dagger_query_builder {
     char buffer[2048];
     size_t len;
+    size_t depth;
 };
 
 struct dagger_client {
@@ -273,12 +274,16 @@ dagger_status_t dagger_client_set_secret(
         return DAGGER_ERR_UNKNOWN_FLAGS;
     }
     if (!valid_secret_scheme(opts->provider_uri)) {
-        set_err(err_out, "dagger_client_set_secret: URI must use one of the 10 Dagger 1.0 <provider>:// schemes");
+        set_err(err_out, "dagger_client_set_secret: URI must use one of the 11 Dagger 1.0 <provider>:// schemes");
         return DAGGER_ERR_SECRET_URI_INVALID;
     }
     if (opts->plaintext_len > DAGGER_SECRET_MAX_BYTES) {
         set_err(err_out, "dagger_client_set_secret: secret exceeds 128000 byte limit");
         return DAGGER_ERR_SECRET_TOO_LARGE;
+    }
+    if (!opts->plaintext && opts->plaintext_len > 0U) {
+        set_err(err_out, "dagger_client_set_secret: NULL plaintext with non-zero plaintext_len");
+        return DAGGER_ERR_INVALID_ARG;
     }
     dagger_handle_t *h = calloc(1, sizeof(*h));
     if (!h) {
@@ -308,6 +313,7 @@ dagger_status_t dagger_query_builder_new(
     }
     b->buffer[0] = '{';
     b->len = 1U;
+    b->depth = 1U;
     *builder_out = b;
     return DAGGER_OK;
 }
@@ -324,18 +330,23 @@ dagger_status_t dagger_query_builder_select(
         set_err(err_out, "dagger_query_builder_select: invalid argument");
         return DAGGER_ERR_INVALID_ARG;
     }
+    bool nested = builder->len > 1U;
     int written = snprintf(
         builder->buffer + builder->len,
         sizeof(builder->buffer) - builder->len,
         "%s%s",
-        builder->len > 1U ? "{" : "",
+        nested ? "{" : "",
         field_name
     );
     if (written < 0 || (size_t)written >= sizeof(builder->buffer) - builder->len) {
+        builder->buffer[builder->len] = '\0';
         set_err(err_out, "dagger_query_builder_select: query buffer overflow");
         return DAGGER_ERR_INTERNAL;
     }
     builder->len += (size_t)written;
+    if (nested) {
+        builder->depth++;
+    }
     return DAGGER_OK;
 }
 
@@ -348,18 +359,60 @@ dagger_status_t dagger_query_builder_arg_str(
     if (err_out) {
         *err_out = NULL;
     }
-    if (!builder || !arg_name || !arg_value) {
+    if (!builder || !arg_name || arg_name[0] == '\0' || !arg_value) {
         set_err(err_out, "dagger_query_builder_arg_str: invalid argument");
         return DAGGER_ERR_INVALID_ARG;
     }
+    char esc[1024];
+    size_t elen = 0U;
+    for (const char *p = arg_value; *p != '\0'; ++p) {
+        unsigned char ch = (unsigned char)*p;
+        const char *rep = NULL;
+        size_t rlen = 0U;
+        if (ch == '\\') {
+            rep = "\\\\";
+            rlen = 2U;
+        } else if (ch == '"') {
+            rep = "\\\"";
+            rlen = 2U;
+        } else if (ch == '\n') {
+            rep = "\\n";
+            rlen = 2U;
+        } else if (ch == '\r') {
+            rep = "\\r";
+            rlen = 2U;
+        } else if (ch == '\t') {
+            rep = "\\t";
+            rlen = 2U;
+        } else if (ch < 0x20U || ch == 0x7fU) {
+            set_err(err_out, "dagger_query_builder_arg_str: control byte rejected");
+            return DAGGER_ERR_INVALID_ARG;
+        } else {
+            if (elen + 1U >= sizeof(esc)) {
+                set_err(err_out, "dagger_query_builder_arg_str: escaped argument too large");
+                return DAGGER_ERR_INTERNAL;
+            }
+            esc[elen++] = (char)ch;
+            continue;
+        }
+        if (elen + rlen >= sizeof(esc)) {
+            set_err(err_out, "dagger_query_builder_arg_str: escaped argument too large");
+            return DAGGER_ERR_INTERNAL;
+        }
+        memcpy(esc + elen, rep, rlen);
+        elen += rlen;
+    }
+    esc[elen] = '\0';
+
     int written = snprintf(
         builder->buffer + builder->len,
         sizeof(builder->buffer) - builder->len,
         "(%s:\"%s\")",
         arg_name,
-        arg_value
+        esc
     );
     if (written < 0 || (size_t)written >= sizeof(builder->buffer) - builder->len) {
+        builder->buffer[builder->len] = '\0';
         set_err(err_out, "dagger_query_builder_arg_str: query buffer overflow");
         return DAGGER_ERR_INTERNAL;
     }
@@ -379,16 +432,21 @@ dagger_status_t dagger_query_builder_build(
         set_err(err_out, "dagger_query_builder_build: NULL argument");
         return DAGGER_ERR_INVALID_ARG;
     }
-    size_t extra = 2U;
+    if (builder->depth == 0U) {
+        set_err(err_out, "dagger_query_builder_build: invalid nesting depth");
+        return DAGGER_ERR_INTERNAL;
+    }
+    size_t extra = builder->depth;
     uint8_t *out = malloc(builder->len + extra + 1U);
     if (!out) {
         set_err(err_out, "dagger_query_builder_build: out of memory");
         return DAGGER_ERR_INTERNAL;
     }
     memcpy(out, builder->buffer, builder->len);
-    out[builder->len] = '}';
-    out[builder->len + 1U] = '}';
-    out[builder->len + 2U] = '\0';
+    for (size_t i = 0U; i < extra; ++i) {
+        out[builder->len + i] = '}';
+    }
+    out[builder->len + extra] = '\0';
     graphql_out->data = out;
     graphql_out->len = builder->len + extra;
     return DAGGER_OK;
@@ -468,6 +526,7 @@ dagger_status_t dagger_eval_async(
         return DAGGER_ERR_INVALID_ARG;
     }
     if (cancel_token && cancel_token->cancelled) {
+        set_err(err_out, "dagger_eval_async: cancelled");
         if (on_complete) {
             dagger_bytes_t empty = {NULL, 0U};
             on_complete(userdata, DAGGER_ERR_CANCELLED, empty, NULL);
@@ -485,21 +544,39 @@ dagger_status_t dagger_eval_async(
         set_err(err_out, "dagger_eval_async: out of memory");
         return DAGGER_ERR_INTERNAL;
     }
+    uint8_t *cb_buf = NULL;
+    if (on_complete) {
+        cb_buf = malloc(len + 1U);
+        if (!cb_buf) {
+            free(ev_buf);
+            set_err(err_out, "dagger_eval_async: out of memory");
+            return DAGGER_ERR_INTERNAL;
+        }
+        memcpy(cb_buf, async_json, len + 1U);
+    }
     memcpy(ev_buf, async_json, len + 1U);
+
+    const uint8_t wake = 1U;
+    if (write(client->pipe_fds[1], &wake, 1U) != 1) {
+        free(cb_buf);
+        free(ev_buf);
+        set_err(err_out, "dagger_eval_async: failed signaling poll fd");
+        return DAGGER_ERR_IO;
+    }
+
+    if (client->has_pending_event) {
+        dagger_bytes_free(&client->pending_event.payload);
+    }
     client->pending_event.request_id = client->next_request_id++;
     client->pending_event.status = DAGGER_OK;
     client->pending_event.payload.data = ev_buf;
     client->pending_event.payload.len = len;
     client->has_pending_event = true;
 
-    const uint8_t wake = 1U;
-    if (write(client->pipe_fds[1], &wake, 1U) != 1) {
-        set_err(err_out, "dagger_eval_async: failed signaling poll fd");
-        return DAGGER_ERR_IO;
-    }
     if (on_complete) {
-        dagger_bytes_t res = {ev_buf, len};
+        dagger_bytes_t res = {cb_buf, len};
         on_complete(userdata, DAGGER_OK, res, NULL);
+        free(cb_buf);
     }
     return DAGGER_OK;
 }
@@ -669,6 +746,14 @@ static uint8_t stub_cause_rank(dagger_cancel_cause_t c) {
     }
 }
 
+static bool checked_add_u64(uint64_t *acc, uint64_t v) {
+    if (v > UINT64_MAX - *acc) {
+        return false;
+    }
+    *acc += v;
+    return true;
+}
+
 static dagger_bytes_t stub_alloc_str(const char *s) {
     size_t len = strlen(s);
     uint8_t *buf = malloc(len + 1U);
@@ -740,6 +825,10 @@ dagger_status_t dagger_scope_boot(
             *receipt_json_out = stub_alloc_str(
                 "{\"receipt_kind\":\"init_failed\",\"algorithm\":\"ML-DSA-87\",\"reason\":\"I9 quarantine gate\"}"
             );
+            if (!receipt_json_out->data) {
+                set_err(err_out, "dagger_scope_boot: out of memory");
+                return DAGGER_ERR_INTERNAL;
+            }
         }
         set_err(err_out, "I9: quarantine requires valid ML-DSA-87 reset evidence");
         return rc;
@@ -748,6 +837,16 @@ dagger_status_t dagger_scope_boot(
     if (!s) {
         set_err(err_out, "dagger_scope_boot: out of memory");
         return DAGGER_ERR_INTERNAL;
+    }
+    if (receipt_json_out) {
+        *receipt_json_out = stub_alloc_str(
+            "{\"receipt_kind\":\"readiness\",\"algorithm\":\"ML-DSA-87\"}"
+        );
+        if (!receipt_json_out->data) {
+            free(s);
+            set_err(err_out, "dagger_scope_boot: out of memory");
+            return DAGGER_ERR_INTERNAL;
+        }
     }
     s->refs = 1;
     strncpy(s->lease_id, opts->lease_id, sizeof(s->lease_id) - 1U);
@@ -763,11 +862,6 @@ dagger_status_t dagger_scope_boot(
     s->budget_branches = opts->budget_branches ? opts->budget_branches : 8U;
     s->allowed_pool = opts->allowed_pool;
     s->allow_network = opts->allow_network;
-    if (receipt_json_out) {
-        *receipt_json_out = stub_alloc_str(
-            "{\"receipt_kind\":\"readiness\",\"algorithm\":\"ML-DSA-87\"}"
-        );
-    }
     *scope_out = s;
     return DAGGER_OK;
 }
@@ -796,11 +890,22 @@ dagger_status_t dagger_scope_derive(
         set_err(err_out, "I4: parent not serving");
         return DAGGER_ERR_SCOPE_DRAINING;
     }
+    if (!opts->child_lease_id || opts->child_lease_id[0] == '\0' ||
+        !opts->child_scope_urn || opts->child_scope_urn[0] == '\0') {
+        set_err(err_out, "dagger_scope_derive: child_lease_id and child_scope_urn required");
+        return DAGGER_ERR_INVALID_ARG;
+    }
+    if (opts->allowed_pool != DAGGER_POOL_ISOLATED_PR_RO &&
+        opts->allowed_pool != DAGGER_POOL_PROTECTED_RW) {
+        set_err(err_out, "dagger_scope_derive: invalid allowed_pool");
+        return DAGGER_ERR_INVALID_ARG;
+    }
     if (opts->allowed_pool > parent->allowed_pool || (opts->allow_network && !parent->allow_network)) {
         set_err(err_out, "I1: authority escalation");
         return DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION;
     }
-    if (opts->deadline_ms > parent->deadline_remaining_ms) {
+    if (opts->deadline_ms > parent->deadline_remaining_ms ||
+        opts->evidence_deadline_ms > parent->evidence_deadline_ms) {
         set_err(err_out, "I2: deadline extension");
         return DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION;
     }
@@ -813,10 +918,14 @@ dagger_status_t dagger_scope_derive(
         return DAGGER_ERR_SCOPE_BUDGET_EXHAUSTED;
     }
     if (parent->child_count >= 16U) {
+        set_err(err_out, "dagger_scope_derive: stub child capacity reached");
         return DAGGER_ERR_INTERNAL;
     }
     dagger_scope_t *ch = calloc(1, sizeof(*ch));
-    if (!ch) return DAGGER_ERR_INTERNAL;
+    if (!ch) {
+        set_err(err_out, "dagger_scope_derive: out of memory");
+        return DAGGER_ERR_INTERNAL;
+    }
     ch->refs = 2; /* parent + caller */
     strncpy(ch->lease_id, opts->child_lease_id ? opts->child_lease_id : "", sizeof(ch->lease_id) - 1U);
     strncpy(ch->scope_urn, opts->child_scope_urn ? opts->child_scope_urn : "", sizeof(ch->scope_urn) - 1U);
@@ -852,6 +961,7 @@ dagger_status_t dagger_scope_cancel(
     (void)detail;
     if (err_out) *err_out = NULL;
     if (!scope || (int)cause < 1 || (int)cause > 7 || (int)level < 1 || (int)level > 2) {
+        set_err(err_out, "dagger_scope_cancel: invalid argument");
         return DAGGER_ERR_INVALID_ARG;
     }
     if (!scope->cancelled) {
@@ -883,7 +993,10 @@ dagger_status_t dagger_scope_heartbeat(
     dagger_error_t **err_out
 ) {
     if (err_out) *err_out = NULL;
-    if (!scope) return DAGGER_ERR_INVALID_ARG;
+    if (!scope) {
+        set_err(err_out, "dagger_scope_heartbeat: NULL scope");
+        return DAGGER_ERR_INVALID_ARG;
+    }
     if (acked) {
         scope->heartbeat_missed = 0U;
     } else {
@@ -904,7 +1017,10 @@ dagger_status_t dagger_scope_status(
     dagger_error_t **err_out
 ) {
     if (err_out) *err_out = NULL;
-    if (!scope || !status_out) return DAGGER_ERR_INVALID_ARG;
+    if (!scope || !status_out) {
+        set_err(err_out, "dagger_scope_status: NULL argument");
+        return DAGGER_ERR_INVALID_ARG;
+    }
     memset(status_out, 0, sizeof(*status_out));
     status_out->phase = scope->phase;
     status_out->first_cause = scope->first_cause;
@@ -926,10 +1042,17 @@ dagger_status_t dagger_scope_export_observability(
     dagger_error_t **err_out
 ) {
     if (err_out) *err_out = NULL;
-    if (!scope || !json_out) return DAGGER_ERR_INVALID_ARG;
+    if (!scope || !json_out) {
+        set_err(err_out, "dagger_scope_export_observability: NULL argument");
+        return DAGGER_ERR_INVALID_ARG;
+    }
     *json_out = stub_alloc_str(
         "{\"channels\":[\"telemetry\",\"execution\",\"decision\",\"evidence\"],\"events\":[]}"
     );
+    if (!json_out->data) {
+        set_err(err_out, "dagger_scope_export_observability: out of memory");
+        return DAGGER_ERR_INTERNAL;
+    }
     return DAGGER_OK;
 }
 
@@ -946,6 +1069,7 @@ dagger_status_t dagger_execute_graphql_scoped(
     if (response_out) { response_out->data = NULL; response_out->len = 0U; }
     if (cancel_receipt_out) { cancel_receipt_out->data = NULL; cancel_receipt_out->len = 0U; }
     if (!client || !scope || !graphql_query || query_len == 0U || !response_out) {
+        set_err(err_out, "dagger_execute_graphql_scoped: invalid argument");
         return DAGGER_ERR_INVALID_ARG;
     }
     if (scope->cancelled || scope->deadline_remaining_ms == 0U) {
@@ -953,11 +1077,19 @@ dagger_status_t dagger_execute_graphql_scoped(
             *cancel_receipt_out = stub_alloc_str(
                 "{\"receipt_kind\":\"cancelled_action\",\"algorithm\":\"ML-DSA-87\"}"
             );
+            if (!cancel_receipt_out->data) {
+                set_err(err_out, "dagger_execute_graphql_scoped: out of memory");
+                return DAGGER_ERR_INTERNAL;
+            }
         }
         set_err(err_out, "dagger_execute_graphql_scoped: scope cancelled");
         return DAGGER_ERR_CANCELLED;
     }
     *response_out = stub_alloc_str("{\"data\":{\"status\":\"stub-scoped-ok\"}}");
+    if (!response_out->data) {
+        set_err(err_out, "dagger_execute_graphql_scoped: out of memory");
+        return DAGGER_ERR_INTERNAL;
+    }
     return DAGGER_OK;
 }
 
@@ -969,11 +1101,26 @@ dagger_status_t dagger_scope_shutdown(
 ) {
     if (err_out) *err_out = NULL;
     if (receipt_json_out) { receipt_json_out->data = NULL; receipt_json_out->len = 0U; }
-    if (!scope || !opts) return DAGGER_ERR_INVALID_ARG;
-    if (opts->struct_size != sizeof(*opts)) return DAGGER_ERR_STRUCT_SIZE;
-    if (opts->flags != 0U) return DAGGER_ERR_UNKNOWN_FLAGS;
-    uint64_t sum = opts->settle_ms + opts->cancel_ms + opts->abort_ms + opts->finalize_ms + opts->release_ms;
-    if (opts->finalize_ms == 0U || sum < opts->settle_ms || sum > opts->shutdown_deadline_ms) {
+    if (!scope || !opts) {
+        set_err(err_out, "dagger_scope_shutdown: NULL argument");
+        return DAGGER_ERR_INVALID_ARG;
+    }
+    if (opts->struct_size != sizeof(*opts)) {
+        set_err(err_out, "dagger_scope_shutdown: struct_size mismatch");
+        return DAGGER_ERR_STRUCT_SIZE;
+    }
+    if (opts->flags != 0U) {
+        set_err(err_out, "dagger_scope_shutdown: unknown flags");
+        return DAGGER_ERR_UNKNOWN_FLAGS;
+    }
+    uint64_t sum = 0U;
+    bool no_overflow =
+        checked_add_u64(&sum, opts->settle_ms) &&
+        checked_add_u64(&sum, opts->cancel_ms) &&
+        checked_add_u64(&sum, opts->abort_ms) &&
+        checked_add_u64(&sum, opts->finalize_ms) &&
+        checked_add_u64(&sum, opts->release_ms);
+    if (opts->shutdown_deadline_ms == 0U || opts->finalize_ms == 0U || !no_overflow || sum > opts->shutdown_deadline_ms) {
         set_err(err_out, "I12: invalid shutdown plan");
         return DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION;
     }
@@ -988,6 +1135,10 @@ dagger_status_t dagger_scope_shutdown(
         *receipt_json_out = stub_alloc_str(
             "{\"receipt_kind\":\"shutdown\",\"algorithm\":\"ML-DSA-87\"}"
         );
+        if (!receipt_json_out->data) {
+            set_err(err_out, "dagger_scope_shutdown: out of memory");
+            return DAGGER_ERR_INTERNAL;
+        }
     }
     return DAGGER_OK;
 }

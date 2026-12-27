@@ -18,7 +18,10 @@ pub const DAGGER_ERR_UNKNOWN_FLAGS: c_int = 3;
 pub const DAGGER_ERR_FIPS_POST_FAILED: c_int = 4;
 pub const DAGGER_ERR_CRYPTO_POLICY_VIOLATION: c_int = 5;
 pub const DAGGER_ERR_SECRET_TOO_LARGE: c_int = 6;
+extern "c" fn ferror(stream: *c.FILE) c_int;
+
 pub const DAGGER_ERR_SECRET_URI_INVALID: c_int = 7;
+pub const DAGGER_ERR_OIDC_FORBIDDEN: c_int = 9;
 pub const DAGGER_ERR_SLSA_UNVERIFIED: c_int = 10;
 pub const DAGGER_ERR_CANCELLED: c_int = 11;
 pub const DAGGER_ERR_IO: c_int = 12;
@@ -231,6 +234,8 @@ fn appendJsonEscaped(buf: *std.ArrayListUnmanaged(u8), s: []const u8) !void {
     try buf.append(alloc, '"');
 }
 
+const MAX_CONFIG_FILE_BYTES: usize = 16 * 1024 * 1024;
+
 fn readFileIfExists(path_z: [*:0]const u8) !?[]u8 {
     const f = c.fopen(path_z, "rb") orelse return null;
     defer _ = c.fclose(f);
@@ -240,27 +245,128 @@ fn readFileIfExists(path_z: [*:0]const u8) !?[]u8 {
     while (true) {
         const n = c.fread(&chunk, 1, chunk.len, f);
         if (n > 0) {
+            if (buf.items.len > MAX_CONFIG_FILE_BYTES or n > MAX_CONFIG_FILE_BYTES - buf.items.len) {
+                return error.FileTooLarge;
+            }
             try buf.appendSlice(alloc, chunk[0..n]);
         }
-        if (n < chunk.len) break;
+        if (n < chunk.len) {
+            if (ferror(f) != 0) return error.IoFailed;
+            break;
+        }
     }
     return try buf.toOwnedSlice(alloc);
 }
 
-fn containsAsciiIgnoreCase(haystack: []const u8, needle: []const u8) bool {
-    if (needle.len > haystack.len) return false;
-    var i: usize = 0;
-    while (i + needle.len <= haystack.len) : (i += 1) {
-        var matched = true;
-        for (0..needle.len) |j| {
-            if (std.ascii.toLower(haystack[i + j]) != std.ascii.toLower(needle[j])) {
-                matched = false;
-                break;
-            }
-        }
-        if (matched) return true;
+fn isSuccessHttpStatus(head: []const u8) bool {
+    const line_end = std.mem.indexOf(u8, head, "\r\n") orelse head.len;
+    const status_line = head[0..line_end];
+    const prefix = if (std.mem.startsWith(u8, status_line, "HTTP/1.1 "))
+        "HTTP/1.1 "
+    else if (std.mem.startsWith(u8, status_line, "HTTP/1.0 "))
+        "HTTP/1.0 "
+    else
+        return false;
+    if (status_line.len < prefix.len + 3) return false;
+    const code_slice = status_line[prefix.len .. prefix.len + 3];
+    for (code_slice) |ch| {
+        if (ch < '0' or ch > '9') return false;
     }
-    return false;
+    const code = std.fmt.parseInt(u16, code_slice, 10) catch return false;
+    if (code < 200 or code > 299) return false;
+    if (status_line.len > prefix.len + 3 and status_line[prefix.len + 3] != ' ') {
+        return false;
+    }
+    return true;
+}
+
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+
+fn hasCrLfOrNul(s: []const u8) bool {
+    return std.mem.indexOfAny(u8, s, "\r\n\x00") != null;
+}
+
+fn isDigitsOnly(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |ch| {
+        if (ch < '0' or ch > '9') return false;
+    }
+    return true;
+}
+
+const ResponseFraming = struct {
+    is_chunked: bool,
+    content_length: ?usize,
+};
+
+fn parseHttpResponseFraming(head: []const u8) !ResponseFraming {
+    for (head, 0..) |ch, idx| {
+        if (ch == '\r') {
+            if (idx + 1 >= head.len or head[idx + 1] != '\n') return error.MalformedHttp;
+        } else if (ch == '\n') {
+            if (idx == 0 or head[idx - 1] != '\r') return error.MalformedHttp;
+        }
+    }
+    var lines = std.mem.splitSequence(u8, head, "\r\n");
+    _ = lines.next(); // status line
+    var is_chunked = false;
+    var content_length: ?usize = null;
+    while (lines.next()) |line| {
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.MalformedHttp;
+        const name = line[0..colon];
+        const val = std.mem.trim(u8, line[colon + 1 ..], " \t");
+        if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) {
+            var toks = std.mem.splitScalar(u8, val, ',');
+            while (toks.next()) |raw_tok| {
+                const tok = std.mem.trim(u8, raw_tok, " \t");
+                if (tok.len == 0) return error.MalformedHttp;
+                if (std.ascii.eqlIgnoreCase(tok, "chunked")) {
+                    if (is_chunked) return error.MalformedHttp;
+                    is_chunked = true;
+                } else {
+                    return error.UnsupportedTransferEncoding;
+                }
+            }
+        } else if (std.ascii.eqlIgnoreCase(name, "content-length")) {
+            if (!isDigitsOnly(val)) return error.MalformedHttp;
+            const cl_val = std.fmt.parseInt(usize, val, 10) catch return error.MalformedHttp;
+            if (cl_val > ClientWire.MAX_HTTP_RESPONSE_BYTES) return error.ResponseTooLarge;
+            if (content_length != null) return error.MalformedHttp;
+            content_length = cl_val;
+        }
+    }
+    if (is_chunked and content_length != null) return error.MalformedHttp;
+    return .{
+        .is_chunked = is_chunked,
+        .content_length = content_length,
+    };
+}
+
+fn hasChunkedTransferEncoding(head: []const u8) !bool {
+    return (try parseHttpResponseFraming(head)).is_chunked;
+}
+
+fn setPipeNonBlocking(fd: c.fd_t) bool {
+    const o_nonblock_flag: c_int = @intCast(@as(u32, @bitCast(c.O{ .NONBLOCK = true })));
+    const flags = c.fcntl(fd, c.F.GETFL, @as(c_int, 0));
+    if (flags < 0) return false;
+    return c.fcntl(fd, c.F.SETFL, flags | o_nonblock_flag) == 0;
+}
+
+fn isValidGraphqlIdent(s: []const u8) bool {
+    if (s.len == 0) return false;
+    const first = s[0];
+    if (!((first >= 'A' and first <= 'Z') or (first >= 'a' and first <= 'z') or first == '_')) {
+        return false;
+    }
+    for (s[1..]) |ch| {
+        const ok = (ch >= 'A' and ch <= 'Z') or
+            (ch >= 'a' and ch <= 'z') or
+            (ch >= '0' and ch <= '9') or
+            ch == '_';
+        if (!ok) return false;
+    }
+    return true;
 }
 
 pub fn decodeChunkedBody(raw: []const u8) ![]u8 {
@@ -273,10 +379,26 @@ pub fn decodeChunkedBody(raw: []const u8) ![]u8 {
         const size_line = raw[pos..rel];
         const semi = std.mem.indexOfScalar(u8, size_line, ';') orelse size_line.len;
         const trimmed = std.mem.trim(u8, size_line[0..semi], " \t");
-        const chunk_len = std.fmt.parseInt(usize, trimmed, 16) catch return error.MalformedChunk;
+        if (trimmed.len == 0) return error.MalformedChunk;
+        for (trimmed) |ch| {
+            if (!std.ascii.isHex(ch)) return error.MalformedChunk;
+        }
+        const chunk_len = std.fmt.parseInt(usize, trimmed, 16) catch return error.ChunkTooLarge;
         pos = rel + 2;
         if (chunk_len == 0) {
-            return try out.toOwnedSlice(alloc);
+            if (raw.len - pos < 2) return error.MalformedChunk;
+            if (raw[pos] == '\r' and raw[pos + 1] == '\n') {
+                if (pos + 2 != raw.len) return error.MalformedChunk;
+                return try out.toOwnedSlice(alloc);
+            }
+            while (true) {
+                const tr_end = std.mem.indexOfPos(u8, raw, pos, "\r\n") orelse return error.MalformedChunk;
+                if (tr_end == pos) {
+                    if (tr_end + 2 != raw.len) return error.MalformedChunk;
+                    return try out.toOwnedSlice(alloc);
+                }
+                pos = tr_end + 2;
+            }
         }
         if (chunk_len > max_chunked_bytes or out.items.len > max_chunked_bytes - chunk_len) {
             return error.ChunkTooLarge;
@@ -333,6 +455,10 @@ fn buildGraphqlHttpRequest(
     scope_headers: ?*const ls.WireScopeHeaders,
     require_token: bool,
 ) ![]u8 {
+    if (hasCrLfOrNul(host_header) or hasCrLfOrNul(path)) {
+        return error.InvalidHeaderValue;
+    }
+
     var body_buf: std.ArrayListUnmanaged(u8) = .empty;
     defer body_buf.deinit(alloc);
     try body_buf.appendSlice(alloc, "{\"query\":");
@@ -360,6 +486,9 @@ fn buildGraphqlHttpRequest(
     var extra_hdr: []u8 = try alloc.dupe(u8, "");
     defer alloc.free(extra_hdr);
     if (scope_headers) |wh| {
+        if (hasCrLfOrNul(wh.lease_id) or hasCrLfOrNul(wh.traceparent) or hasCrLfOrNul(wh.lease_token_b64)) {
+            return error.InvalidHeaderValue;
+        }
         alloc.free(extra_hdr);
         extra_hdr = try std.fmt.allocPrint(
             alloc,
@@ -368,7 +497,7 @@ fn buildGraphqlHttpRequest(
         );
     } else if (c.getenv("TRACEPARENT")) |ptr| {
         const tp = std.mem.trim(u8, std.mem.span(ptr), " \t\r\n");
-        if (tp.len > 0 and std.mem.indexOfAny(u8, tp, "\r\n") == null) {
+        if (tp.len > 0 and !hasCrLfOrNul(tp)) {
             alloc.free(extra_hdr);
             extra_hdr = try std.fmt.allocPrint(alloc, "traceparent: {s}\r\n", .{tp});
         }
@@ -395,23 +524,40 @@ fn executeHttp1OnWire(
 
     var raw_resp: std.ArrayListUnmanaged(u8) = .empty;
     defer raw_resp.deinit(alloc);
+    var header_end: ?usize = null;
     var chunk: [4096]u8 = undefined;
     while (true) {
         const n = try wire.recvSome(&chunk);
         if (n == 0) break;
-        if (raw_resp.items.len + n > ClientWire.MAX_HTTP_RESPONSE_BYTES) return error.ResponseTooLarge;
+        if (raw_resp.items.len > ClientWire.MAX_HTTP_RESPONSE_BYTES or
+            n > ClientWire.MAX_HTTP_RESPONSE_BYTES - raw_resp.items.len)
+        {
+            return error.ResponseTooLarge;
+        }
         try raw_resp.appendSlice(alloc, chunk[0..n]);
+        if (header_end == null) {
+            if (std.mem.indexOf(u8, raw_resp.items, "\r\n\r\n")) |pos| {
+                if (pos > MAX_HTTP_HEADER_BYTES) return error.HeadersTooLarge;
+                header_end = pos;
+            } else if (raw_resp.items.len > MAX_HTTP_HEADER_BYTES) {
+                return error.HeadersTooLarge;
+            }
+        }
     }
 
-    const sep = std.mem.indexOf(u8, raw_resp.items, "\r\n\r\n") orelse return error.MalformedHttp;
+    const sep = header_end orelse return error.MalformedHttp;
     const head = raw_resp.items[0..sep];
     const resp_body = raw_resp.items[sep + 4 ..];
-    if (!std.mem.startsWith(u8, head, "HTTP/1.1 2") and !std.mem.startsWith(u8, head, "HTTP/1.0 2")) {
+    if (!isSuccessHttpStatus(head)) {
         return error.HttpErrorStatus;
     }
 
-    if (containsAsciiIgnoreCase(head, "transfer-encoding:") and containsAsciiIgnoreCase(head, "chunked")) {
+    const framing = try parseHttpResponseFraming(head);
+    if (framing.is_chunked) {
         return try decodeChunkedBody(resp_body);
+    }
+    if (framing.content_length) |cl| {
+        if (resp_body.len != cl) return error.MalformedHttp;
     }
     const out = try alloc.alloc(u8, resp_body.len);
     @memcpy(out, resp_body);
@@ -436,10 +582,18 @@ fn drainOneWakeByteNonBlocking(fd: c.fd_t) void {
         .events = c.POLL.IN,
         .revents = 0,
     }};
-    const rc = c.poll(&pfd, 1, 0);
-    if (rc > 0 and (pfd[0].revents & c.POLL.IN) != 0) {
-        var byte: [1]u8 = .{0};
-        _ = c.read(fd, &byte, 1);
+    while (true) {
+        const rc = c.poll(&pfd, 1, 0);
+        if (rc < 0 and std.posix.errno(rc) == .INTR) continue;
+        if (rc > 0 and (pfd[0].revents & c.POLL.IN) != 0) {
+            var byte: [1]u8 = .{0};
+            while (true) {
+                const n = c.read(fd, &byte, 1);
+                if (n < 0 and std.posix.errno(n) == .INTR) continue;
+                break;
+            }
+        }
+        break;
     }
 }
 
@@ -677,6 +831,18 @@ export fn dagger_abi_version() callconv(.c) u32 {
     return (DAGGER_ABI_MAJOR << 16) | (DAGGER_ABI_MINOR << 8) | DAGGER_ABI_PATCH;
 }
 
+fn resetRuntimeState() void {
+    if (g_trusted_root_json) |old| {
+        alloc.free(old);
+        g_trusted_root_json = null;
+    }
+    g_initialized = false;
+    g_fips_version = 0;
+    g_post_verified = false;
+    g_live_fips_enforced = false;
+    g_active_profile = CRYPTO_CNSA2_STRICT;
+}
+
 export fn dagger_init(
     opts_ptr: ?*const dagger_init_options_t,
     err_out: ?*?*dagger_error_t,
@@ -701,50 +867,47 @@ export fn dagger_init(
     g_runtime_mu.lock();
     defer g_runtime_mu.unlock();
     if (opts.simulate_post_failure) {
-        g_initialized = false;
-        g_fips_version = 0;
-        g_post_verified = false;
+        resetRuntimeState();
         setErr(err_out, "dagger_init: FIPS 140-3 POST self-test failed");
         return DAGGER_ERR_FIPS_POST_FAILED;
     }
-    if (g_trusted_root_json) |old| {
-        alloc.free(old);
-        g_trusted_root_json = null;
-    }
+    var new_trusted_root: ?[]u8 = null;
     if (opts.trusted_root_path) |tr_c| {
         if (tr_c[0] != 0) {
             const tr_raw = (readFileIfExists(tr_c) catch {
-                g_initialized = false;
+                resetRuntimeState();
                 setErr(err_out, "dagger_init: failed reading trusted_root_path");
                 return DAGGER_ERR_SLSA_UNVERIFIED;
             }) orelse {
-                g_initialized = false;
+                resetRuntimeState();
                 setErr(err_out, "dagger_init: trusted_root_path not found");
                 return DAGGER_ERR_SLSA_UNVERIFIED;
             };
             root.validateTrustedRootJson(alloc, tr_raw) catch {
                 alloc.free(tr_raw);
-                g_initialized = false;
+                resetRuntimeState();
                 setErr(err_out, "dagger_init: trusted_root.json rejected");
                 return DAGGER_ERR_SLSA_UNVERIFIED;
             };
-            g_trusted_root_json = tr_raw;
+            new_trusted_root = tr_raw;
         }
     }
     const require_live_fips = build_options.fips_enabled or (builtin.mode != .debug) or opts.require_fips_post;
     if (require_live_fips) {
         root.cnsa2_crypto.assertFipsPostIfRequired(true) catch {
-            g_initialized = false;
-            g_fips_version = 0;
-            g_post_verified = false;
-            g_live_fips_enforced = false;
+            if (new_trusted_root) |tr| alloc.free(tr);
+            resetRuntimeState();
             setErr(err_out, "dagger_init: live FIPS 140-3 provider not enabled");
             return DAGGER_ERR_FIPS_POST_FAILED;
         };
+        if (g_trusted_root_json) |old| alloc.free(old);
+        g_trusted_root_json = new_trusted_root;
         g_fips_version = 30000;
         g_post_verified = true;
         g_live_fips_enforced = true;
     } else {
+        if (g_trusted_root_json) |old| alloc.free(old);
+        g_trusted_root_json = new_trusted_root;
         g_fips_version = 0;
         g_post_verified = false;
         g_live_fips_enforced = false;
@@ -841,10 +1004,10 @@ export fn dagger_client_open(
         if (jwks_s.len > 0) {
             const jwks_raw = readFileIfExists(jwks_c) catch {
                 setErr(err_out, "dagger_client_open: failed reading oidc_jwks_path");
-                return 9;
+                return DAGGER_ERR_OIDC_FORBIDDEN;
             } orelse {
                 setErr(err_out, "dagger_client_open: oidc_jwks_path not found");
-                return 9;
+                return DAGGER_ERR_OIDC_FORBIDDEN;
             };
             defer alloc.free(jwks_raw);
             _ = root.validateJwksJson(jwks_raw) catch {
@@ -857,6 +1020,12 @@ export fn dagger_client_open(
     var fds: [2]c_int = .{ -1, -1 };
     if (c.pipe(&fds) != 0) {
         setErr(err_out, "dagger_client_open: pipe creation failed");
+        return DAGGER_ERR_IO;
+    }
+    if (!setPipeNonBlocking(fds[0]) or !setPipeNonBlocking(fds[1])) {
+        _ = c.close(fds[0]);
+        _ = c.close(fds[1]);
+        setErr(err_out, "dagger_client_open: failed setting wake pipe non-blocking");
         return DAGGER_ERR_IO;
     }
 
@@ -946,24 +1115,32 @@ export fn dagger_client_drain_events(
     defer client.pending_mu.unlock();
     var drained: usize = 0;
     while (drained < max_events and client.pending_events.items.len > 0) {
-        const ev = client.pending_events.orderedRemove(0);
-        defer alloc.free(ev.payload);
+        const next = client.pending_events.items[0];
+        var payload_bytes = allocBytes(next.payload) catch {
+            setErr(err_out, "dagger_client_drain_events: out of memory");
+            return DAGGER_ERR_INTERNAL;
+        };
         var wake: [1]u8 = .{0};
-        if (c.read(client.pipe_read_fd, &wake, 1) < 0) {
+        const r_rc = blk: while (true) {
+            const n = c.read(client.pipe_read_fd, &wake, 1);
+            if (n < 0 and std.posix.errno(n) == .INTR) continue;
+            break :blk n;
+        };
+        if (r_rc != 1) {
+            dagger_bytes_free(&payload_bytes);
             setErr(err_out, "dagger_client_drain_events: read pipe failed");
             return DAGGER_ERR_IO;
         }
-        const payload_bytes = allocBytes(ev.payload) catch {
-            return DAGGER_ERR_INTERNAL;
-        };
+        const ev = client.pending_events.orderedRemove(0);
+        alloc.free(ev.payload);
         events_out[drained] = .{
             .request_id = ev.request_id,
             .status = ev.status,
             .payload = payload_bytes,
         };
         drained += 1;
+        count_out.* = drained;
     }
-    count_out.* = drained;
     return DAGGER_OK;
 }
 
@@ -1064,8 +1241,8 @@ export fn dagger_query_builder_select(
         return DAGGER_ERR_INVALID_ARG;
     };
     const field = std.mem.span(field_c);
-    if (field.len == 0) {
-        setErr(err_out, "dagger_query_builder_select: empty field_name");
+    if (!isValidGraphqlIdent(field)) {
+        setErr(err_out, "dagger_query_builder_select: invalid GraphQL field identifier");
         return DAGGER_ERR_INVALID_ARG;
     }
     const copy = alloc.alloc(u8, field.len) catch return DAGGER_ERR_INTERNAL;
@@ -1094,6 +1271,10 @@ export fn dagger_query_builder_arg_str(
 
     const k = std.mem.span(k_c);
     const v = std.mem.span(v_c);
+    if (!isValidGraphqlIdent(k)) {
+        setErr(err_out, "dagger_query_builder_arg_str: invalid GraphQL argument identifier");
+        return DAGGER_ERR_INVALID_ARG;
+    }
     const kc = alloc.alloc(u8, k.len) catch return DAGGER_ERR_INTERNAL;
     const vc = alloc.alloc(u8, v.len) catch {
         alloc.free(kc);
@@ -1124,11 +1305,19 @@ export fn dagger_query_builder_build(
     defer buf.deinit(alloc);
     buf.append(alloc, '{') catch return DAGGER_ERR_INTERNAL;
     for (builder.nodes.items, 0..) |node, idx| {
+        if (!isValidGraphqlIdent(node.field)) {
+            setErr(err_out, "dagger_query_builder_build: invalid GraphQL field identifier");
+            return DAGGER_ERR_INVALID_ARG;
+        }
         if (idx > 0) buf.append(alloc, '{') catch return DAGGER_ERR_INTERNAL;
         buf.appendSlice(alloc, node.field) catch return DAGGER_ERR_INTERNAL;
         if (node.args.items.len > 0) {
             buf.append(alloc, '(') catch return DAGGER_ERR_INTERNAL;
             for (node.args.items, 0..) |arg, aidx| {
+                if (!isValidGraphqlIdent(arg.key)) {
+                    setErr(err_out, "dagger_query_builder_build: invalid GraphQL argument identifier");
+                    return DAGGER_ERR_INVALID_ARG;
+                }
                 if (aidx > 0) buf.append(alloc, ',') catch return DAGGER_ERR_INTERNAL;
                 buf.appendSlice(alloc, arg.key) catch return DAGGER_ERR_INTERNAL;
                 buf.append(alloc, ':') catch return DAGGER_ERR_INTERNAL;
@@ -1271,7 +1460,12 @@ export fn dagger_eval_async(
         };
 
         const wake: [1]u8 = .{1};
-        if (c.write(client.pipe_write_fd, &wake, 1) != 1) {
+        const w_rc = wblk: while (true) {
+            const n = c.write(client.pipe_write_fd, &wake, 1);
+            if (n < 0 and std.posix.errno(n) == .INTR) continue;
+            break :wblk n;
+        };
+        if (w_rc != 1) {
             if (client.pending_events.pop()) |pushed| {
                 alloc.free(pushed.payload);
             }
@@ -1441,8 +1635,14 @@ export fn dagger_scope_boot(
         setErr(err_out, "dagger_scope_boot: scope_urn is required");
         return DAGGER_ERR_INVALID_ARG;
     };
-    const lease_id = std.mem.trim(u8, std.mem.span(lease_id_c), " \t\r\n");
-    const scope_urn = std.mem.trim(u8, std.mem.span(scope_urn_c), " \t\r\n");
+    const lease_id_raw = std.mem.span(lease_id_c);
+    const scope_urn_raw = std.mem.span(scope_urn_c);
+    if (hasCrLfOrNul(lease_id_raw) or hasCrLfOrNul(scope_urn_raw)) {
+        setErr(err_out, "dagger_scope_boot: lease_id and scope_urn must not contain CR, LF, or NUL");
+        return DAGGER_ERR_INVALID_ARG;
+    }
+    const lease_id = std.mem.trim(u8, lease_id_raw, " \t");
+    const scope_urn = std.mem.trim(u8, scope_urn_raw, " \t");
     if (lease_id.len == 0 or scope_urn.len == 0) {
         setErr(err_out, "dagger_scope_boot: lease_id and scope_urn must be non-empty");
         return DAGGER_ERR_INVALID_ARG;
@@ -1557,8 +1757,14 @@ export fn dagger_scope_derive(
     }
     const cid_c = opts.child_lease_id orelse return DAGGER_ERR_INVALID_ARG;
     const curn_c = opts.child_scope_urn orelse return DAGGER_ERR_INVALID_ARG;
-    const cid = std.mem.trim(u8, std.mem.span(cid_c), " \t\r\n");
-    const curn = std.mem.trim(u8, std.mem.span(curn_c), " \t\r\n");
+    const cid_raw = std.mem.span(cid_c);
+    const curn_raw = std.mem.span(curn_c);
+    if (hasCrLfOrNul(cid_raw) or hasCrLfOrNul(curn_raw)) {
+        setErr(err_out, "dagger_scope_derive: child_lease_id and child_scope_urn must not contain CR, LF, or NUL");
+        return DAGGER_ERR_INVALID_ARG;
+    }
+    const cid = std.mem.trim(u8, cid_raw, " \t");
+    const curn = std.mem.trim(u8, curn_raw, " \t");
     if (cid.len == 0 or curn.len == 0) {
         setErr(err_out, "dagger_scope_derive: child_lease_id and child_scope_urn required");
         return DAGGER_ERR_INVALID_ARG;
@@ -1659,12 +1865,11 @@ export fn dagger_scope_export_observability(
         setErr(err_out, "dagger_scope_export_observability: NULL json_out");
         return DAGGER_ERR_INVALID_ARG;
     };
-    g_scope_mu.lock();
-    const json = scope.exportObservabilityJson(alloc) catch {
-        g_scope_mu.unlock();
-        return DAGGER_ERR_INTERNAL;
+    const json = blk: {
+        g_scope_mu.lock();
+        defer g_scope_mu.unlock();
+        break :blk scope.exportObservabilityJson(alloc) catch return DAGGER_ERR_INTERNAL;
     };
-    g_scope_mu.unlock();
     defer alloc.free(json);
     out.* = allocBytes(json) catch return DAGGER_ERR_INTERNAL;
     return DAGGER_OK;
@@ -1794,12 +1999,17 @@ export fn dagger_scope_shutdown(
         setErr(err_out, "I12: invalid shutdown plan phase budgets");
         return DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION;
     }
-    g_scope_mu.lock();
-    const json = scope.shutdown(alloc) catch {
-        g_scope_mu.unlock();
-        return DAGGER_ERR_INTERNAL;
+    const json = blk: {
+        g_scope_mu.lock();
+        defer g_scope_mu.unlock();
+        break :blk scope.shutdown(alloc) catch |err| {
+            if (err == error.AlreadyClosed) {
+                setErr(err_out, "dagger_scope_shutdown: scope already closed");
+                return DAGGER_ERR_SCOPE_DRAINING;
+            }
+            return DAGGER_ERR_INTERNAL;
+        };
     };
-    g_scope_mu.unlock();
     defer alloc.free(json);
     if (receipt_json_out_opt) |ro| {
         ro.* = allocBytes(json) catch return DAGGER_ERR_INTERNAL;
@@ -1862,7 +2072,7 @@ test "cabi executes unix:// domain socket GraphQL query" {
     try std.testing.expect(srv_fd >= 0);
     defer {
         _ = c.close(srv_fd);
-        _ = c.unlink(sock_path);
+        _ = c.unlink(sock_path.ptr);
     }
 
     var un: c.sockaddr.un = .{
@@ -1882,7 +2092,7 @@ test "cabi executes unix:// domain socket GraphQL query" {
             var buf: [2048]u8 = undefined;
             _ = c.recv(conn, &buf, buf.len, 0);
             const resp =
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{\"data\":{\"zig_uds\":\"ok\"}}";
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 25\r\nConnection: close\r\n\r\n{\"data\":{\"zig_uds\":\"ok\"}}";
             _ = c.send(conn, resp.ptr, resp.len, 0);
         }
     };
@@ -2043,6 +2253,7 @@ test "cabi dagger_verify_artifact verifies mldsa87 signed bundle file and reject
     defer alloc.free(msg);
     const sig = try signer.signWithContext(alloc, msg, root.cnsa2_crypto.OFFLINE_BUNDLE_CONTEXT);
     defer alloc.free(sig);
+    try std.testing.expectEqual(@as(usize, 4627), sig.len);
     const vk_hex = signer.verifyingKeyHex();
     const sig_hex = std.fmt.bytesToHex(sig[0..4627], .lower);
 
@@ -2105,6 +2316,7 @@ test "cabi dagger_verify_artifact verifies mldsa87 signed bundle file and reject
     defer rogue.deinit();
     const rogue_sig = try rogue.signWithContext(alloc, msg, root.cnsa2_crypto.OFFLINE_BUNDLE_CONTEXT);
     defer alloc.free(rogue_sig);
+    try std.testing.expectEqual(@as(usize, 4627), rogue_sig.len);
     const rogue_vk_hex = rogue.verifyingKeyHex();
     const rogue_sig_hex = std.fmt.bytesToHex(rogue_sig[0..4627], .lower);
     const rogue_json = try std.fmt.allocPrint(
@@ -2413,8 +2625,268 @@ test "cabi adversarial null, struct_size, flags, double-free, and secret bounds 
     }
 }
 
-test "decodeChunkedBody rejects overflow chunk length" {
+test "decodeChunkedBody rejects overflow, non-hex length, and missing trailer CRLF" {
     try std.testing.expectError(error.ChunkTooLarge, decodeChunkedBody("ffffffffffffffff\r\n"));
+    try std.testing.expectError(error.MalformedChunk, decodeChunkedBody("+4\r\ntest\r\n0\r\n\r\n"));
+    try std.testing.expectError(error.MalformedChunk, decodeChunkedBody("1_0\r\n0123456789abcdef\r\n0\r\n\r\n"));
+    try std.testing.expectError(error.MalformedChunk, decodeChunkedBody("4\r\ntest\r\n0\r\n"));
+    try std.testing.expectError(error.MalformedChunk, decodeChunkedBody("4\r\ntest\r\n0\r\n\r\ntrailing"));
+
+    const with_trailer = "4\r\ntest\r\n0\r\nX-Trailer: ok\r\n\r\n";
+    const decoded_tr = try decodeChunkedBody(with_trailer);
+    defer alloc.free(decoded_tr);
+    try std.testing.expectEqualStrings("test", decoded_tr);
+
+    try std.testing.expect(isSuccessHttpStatus("HTTP/1.1 200 OK\r\nContent-Length: 0"));
+    try std.testing.expect(isSuccessHttpStatus("HTTP/1.0 204\r\n"));
+    try std.testing.expect(!isSuccessHttpStatus("HTTP/1.1 2000 OK\r\n"));
+    try std.testing.expect(!isSuccessHttpStatus("HTTP/1.1 200x OK\r\n"));
+    try std.testing.expect(!isSuccessHttpStatus("HTTP/1.1 302 Found\r\n"));
+    try std.testing.expect(!(try hasChunkedTransferEncoding("HTTP/1.1 200 OK\r\nX-Note: transfer-encoding: chunked")));
+    try std.testing.expect(try hasChunkedTransferEncoding("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked"));
+    try std.testing.expectError(
+        error.UnsupportedTransferEncoding,
+        hasChunkedTransferEncoding("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked"),
+    );
+}
+
+test "cabi query_builder validates GraphQL identifiers and builds escaped query" {
+    var err: ?*dagger_error_t = null;
+    var qb: ?*dagger_query_builder_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_query_builder_new(&qb, &err));
+    defer dagger_query_builder_free(qb);
+
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_query_builder_select(qb, "evil} {", &err));
+    dagger_error_free(err);
+    err = null;
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_query_builder_select(qb, "123field", &err));
+    dagger_error_free(err);
+    err = null;
+
+    try std.testing.expectEqual(DAGGER_OK, dagger_query_builder_select(qb, "container", &err));
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_query_builder_arg_str(qb, "bad-arg", "v", &err));
+    dagger_error_free(err);
+    err = null;
+
+    try std.testing.expectEqual(DAGGER_OK, dagger_query_builder_select(qb, "from", &err));
+    try std.testing.expectEqual(DAGGER_OK, dagger_query_builder_arg_str(qb, "address", "alpine\"3\n", &err));
+
+    var out: dagger_bytes_t = .{ .data = null, .len = 0 };
+    try std.testing.expectEqual(DAGGER_OK, dagger_query_builder_build(qb, &out, &err));
+    defer dagger_bytes_free(&out);
+    try std.testing.expectEqualStrings("{container{from(address:\"alpine\\\"3\\n\")}}", out.data.?[0..out.len]);
+}
+
+test "cabi loopback http, eval_async, drain_events, and execute_graphql_scoped" {
+    const srv_fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+    try std.testing.expect(srv_fd >= 0);
+    defer _ = c.close(srv_fd);
+    const bind_addr: c.sockaddr.in = .{
+        .port = 0,
+        .addr = std.mem.nativeToBig(u32, 0x7f000001),
+    };
+    try std.testing.expectEqual(@as(c_int, 0), c.bind(srv_fd, @ptrCast(&bind_addr), @sizeOf(c.sockaddr.in)));
+    try std.testing.expectEqual(@as(c_int, 0), c.listen(srv_fd, 8));
+    var bound: c.sockaddr.in = undefined;
+    var blen: c.socklen_t = @sizeOf(c.sockaddr.in);
+    try std.testing.expectEqual(@as(c_int, 0), c.getsockname(srv_fd, @ptrCast(&bound), &blen));
+    const port = std.mem.bigToNative(u16, bound.port);
+
+    const LoopbackMock = struct {
+        fd: c.fd_t,
+        saw_lease_hdr: std.atomic.Value(bool) = .init(false),
+        stop: std.atomic.Value(bool) = .init(false),
+        fn run(self: *@This()) void {
+            while (!self.stop.load(.seq_cst)) {
+                const conn = c.accept(self.fd, null, null);
+                if (conn < 0) continue;
+                defer _ = c.close(conn);
+                if (self.stop.load(.seq_cst)) break;
+                var req_buf: std.ArrayListUnmanaged(u8) = .empty;
+                defer req_buf.deinit(alloc);
+                var buf: [4096]u8 = undefined;
+                while (req_buf.items.len < 65536) {
+                    const n = c.recv(conn, &buf, buf.len, 0);
+                    if (n <= 0) break;
+                    req_buf.appendSlice(alloc, buf[0..@intCast(n)]) catch break;
+                    if (std.mem.indexOf(u8, req_buf.items, "\r\n\r\n")) |sep| {
+                        const has_body = std.mem.indexOfScalar(u8, req_buf.items[sep + 4 ..], '}') != null;
+                        if (has_body) break;
+                    }
+                }
+                const req = req_buf.items;
+                if (std.mem.indexOf(u8, req, "x-ckx-lease-id: cabi-scope-1") != null and
+                    std.mem.indexOf(u8, req, "x-ckx-lease-token: ") != null and
+                    std.mem.indexOf(u8, req, "traceparent: 00-") != null)
+                {
+                    self.saw_lease_hdr.store(true, .seq_cst);
+                }
+                const resp =
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 23\r\nConnection: close\r\n\r\n{\"data\":{\"loop\":\"ok!\"}}";
+                _ = sendNoSigpipe(conn, resp);
+            }
+        }
+    };
+    var mock = LoopbackMock{ .fd = srv_fd };
+    const thr = try std.Thread.spawn(.{}, LoopbackMock.run, .{&mock});
+    defer {
+        mock.stop.store(true, .seq_cst);
+        const w = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+        if (w >= 0) {
+            const addr: c.sockaddr.in = .{
+                .port = std.mem.nativeToBig(u16, port),
+                .addr = std.mem.nativeToBig(u32, 0x7f000001),
+            };
+            _ = c.connect(w, @ptrCast(&addr), @sizeOf(c.sockaddr.in));
+            _ = c.close(w);
+        }
+        thr.join();
+    }
+
+    var err: ?*dagger_error_t = null;
+    const init_opts: dagger_init_options_t = .{
+        .struct_size = @sizeOf(dagger_init_options_t),
+        .flags = 0,
+        .crypto_profile = CRYPTO_CNSA2_STRICT,
+        .require_fips_post = build_options.fips_enabled,
+        .simulate_post_failure = false,
+        .trusted_root_path = null,
+    };
+    try std.testing.expectEqual(DAGGER_OK, dagger_init(&init_opts, &err));
+
+    const env_c = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+    };
+    _ = env_c.setenv("DAGGER_SESSION_TOKEN", "unit-test-loopback-fixture", 1);
+    defer _ = env_c.unsetenv("DAGGER_SESSION_TOKEN");
+
+    var uri_buf: [64]u8 = undefined;
+    const uri_z = try testTmpPathZ(&uri_buf, "http://127.0.0.1:{d}/query", .{port});
+    const copts: dagger_client_options_t = .{
+        .struct_size = @sizeOf(dagger_client_options_t),
+        .flags = 0,
+        .engine_uri = uri_z.ptr,
+        .spiffe_socket_path = null,
+        .ca_pem_path = null,
+        .oidc_jwks_path = null,
+        .allow_private_network_issuer = false,
+    };
+    var cli: ?*dagger_client_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_open(&copts, &cli, &err));
+    defer dagger_client_close(cli);
+
+    // 1. Plain loopback http:// execute_graphql
+    var resp: dagger_bytes_t = .{ .data = null, .len = 0 };
+    const q = "{loop}";
+    try std.testing.expectEqual(DAGGER_OK, dagger_execute_graphql(cli, q.ptr, q.len, null, &resp, &err));
+    defer dagger_bytes_free(&resp);
+    try std.testing.expectEqualStrings("{\"data\":{\"loop\":\"ok!\"}}", resp.data.?[0..resp.len]);
+
+    // 2. eval_async + poll_fd + drain_events
+    const CbState = struct {
+        logged: bool = false,
+        completed_status: c_int = -1,
+        fn onLog(ud: ?*anyopaque, _: ?[*]const u8, len: usize) callconv(.c) void {
+            const st: *@This() = @ptrCast(@alignCast(ud orelse return));
+            st.logged = len > 0;
+        }
+        fn onComplete(ud: ?*anyopaque, status: c_int, res: dagger_bytes_t, _: ?*dagger_error_t) callconv(.c) void {
+            const st: *@This() = @ptrCast(@alignCast(ud orelse return));
+            st.completed_status = if (res.len > 0) status else -2;
+        }
+    };
+    var cb_state = CbState{};
+    try std.testing.expectEqual(
+        DAGGER_OK,
+        dagger_eval_async(cli, q.ptr, q.len, null, CbState.onComplete, CbState.onLog, &cb_state, &err),
+    );
+    try std.testing.expect(cb_state.logged);
+    try std.testing.expectEqual(DAGGER_OK, cb_state.completed_status);
+
+    var pfd = [_]c.pollfd{.{ .fd = dagger_client_poll_fd(cli), .events = c.POLL.IN, .revents = 0 }};
+    try std.testing.expect(c.poll(&pfd, 1, 50) > 0);
+    var evs: [4]dagger_event_t = undefined;
+    var ev_count: usize = 0;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_drain_events(cli, &evs, evs.len, &ev_count, &err));
+    try std.testing.expectEqual(@as(usize, 1), ev_count);
+    defer dagger_bytes_free(&evs[0].payload);
+    try std.testing.expectEqual(DAGGER_OK, evs[0].status);
+    try std.testing.expectEqualStrings("{\"data\":{\"loop\":\"ok!\"}}", evs[0].payload.data.?[0..evs[0].payload.len]);
+
+    // Cancelled token path for eval_async
+    var ctok: ?*dagger_cancel_token_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_cancel_token_new(&ctok, &err));
+    defer dagger_cancel_token_free(ctok);
+    dagger_cancel_token_cancel(ctok);
+    try std.testing.expectEqual(
+        DAGGER_ERR_CANCELLED,
+        dagger_eval_async(cli, q.ptr, q.len, ctok, null, null, null, &err),
+    );
+
+    // 3. execute_graphql_scoped active + cancelled receipt + double-shutdown guard
+    const sopts: ls.dagger_scope_options_t = .{
+        .struct_size = @sizeOf(ls.dagger_scope_options_t),
+        .flags = 0,
+        .lease_id = "cabi-scope-1",
+        .scope_urn = "urn:ckx:scope:cabi-1",
+        .capability_lock_sha384 = null,
+        .policy_bundle_sha384 = null,
+        .reset_evidence_json = null,
+        .deadline_ms = 5000,
+        .evidence_deadline_ms = 500,
+        .heartbeat_interval_ms = 500,
+        .budget_wall_ms = 5000,
+        .budget_output_bytes = 4096,
+        .budget_steps = 10,
+        .budget_checkpoints = 4,
+        .budget_branches = 2,
+        .allowed_pool = ls.POOL_ISOLATED_PR_RO,
+        .last_shutdown_cause = ls.CAUSE_NONE,
+        .allow_network = true,
+    };
+    var scope: ?*ls.ScopeNode = null;
+    var ready_receipt: dagger_bytes_t = .{ .data = null, .len = 0 };
+    try std.testing.expectEqual(DAGGER_OK, dagger_scope_boot(&sopts, &scope, &ready_receipt, &err));
+    defer dagger_bytes_free(&ready_receipt);
+    defer dagger_scope_free(scope);
+
+    var sresp: dagger_bytes_t = .{ .data = null, .len = 0 };
+    var creceipt: dagger_bytes_t = .{ .data = null, .len = 0 };
+    try std.testing.expectEqual(
+        DAGGER_OK,
+        dagger_execute_graphql_scoped(cli, scope, q.ptr, q.len, &sresp, &creceipt, &err),
+    );
+    defer dagger_bytes_free(&sresp);
+    try std.testing.expectEqualStrings("{\"data\":{\"loop\":\"ok!\"}}", sresp.data.?[0..sresp.len]);
+    try std.testing.expect(mock.saw_lease_hdr.load(.seq_cst));
+
+    try std.testing.expectEqual(DAGGER_OK, dagger_scope_cancel(scope, ls.CAUSE_SHUTDOWN, ls.LEVEL_SOFT, null, &err));
+    try std.testing.expectEqual(
+        DAGGER_ERR_CANCELLED,
+        dagger_execute_graphql_scoped(cli, scope, q.ptr, q.len, &sresp, &creceipt, &err),
+    );
+    defer dagger_bytes_free(&creceipt);
+    dagger_error_free(err);
+    err = null;
+    try std.testing.expect(creceipt.len > 0);
+    try std.testing.expect(std.mem.indexOf(u8, creceipt.data.?[0..creceipt.len], "\"receipt_kind\":\"cancelled_action\"") != null);
+
+    const sd_opts: ls.dagger_scope_shutdown_options_t = .{
+        .struct_size = @sizeOf(ls.dagger_scope_shutdown_options_t),
+        .flags = 0,
+        .shutdown_deadline_ms = 1000,
+        .settle_ms = 100,
+        .cancel_ms = 100,
+        .abort_ms = 100,
+        .finalize_ms = 100,
+        .release_ms = 100,
+    };
+    var sd_rcpt: dagger_bytes_t = .{ .data = null, .len = 0 };
+    try std.testing.expectEqual(DAGGER_OK, dagger_scope_shutdown(scope, &sd_opts, &sd_rcpt, &err));
+    dagger_bytes_free(&sd_rcpt);
+    try std.testing.expectEqual(DAGGER_ERR_SCOPE_DRAINING, dagger_scope_shutdown(scope, &sd_opts, &sd_rcpt, &err));
+    dagger_error_free(err);
 }
 
 test "appendJsonEscaped escapes all RFC 8259 control characters" {
@@ -2426,4 +2898,173 @@ test "appendJsonEscaped escapes all RFC 8259 control characters" {
         "\"a\\\"b\\\\c\\u0000\\b\\f\\n\\r\\t\\u001f\"",
         buf.items,
     );
+}
+
+test "cabi enforces HTTP header cap, strict Content-Length framing, and rejects CR/LF/NUL injection" {
+    // 1. parseHttpResponseFraming rejects duplicate/conflicting CL, non-digit CL, and TE+CL
+    try std.testing.expectError(
+        error.MalformedHttp,
+        parseHttpResponseFraming("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: 4"),
+    );
+    try std.testing.expectError(
+        error.MalformedHttp,
+        parseHttpResponseFraming("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: 9"),
+    );
+    try std.testing.expectError(
+        error.MalformedHttp,
+        parseHttpResponseFraming("HTTP/1.1 200 OK\r\nContent-Length: +4"),
+    );
+    try std.testing.expectError(
+        error.MalformedHttp,
+        parseHttpResponseFraming("HTTP/1.1 200 OK\r\nContent-Length: 1_0"),
+    );
+    try std.testing.expectError(
+        error.MalformedHttp,
+        parseHttpResponseFraming("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 4"),
+    );
+    const ok_fr = try parseHttpResponseFraming("HTTP/1.1 200 OK\r\nContent-Length: 42");
+    try std.testing.expect(!ok_fr.is_chunked);
+    try std.testing.expectEqual(@as(?usize, 42), ok_fr.content_length);
+
+    // 2. buildGraphqlHttpRequest rejects embedded CR/LF/NUL in host, path, and WireScopeHeaders
+    try std.testing.expectError(
+        error.InvalidHeaderValue,
+        buildGraphqlHttpRequest("127.0.0.1\r\nX-Evil: 1", "/query", "{version}", null, false),
+    );
+    try std.testing.expectError(
+        error.InvalidHeaderValue,
+        buildGraphqlHttpRequest("127.0.0.1:8080", "/query\nX-Evil: 1", "{version}", null, false),
+    );
+    try std.testing.expectError(
+        error.InvalidHeaderValue,
+        buildGraphqlHttpRequest("127.0.0.1:8080", "/query\x00evil", "{version}", null, false),
+    );
+    const bad_wh_lease = ls.WireScopeHeaders{
+        .traceparent = try alloc.dupe(u8, "00-00000000000000000000000000000001-0000000000000001-01"),
+        .lease_id = try alloc.dupe(u8, "lease\r\nX-Evil: 1"),
+        .deadline_remaining_ms = 1000,
+        .lease_token_b64 = try alloc.dupe(u8, "dG9r"),
+    };
+    defer {
+        alloc.free(bad_wh_lease.traceparent);
+        alloc.free(bad_wh_lease.lease_id);
+        alloc.free(bad_wh_lease.lease_token_b64);
+    }
+    try std.testing.expectError(
+        error.InvalidHeaderValue,
+        buildGraphqlHttpRequest("127.0.0.1:8080", "/query", "{version}", &bad_wh_lease, false),
+    );
+
+    const bad_wh_tp = ls.WireScopeHeaders{
+        .traceparent = try alloc.dupe(u8, "00-abc\nX-Evil: 1"),
+        .lease_id = try alloc.dupe(u8, "ok-lease"),
+        .deadline_remaining_ms = 1000,
+        .lease_token_b64 = try alloc.dupe(u8, "dG9r"),
+    };
+    defer {
+        alloc.free(bad_wh_tp.traceparent);
+        alloc.free(bad_wh_tp.lease_id);
+        alloc.free(bad_wh_tp.lease_token_b64);
+    }
+    try std.testing.expectError(
+        error.InvalidHeaderValue,
+        buildGraphqlHttpRequest("127.0.0.1:8080", "/query", "{version}", &bad_wh_tp, false),
+    );
+
+    const bad_wh_tok = ls.WireScopeHeaders{
+        .traceparent = try alloc.dupe(u8, "00-00000000000000000000000000000001-0000000000000001-01"),
+        .lease_id = try alloc.dupe(u8, "ok-lease"),
+        .deadline_remaining_ms = 1000,
+        .lease_token_b64 = try alloc.dupe(u8, "tok\x00bad"),
+    };
+    defer {
+        alloc.free(bad_wh_tok.traceparent);
+        alloc.free(bad_wh_tok.lease_id);
+        alloc.free(bad_wh_tok.lease_token_b64);
+    }
+    try std.testing.expectError(
+        error.InvalidHeaderValue,
+        buildGraphqlHttpRequest("127.0.0.1:8080", "/query", "{version}", &bad_wh_tok, false),
+    );
+
+    // 3. dagger_scope_boot rejects embedded and trailing CR/LF in lease_id
+    var err: ?*dagger_error_t = null;
+    const init_opts: dagger_init_options_t = .{
+        .struct_size = @sizeOf(dagger_init_options_t),
+        .flags = 0,
+        .crypto_profile = CRYPTO_CNSA2_STRICT,
+        .require_fips_post = build_options.fips_enabled,
+        .simulate_post_failure = false,
+        .trusted_root_path = null,
+    };
+    try std.testing.expectEqual(DAGGER_OK, dagger_init(&init_opts, &err));
+    const bad_sopts: ls.dagger_scope_options_t = .{
+        .struct_size = @sizeOf(ls.dagger_scope_options_t),
+        .flags = 0,
+        .lease_id = "lease-1\r\nX-Injected: 1",
+        .scope_urn = "urn:ckx:scope:bad",
+        .capability_lock_sha384 = null,
+        .policy_bundle_sha384 = null,
+        .reset_evidence_json = null,
+        .deadline_ms = 5000,
+        .evidence_deadline_ms = 500,
+        .heartbeat_interval_ms = 500,
+        .budget_wall_ms = 5000,
+        .budget_output_bytes = 4096,
+        .budget_steps = 10,
+        .budget_checkpoints = 4,
+        .budget_branches = 2,
+        .allowed_pool = ls.POOL_ISOLATED_PR_RO,
+        .last_shutdown_cause = ls.CAUSE_NONE,
+        .allow_network = false,
+    };
+    var sc: ?*ls.ScopeNode = null;
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_scope_boot(&bad_sopts, &sc, null, &err));
+    dagger_error_free(err);
+    err = null;
+
+    var trail_sopts = bad_sopts;
+    trail_sopts.lease_id = "lease-1\n";
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_scope_boot(&trail_sopts, &sc, null, &err));
+    dagger_error_free(err);
+    err = null;
+
+    // 4. executeHttp1OnWire rejects oversized header block (> 64 KiB) before \r\n\r\n
+    var fds: [2]c.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &fds));
+    var stop_writer = std.atomic.Value(bool).init(false);
+    const OversizedCtx = struct {
+        fd: c.fd_t,
+        stop: *const std.atomic.Value(bool),
+        fn run(ctx: @This()) void {
+            defer _ = c.close(ctx.fd);
+            var req_buf: [2048]u8 = undefined;
+            _ = c.recv(ctx.fd, &req_buf, req_buf.len, 0);
+            const hdr = "HTTP/1.1 200 OK\r\nX-Pad: ";
+            _ = sendNoSigpipe(ctx.fd, hdr);
+            var pad: [4096]u8 = undefined;
+            @memset(&pad, 'a');
+            var sent: usize = 0;
+            while (!ctx.stop.load(.seq_cst) and sent < MAX_HTTP_HEADER_BYTES + 8192) : (sent += pad.len) {
+                if (sendNoSigpipe(ctx.fd, &pad) <= 0) break;
+            }
+            if (!ctx.stop.load(.seq_cst)) {
+                _ = sendNoSigpipe(ctx.fd, "\r\n\r\n");
+            }
+        }
+    };
+    const thr = try std.Thread.spawn(.{}, OversizedCtx.run, .{OversizedCtx{ .fd = fds[1], .stop = &stop_writer }});
+    const res = executeHttp1OnFd(fds[0], "dagger.local", "/query", "{version}", null, false);
+    stop_writer.store(true, .seq_cst);
+    _ = c.close(fds[0]);
+    thr.join();
+    try std.testing.expectError(error.HeadersTooLarge, res);
+}
+
+test "parseHttpResponseFraming rejects empty and trailing-comma Transfer-Encoding" {
+    const empty_te = "HTTP/1.1 200 OK\r\nTransfer-Encoding: \r\n";
+    try std.testing.expectError(error.MalformedHttp, parseHttpResponseFraming(empty_te));
+
+    const trailing_comma_te = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked,\r\n";
+    try std.testing.expectError(error.MalformedHttp, parseHttpResponseFraming(trailing_comma_te));
 }

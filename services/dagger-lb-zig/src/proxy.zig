@@ -7,12 +7,22 @@ const cnsa2 = @import("cnsa2_crypto");
 
 pub const LB_AUDIT_CONTEXT = "ckodex.dagger-lb.audit.v1";
 
+extern "c" fn ferror(stream: *c.FILE) c_int;
+
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_GATE_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_UPSTREAM_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SVID_FILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_INFLIGHT: usize = 256;
 const MAX_RETAINED_AUDIT_RECORDS: usize = 1024;
+const MAX_H2_HEADER_COUNT: usize = 128;
+const MAX_H2_DECODED_HEADER_BYTES: usize = 64 * 1024;
+const MAX_H2_DYNAMIC_TABLE_SIZE: usize = 4096;
+const MAX_H2_FRAME_PAYLOAD: usize = 16384;
+const MAX_ANTI_VIOLATIONS: usize = 64;
+const DEFAULT_CONNECT_TIMEOUT_MS: i32 = 5000;
+const GATE_CONNECT_TIMEOUT_MS: i32 = 3000;
 
 fn setSocketTimeouts(fd: c.fd_t, secs: i64) void {
     const tv: c.timeval = .{ .sec = @intCast(secs), .usec = 0 };
@@ -24,14 +34,295 @@ fn setSocketTimeouts(fd: c.fd_t, secs: i64) void {
     }
 }
 
-fn sendNoSigpipe(fd: c.fd_t, data: []const u8) void {
+fn monotonicNowMs() i64 {
+    var ts: c.timespec = .{ .sec = 0, .nsec = 0 };
+    if (c.clock_gettime(c.CLOCK.MONOTONIC, &ts) != 0) return 0;
+    const sec_ms = std.math.mul(i64, @intCast(ts.sec), 1000) catch return std.math.maxInt(i64);
+    const nsec_ms: i64 = @intCast(@divTrunc(ts.nsec, 1_000_000));
+    return std.math.add(i64, sec_ms, nsec_ms) catch std.math.maxInt(i64);
+}
+
+fn connectWithTimeout(
+    fd: c.fd_t,
+    addr: *const c.sockaddr,
+    addr_len: c.socklen_t,
+    timeout_ms: i32,
+) !void {
+    const o_nonblock_flag: c_int = @intCast(@as(u32, @bitCast(c.O{ .NONBLOCK = true })));
+    const orig_flags = c.fcntl(fd, c.F.GETFL, @as(c_int, 0));
+    if (orig_flags < 0) return error.ConnectFailed;
+    if (c.fcntl(fd, c.F.SETFL, orig_flags | o_nonblock_flag) != 0) {
+        return error.ConnectFailed;
+    }
+
+    const rc = c.connect(fd, addr, addr_len);
+    if (rc != 0) {
+        const e = std.posix.errno(rc);
+        if (e != .INPROGRESS and e != .INTR) {
+            return error.ConnectFailed;
+        }
+        const budget_ms: i64 = @max(timeout_ms, 1);
+        const start_ms = monotonicNowMs();
+        while (true) {
+            const elapsed = monotonicNowMs() - start_ms;
+            const rem_ms = budget_ms - elapsed;
+            if (rem_ms <= 0) return error.ConnectTimeout;
+            const wait_ms: i32 = @intCast(@min(rem_ms, std.math.maxInt(i32)));
+            var pfd = [_]c.pollfd{.{
+                .fd = fd,
+                .events = c.POLL.OUT,
+                .revents = 0,
+            }};
+            const prc = c.poll(&pfd, 1, wait_ms);
+            if (prc < 0) {
+                if (std.posix.errno(prc) == .INTR) continue;
+                return error.ConnectFailed;
+            }
+            if (prc == 0) return error.ConnectTimeout;
+            var so_err: c_int = 0;
+            var so_err_len: c.socklen_t = @sizeOf(c_int);
+            if (c.getsockopt(fd, c.SOL.SOCKET, c.SO.ERROR, &so_err, &so_err_len) != 0 or so_err != 0) {
+                return error.ConnectFailed;
+            }
+            break;
+        }
+    }
+
+    if (c.fcntl(fd, c.F.SETFL, orig_flags) != 0) {
+        return error.ConnectFailed;
+    }
+}
+
+fn endpointHost(endpoint: []const u8) []const u8 {
+    const colon = std.mem.lastIndexOfScalar(u8, endpoint, ':') orelse return endpoint;
+    const host = std.mem.trim(u8, endpoint[0..colon], " \t[]");
+    if (host.len == 0) return "localhost";
+    return host;
+}
+
+fn parseScopeDeadlineSecs(dl_raw_opt: ?[]const u8) !i64 {
+    const dl_str = dl_raw_opt orelse return 10;
+    const trimmed = std.mem.trim(u8, dl_str, " \t\r\n");
+    if (!isDigitsOnly(trimmed)) return error.InvalidDeadline;
+    const parsed_ms = std.fmt.parseInt(u64, trimmed, 10) catch return error.InvalidDeadline;
+    if (parsed_ms == 0) return error.InvalidDeadline;
+    const rounded_ms = std.math.add(u64, parsed_ms, 999) catch std.math.maxInt(u64);
+    const clamped_s: u64 = @max(1, @min(10, rounded_ms / 1000));
+    return @intCast(clamped_s);
+}
+
+fn parseAntiViolations(allocator: std.mem.Allocator, raw_opt: ?[]const u8) ![]const []const u8 {
+    const raw = raw_opt orelse return &.{};
+    var list = std.ArrayList([]const u8).empty;
+    errdefer list.deinit(allocator);
+    var it = std.mem.splitScalar(u8, raw, ',');
+    while (it.next()) |part| {
+        const trimmed = std.mem.trim(u8, part, " \t");
+        if (trimmed.len == 0) continue;
+        if (list.items.len >= MAX_ANTI_VIOLATIONS) return error.TooManyAntiViolations;
+        try list.append(allocator, trimmed);
+    }
+    if (list.items.len == 0) {
+        list.deinit(allocator);
+        return &.{};
+    }
+    return list.toOwnedSlice(allocator);
+}
+
+fn isReservedSecurityHeader(name: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(name, "x-ckodex-") or
+        std.ascii.startsWithIgnoreCase(name, "x-ckx-lease-") or
+        std.ascii.eqlIgnoreCase(name, "traceparent");
+}
+
+fn isValidH2PseudoHeaderName(name: []const u8) bool {
+    return std.mem.eql(u8, name, ":method") or
+        std.mem.eql(u8, name, ":scheme") or
+        std.mem.eql(u8, name, ":authority") or
+        std.mem.eql(u8, name, ":path");
+}
+
+fn isValidH2HeaderName(name: []const u8) bool {
+    if (name.len == 0) return false;
+    if (name[0] == ':') return isValidH2PseudoHeaderName(name);
+    for (name) |ch| {
+        if (ch >= 'A' and ch <= 'Z') return false;
+    }
+    return isValidHttpToken(name);
+}
+
+const HpackEntry = struct {
+    name: []const u8,
+    value: []const u8,
+};
+
+// RFC 7541 Appendix A static table (indices 1..=61).
+const HPACK_STATIC_TABLE = [_]HpackEntry{
+    .{ .name = ":authority", .value = "" },
+    .{ .name = ":method", .value = "GET" },
+    .{ .name = ":method", .value = "POST" },
+    .{ .name = ":path", .value = "/" },
+    .{ .name = ":path", .value = "/index.html" },
+    .{ .name = ":scheme", .value = "http" },
+    .{ .name = ":scheme", .value = "https" },
+    .{ .name = ":status", .value = "200" },
+    .{ .name = ":status", .value = "204" },
+    .{ .name = ":status", .value = "206" },
+    .{ .name = ":status", .value = "304" },
+    .{ .name = ":status", .value = "400" },
+    .{ .name = ":status", .value = "404" },
+    .{ .name = ":status", .value = "500" },
+    .{ .name = "accept-charset", .value = "" },
+    .{ .name = "accept-encoding", .value = "gzip, deflate" },
+    .{ .name = "accept-language", .value = "" },
+    .{ .name = "accept-ranges", .value = "" },
+    .{ .name = "accept", .value = "" },
+    .{ .name = "access-control-allow-origin", .value = "" },
+    .{ .name = "age", .value = "" },
+    .{ .name = "allow", .value = "" },
+    .{ .name = "authorization", .value = "" },
+    .{ .name = "cache-control", .value = "" },
+    .{ .name = "content-disposition", .value = "" },
+    .{ .name = "content-encoding", .value = "" },
+    .{ .name = "content-language", .value = "" },
+    .{ .name = "content-length", .value = "" },
+    .{ .name = "content-location", .value = "" },
+    .{ .name = "content-range", .value = "" },
+    .{ .name = "content-type", .value = "" },
+    .{ .name = "cookie", .value = "" },
+    .{ .name = "date", .value = "" },
+    .{ .name = "etag", .value = "" },
+    .{ .name = "expect", .value = "" },
+    .{ .name = "expires", .value = "" },
+    .{ .name = "from", .value = "" },
+    .{ .name = "host", .value = "" },
+    .{ .name = "if-match", .value = "" },
+    .{ .name = "if-modified-since", .value = "" },
+    .{ .name = "if-none-match", .value = "" },
+    .{ .name = "if-range", .value = "" },
+    .{ .name = "if-unmodified-since", .value = "" },
+    .{ .name = "last-modified", .value = "" },
+    .{ .name = "link", .value = "" },
+    .{ .name = "location", .value = "" },
+    .{ .name = "max-forwards", .value = "" },
+    .{ .name = "proxy-authenticate", .value = "" },
+    .{ .name = "proxy-authorization", .value = "" },
+    .{ .name = "range", .value = "" },
+    .{ .name = "referer", .value = "" },
+    .{ .name = "refresh", .value = "" },
+    .{ .name = "retry-after", .value = "" },
+    .{ .name = "server", .value = "" },
+    .{ .name = "set-cookie", .value = "" },
+    .{ .name = "strict-transport-security", .value = "" },
+    .{ .name = "transfer-encoding", .value = "" },
+    .{ .name = "user-agent", .value = "" },
+    .{ .name = "vary", .value = "" },
+    .{ .name = "via", .value = "" },
+    .{ .name = "www-authenticate", .value = "" },
+};
+
+fn sendNoSigpipeAll(fd: c.fd_t, data: []const u8) !void {
     const flags: u32 = if (builtin.os.tag == .linux) c.MSG.NOSIGNAL else 0;
     var sent: usize = 0;
     while (sent < data.len) {
         const n = c.send(fd, data.ptr + sent, data.len - sent, flags);
-        if (n <= 0) return;
+        if (n < 0) {
+            if (std.posix.errno(n) == .INTR) continue;
+            return error.WriteFailed;
+        }
+        if (n == 0) return error.WriteFailed;
         sent += @intCast(n);
     }
+}
+
+fn sendNoSigpipe(fd: c.fd_t, data: []const u8) void {
+    sendNoSigpipeAll(fd, data) catch {};
+}
+
+fn isSafeHeaderValue(val: []const u8) bool {
+    for (val) |ch| {
+        if (ch == '\r' or ch == '\n' or ch == 0 or ch == 0x7f) return false;
+        if (ch < 0x20 and ch != '\t') return false;
+    }
+    return true;
+}
+
+fn isValidHttpToken(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |ch| {
+        if (ch <= 0x20 or ch >= 0x7f) return false;
+        switch (ch) {
+            '(', ')', '<', '>', '@', ',', ';', ':', '\\', '"', '/', '[', ']', '?', '=', '{', '}' => return false,
+            else => {},
+        }
+    }
+    return true;
+}
+
+fn isValidRequestTarget(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |ch| {
+        if (ch <= 0x20 or ch >= 0x7f) return false;
+    }
+    return true;
+}
+
+fn isDigitsOnly(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |ch| {
+        if (ch < '0' or ch > '9') return false;
+    }
+    return true;
+}
+
+fn parseHttpStatusCode(head: []const u8) ?u16 {
+    const line_end = std.mem.indexOf(u8, head, "\r\n") orelse head.len;
+    const status_line = head[0..line_end];
+    const prefix = if (std.mem.startsWith(u8, status_line, "HTTP/1.1 "))
+        "HTTP/1.1 "
+    else if (std.mem.startsWith(u8, status_line, "HTTP/1.0 "))
+        "HTTP/1.0 "
+    else
+        return null;
+    if (status_line.len < prefix.len + 3) return null;
+    const code_slice = status_line[prefix.len .. prefix.len + 3];
+    if (!isDigitsOnly(code_slice)) return null;
+    if (status_line.len > prefix.len + 3 and status_line[prefix.len + 3] != ' ') return null;
+    return std.fmt.parseInt(u16, code_slice, 10) catch null;
+}
+
+fn isSuccess200Status(head: []const u8) bool {
+    return parseHttpStatusCode(head) == 200;
+}
+
+fn isAllowlistedForwardHeader(name: []const u8) bool {
+    if (std.ascii.startsWithIgnoreCase(name, "x-ckodex-") or
+        std.ascii.startsWithIgnoreCase(name, "x-ckx-lease-"))
+    {
+        return false;
+    }
+    const allowlist = [_][]const u8{
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "authorization",
+        "content-type",
+        "content-encoding",
+        "user-agent",
+        "origin",
+        "x-dagger-session-id",
+        "x-docker-expose-session-uuid",
+        "x-request-id",
+        "tracestate",
+        "baggage",
+        "grpc-timeout",
+        "if-none-match",
+        "if-modified-since",
+    };
+    for (allowlist) |allowed| {
+        if (std.ascii.eqlIgnoreCase(name, allowed)) return true;
+    }
+    return false;
 }
 
 pub const TlsConfig = struct {
@@ -52,6 +343,7 @@ pub const UpstreamTlsConfig = struct {
 
 pub const GovernanceConfig = struct {
     gate_addr: ?[]const u8 = null,
+    allow_non_loopback_gate: bool = false,
     upstream_tls: ?UpstreamTlsConfig = null,
     svid_reload_secs: u64 = 0,
     upstream_timeout_secs: i64 = 3600,
@@ -66,17 +358,26 @@ pub const SignedAuditRecord = struct {
     verifying_key_hex: [5184]u8,
 };
 
-const SpinLock = struct {
-    state: std.atomic.Value(bool) = .init(false),
+const Mutex = struct {
+    mu: if (builtin.os.tag == .windows) std.atomic.Value(bool) else c.pthread_mutex_t =
+        if (builtin.os.tag == .windows) .init(false) else c.PTHREAD_MUTEX_INITIALIZER,
 
-    fn lock(self: *SpinLock) void {
-        while (self.state.cmpxchgWeak(false, true, .acquire, .monotonic) != null) {
-            std.atomic.spinLoopHint();
+    fn lock(self: *Mutex) void {
+        if (builtin.os.tag == .windows) {
+            while (self.mu.cmpxchgWeak(false, true, .acquire, .monotonic) != null) {
+                std.atomic.spinLoopHint();
+            }
+        } else {
+            _ = c.pthread_mutex_lock(&self.mu);
         }
     }
 
-    fn unlock(self: *SpinLock) void {
-        self.state.store(false, .release);
+    fn unlock(self: *Mutex) void {
+        if (builtin.os.tag == .windows) {
+            self.mu.store(false, .release);
+        } else {
+            _ = c.pthread_mutex_unlock(&self.mu);
+        }
     }
 };
 
@@ -106,15 +407,16 @@ pub const DaggerLoadBalancerServer = struct {
     bind_ip_be: u32,
     port: u16,
     stop: std.atomic.Value(bool),
-    mu: SpinLock,
+    mu: Mutex,
     router: *lb.RendezvousRouter,
     tls_cfg: ?TlsConfig,
     tls_ctx: ?cnsa2.Cnsa2TlsServerCtx,
     gov_cfg: GovernanceConfig,
     last_svid_check_s: i64,
-    last_svid_mtime_s: i64,
+    last_svid_sha384: [48]u8,
     signer: cnsa2.MlDsa87Signer,
     recorder: merkle.MerkleFlightRecorder,
+    evicted_audit_count: usize,
     audit_leaves: std.ArrayList([]u8),
     signed_records: std.ArrayList(SignedAuditRecord),
     inflight: std.atomic.Value(usize),
@@ -157,8 +459,14 @@ pub const DaggerLoadBalancerServer = struct {
         tls_cfg_opt: ?TlsConfig,
         gov_cfg: GovernanceConfig,
     ) !*DaggerLoadBalancerServer {
+        if (gov_cfg.gate_addr) |ga| {
+            const ghp = try parseHostPort(ga);
+            if (!gov_cfg.allow_non_loopback_gate and ghp.ip_be != std.mem.nativeToBig(u32, 0x7f000001)) {
+                return error.NonLoopbackGateForbidden;
+            }
+        }
         var tls_ctx_opt: ?cnsa2.Cnsa2TlsServerCtx = null;
-        var initial_mtime: i64 = 0;
+        var initial_svid_sha384: [48]u8 = std.mem.zeroes([48]u8);
         if (tls_cfg_opt) |tls_cfg| {
             tls_ctx_opt = try cnsa2.Cnsa2TlsServerCtx.initFromFiles(
                 allocator,
@@ -168,7 +476,7 @@ pub const DaggerLoadBalancerServer = struct {
                 tls_cfg.profile,
                 tls_cfg.require_client_auth,
             );
-            initial_mtime = fileMtimeSum(tls_cfg.ca_path, tls_cfg.cert_path, tls_cfg.key_path);
+            initial_svid_sha384 = try computeSvidFilesSha384(tls_cfg.ca_path, tls_cfg.cert_path, tls_cfg.key_path);
         }
         errdefer if (tls_ctx_opt) |*ctx| ctx.deinit();
 
@@ -214,9 +522,10 @@ pub const DaggerLoadBalancerServer = struct {
             .tls_ctx = tls_ctx_opt,
             .gov_cfg = gov_cfg,
             .last_svid_check_s = nowUnixS(),
-            .last_svid_mtime_s = initial_mtime,
+            .last_svid_sha384 = initial_svid_sha384,
             .signer = signer,
             .recorder = merkle.MerkleFlightRecorder.init(allocator),
+            .evicted_audit_count = 0,
             .audit_leaves = .empty,
             .signed_records = .empty,
             .inflight = .init(0),
@@ -229,14 +538,31 @@ pub const DaggerLoadBalancerServer = struct {
     fn maybeReloadSvid(self: *DaggerLoadBalancerServer) void {
         if (self.gov_cfg.svid_reload_secs == 0) return;
         const tls_cfg = self.tls_cfg orelse return;
+        if (self.gov_cfg.svid_reload_secs > @as(u64, std.math.maxInt(i64))) return;
+        const interval_s: i64 = @intCast(self.gov_cfg.svid_reload_secs);
         const now = nowUnixS();
-        if (now - self.last_svid_check_s < @as(i64, @intCast(self.gov_cfg.svid_reload_secs))) return;
+
+        self.mu.lock();
+        if (now - self.last_svid_check_s < interval_s) {
+            self.mu.unlock();
+            return;
+        }
         self.last_svid_check_s = now;
+        const prev_sha384 = self.last_svid_sha384;
+        self.mu.unlock();
 
-        const mtime_sum = fileMtimeSum(tls_cfg.ca_path, tls_cfg.cert_path, tls_cfg.key_path);
-        if (mtime_sum == self.last_svid_mtime_s) return;
+        const current_sha384 = computeSvidFilesSha384(tls_cfg.ca_path, tls_cfg.cert_path, tls_cfg.key_path) catch return;
+        if (std.mem.eql(u8, &current_sha384, &prev_sha384)) return;
 
-        var fresh = cnsa2.Cnsa2TlsServerCtx.initFromFiles(
+        cnsa2.validateServerCertCaAndSan(
+            self.allocator,
+            tls_cfg.ca_path,
+            tls_cfg.cert_path,
+            tls_cfg.profile,
+            tls_cfg.require_client_auth,
+        ) catch return;
+
+        const fresh = cnsa2.Cnsa2TlsServerCtx.initFromFiles(
             self.allocator,
             tls_cfg.ca_path,
             tls_cfg.cert_path,
@@ -246,21 +572,21 @@ pub const DaggerLoadBalancerServer = struct {
         ) catch return; // Fail closed: retain last-good TLS context on invalid rotation.
 
         self.mu.lock();
-        if (self.tls_ctx) |*old| old.deinit();
+        var old_ctx = self.tls_ctx;
         self.tls_ctx = fresh;
-        self.last_svid_mtime_s = mtime_sum;
+        self.last_svid_sha384 = current_sha384;
         self.mu.unlock();
-        _ = &fresh;
+        if (old_ctx) |*old| old.deinit();
     }
 
     pub fn shutdown(self: *DaggerLoadBalancerServer) void {
         self.stop.store(true, .seq_cst);
-        // Self-wake loopback dial so accept() unblocks cleanly on Darwin & Linux
+        const wake_ip_be = if (self.bind_ip_be == 0) std.mem.nativeToBig(u32, 0x7f000001) else self.bind_ip_be;
         const wake_fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
         if (wake_fd >= 0) {
             const addr: c.sockaddr.in = .{
                 .port = std.mem.nativeToBig(u16, self.port),
-                .addr = std.mem.nativeToBig(u32, 0x7f000001),
+                .addr = wake_ip_be,
             };
             _ = c.connect(wake_fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in));
             _ = c.close(wake_fd);
@@ -269,8 +595,7 @@ pub const DaggerLoadBalancerServer = struct {
             t.join();
             self.thread = null;
         }
-        var wait_ticks: usize = 0;
-        while (self.inflight.load(.seq_cst) > 0 and wait_ticks < 500) : (wait_ticks += 1) {
+        while (self.inflight.load(.seq_cst) > 0) {
             const ts: c.timespec = .{ .sec = 0, .nsec = 10_000_000 };
             _ = c.nanosleep(&ts, null);
         }
@@ -311,11 +636,16 @@ pub const DaggerLoadBalancerServer = struct {
     } {
         self.mu.lock();
         defer self.mu.unlock();
+        if (index < self.evicted_audit_count) return merkle.MerkleError.IndexOutOfBounds;
+        const local_idx = index - self.evicted_audit_count;
+        if (local_idx >= self.signed_records.items.len or local_idx >= self.audit_leaves.items.len) {
+            return merkle.MerkleError.IndexOutOfBounds;
+        }
         const proof = try self.recorder.inclusionProof(index);
-        const rec = self.signed_records.items[index];
+        const rec = self.signed_records.items[local_idx];
         return .{
             .proof = proof,
-            .leaf = self.audit_leaves.items[index],
+            .leaf = self.audit_leaves.items[local_idx],
             .json_line = rec.json_line,
             .signature = rec.signature,
             .verifying_key_bytes = self.signer.pk_bytes,
@@ -342,6 +672,11 @@ pub const DaggerLoadBalancerServer = struct {
             self.allocator.free(line);
             return;
         };
+        if (sig.len != 4627) {
+            self.allocator.free(line);
+            self.allocator.free(sig);
+            return;
+        }
         const vk_hex = self.signer.verifyingKeyHex();
         var digest: [48]u8 = undefined;
         std.crypto.hash.sha2.Sha384.hash(line, &digest, .{});
@@ -359,32 +694,43 @@ pub const DaggerLoadBalancerServer = struct {
 
         self.mu.lock();
         defer self.mu.unlock();
-        _ = self.recorder.append(leaf) catch {
+        self.recorder.leaves.ensureUnusedCapacity(self.allocator, 1) catch {
             self.allocator.free(line);
             self.allocator.free(sig);
             self.allocator.free(leaf);
             return;
         };
+        if (self.audit_leaves.items.len < MAX_RETAINED_AUDIT_RECORDS) {
+            self.audit_leaves.ensureUnusedCapacity(self.allocator, 1) catch {
+                self.allocator.free(line);
+                self.allocator.free(sig);
+                self.allocator.free(leaf);
+                return;
+            };
+        }
+        if (self.signed_records.items.len < MAX_RETAINED_AUDIT_RECORDS) {
+            self.signed_records.ensureUnusedCapacity(self.allocator, 1) catch {
+                self.allocator.free(line);
+                self.allocator.free(sig);
+                self.allocator.free(leaf);
+                return;
+            };
+        }
+        self.recorder.leaves.appendAssumeCapacity(merkle.leafHash(leaf));
         if (self.audit_leaves.items.len >= MAX_RETAINED_AUDIT_RECORDS) {
             const old_leaf = self.audit_leaves.orderedRemove(0);
             self.allocator.free(old_leaf);
-        }
-        self.audit_leaves.append(self.allocator, leaf) catch {
-            self.allocator.free(leaf);
-        };
-        if (self.signed_records.items.len >= MAX_RETAINED_AUDIT_RECORDS) {
             const old_rec = self.signed_records.orderedRemove(0);
             self.allocator.free(old_rec.json_line);
             self.allocator.free(old_rec.signature);
+            self.evicted_audit_count += 1;
         }
-        self.signed_records.append(self.allocator, .{
+        self.audit_leaves.appendAssumeCapacity(leaf);
+        self.signed_records.appendAssumeCapacity(.{
             .json_line = line,
             .signature = sig,
             .verifying_key_hex = vk_hex,
-        }) catch {
-            self.allocator.free(line);
-            self.allocator.free(sig);
-        };
+        });
     }
 
     const ConnTask = struct {
@@ -397,8 +743,19 @@ pub const DaggerLoadBalancerServer = struct {
         const client_fd = task.client_fd;
         defer _ = self.inflight.fetchSub(1, .seq_cst);
         setSocketTimeouts(client_fd, 15);
-        if (self.tls_ctx) |*ctx| {
-            var tls_stream = ctx.acceptFd(client_fd) catch {
+        if (self.tls_cfg != null) {
+            self.mu.lock();
+            const ctx_ref_opt: ?cnsa2.Cnsa2TlsServerCtx = if (self.tls_ctx) |*ctx|
+                ctx.cloneRef() catch null
+            else
+                null;
+            self.mu.unlock();
+            var ctx_ref = ctx_ref_opt orelse {
+                _ = c.close(client_fd);
+                return;
+            };
+            defer ctx_ref.deinit();
+            var tls_stream = ctx_ref.acceptFd(client_fd) catch {
                 _ = c.close(client_fd);
                 return;
             };
@@ -417,14 +774,18 @@ pub const DaggerLoadBalancerServer = struct {
     fn acceptLoop(self: *DaggerLoadBalancerServer) void {
         while (!self.stop.load(.seq_cst)) {
             const client_fd = c.accept(self.srv_fd, null, null);
-            if (client_fd < 0) continue;
+            if (client_fd < 0) {
+                if (!self.stop.load(.seq_cst)) {
+                    const ts: c.timespec = .{ .sec = 0, .nsec = 5_000_000 };
+                    _ = c.nanosleep(&ts, null);
+                }
+                continue;
+            }
             if (self.stop.load(.seq_cst)) {
                 _ = c.close(client_fd);
                 break;
             }
-            if (self.inflight.load(.seq_cst) == 0) {
-                self.maybeReloadSvid();
-            }
+            self.maybeReloadSvid();
             const prev = self.inflight.fetchAdd(1, .seq_cst);
             if (prev >= MAX_INFLIGHT) {
                 _ = self.inflight.fetchSub(1, .seq_cst);
@@ -491,10 +852,24 @@ pub const DaggerLoadBalancerServer = struct {
         const first_line_end = std.mem.indexOf(u8, headers_raw, "\r\n") orelse hend;
         const req_line = headers_raw[0..first_line_end];
         var parts = std.mem.splitScalar(u8, req_line, ' ');
-        const method = parts.next() orelse "GET";
-        const path = parts.next() orelse "/";
-        if (std.mem.indexOfAny(u8, method, "\r\n") != null or std.mem.indexOfAny(u8, path, "\r\n") != null) {
-            writeSimpleIoResponse(io, "400 Bad Request", "{\"error\":\"CRLF injection rejected\"}");
+        const method = parts.next() orelse {
+            writeSimpleIoResponse(io, "400 Bad Request", "{\"error\":\"malformed request line\"}");
+            return;
+        };
+        const path = parts.next() orelse {
+            writeSimpleIoResponse(io, "400 Bad Request", "{\"error\":\"malformed request line\"}");
+            return;
+        };
+        const version = parts.next() orelse {
+            writeSimpleIoResponse(io, "400 Bad Request", "{\"error\":\"missing HTTP version\"}");
+            return;
+        };
+        if (parts.next() != null or
+            !isValidHttpToken(method) or
+            !isValidRequestTarget(path) or
+            (!std.mem.eql(u8, version, "HTTP/1.1") and !std.mem.eql(u8, version, "HTTP/1.0")))
+        {
+            writeSimpleIoResponse(io, "400 Bad Request", "{\"error\":\"invalid HTTP request line\"}");
             return;
         }
 
@@ -507,6 +882,21 @@ pub const DaggerLoadBalancerServer = struct {
 
         var has_te = false;
         var parsed_cl: ?usize = null;
+        var seen_sec_hdrs: [64][]const u8 = undefined;
+        var seen_sec_count: usize = 0;
+        var hdr_spiffe_opt: ?[]const u8 = null;
+        var hdr_expose_sid_opt: ?[]const u8 = null;
+        var hdr_dagger_sid_opt: ?[]const u8 = null;
+        var hdr_workspace_opt: ?[]const u8 = null;
+        var hdr_check_target_opt: ?[]const u8 = null;
+        var hdr_branch_tier_opt: ?[]const u8 = null;
+        var hdr_policy_epoch_opt: ?[]const u8 = null;
+        var hdr_artifact_ref_opt: ?[]const u8 = null;
+        var hdr_anti_violations_opt: ?[]const u8 = null;
+        var hdr_lease_id_opt: ?[]const u8 = null;
+        var hdr_lease_dl_opt: ?[]const u8 = null;
+        var hdr_lease_tok_opt: ?[]const u8 = null;
+        var hdr_traceparent_opt: ?[]const u8 = null;
         {
             var h_it = std.mem.splitSequence(u8, headers_raw, "\r\n");
             _ = h_it.next();
@@ -528,9 +918,17 @@ pub const DaggerLoadBalancerServer = struct {
                 }
                 const k = raw_name;
                 const v = std.mem.trim(u8, line[colon + 1 ..], " \t");
+                if (!isSafeHeaderValue(v)) {
+                    writeSimpleIoResponse(io, "400 Bad Request", "{\"error\":\"control char in header value\"}");
+                    return;
+                }
                 if (std.ascii.eqlIgnoreCase(k, "transfer-encoding")) {
                     has_te = true;
                 } else if (std.ascii.eqlIgnoreCase(k, "content-length")) {
+                    if (!isDigitsOnly(v)) {
+                        writeSimpleIoResponse(io, "400 Bad Request", "{\"error\":\"invalid content-length\"}");
+                        return;
+                    }
                     const cl_val = std.fmt.parseInt(usize, v, 10) catch {
                         writeSimpleIoResponse(io, "400 Bad Request", "{\"error\":\"invalid content-length\"}");
                         return;
@@ -544,6 +942,57 @@ pub const DaggerLoadBalancerServer = struct {
                         return;
                     }
                     parsed_cl = cl_val;
+                } else if (isReservedSecurityHeader(k) or
+                    std.ascii.eqlIgnoreCase(k, "x-docker-expose-session-uuid") or
+                    std.ascii.eqlIgnoreCase(k, "x-dagger-session-id"))
+                {
+                    for (seen_sec_hdrs[0..seen_sec_count]) |prev_k| {
+                        if (std.ascii.eqlIgnoreCase(prev_k, k)) {
+                            writeSimpleIoResponse(io, "400 Bad Request", "{\"error\":\"duplicate security or routing header\"}");
+                            return;
+                        }
+                    }
+                    if (seen_sec_count >= seen_sec_hdrs.len) {
+                        writeSimpleIoResponse(io, "400 Bad Request", "{\"error\":\"too many security or routing headers\"}");
+                        return;
+                    }
+                    seen_sec_hdrs[seen_sec_count] = k;
+                    seen_sec_count += 1;
+                    if (std.ascii.eqlIgnoreCase(k, "x-ckodex-spiffe-id")) {
+                        hdr_spiffe_opt = v;
+                    } else if (std.ascii.eqlIgnoreCase(k, "x-docker-expose-session-uuid")) {
+                        hdr_expose_sid_opt = v;
+                    } else if (std.ascii.eqlIgnoreCase(k, "x-dagger-session-id")) {
+                        hdr_dagger_sid_opt = v;
+                    } else if (std.ascii.eqlIgnoreCase(k, "x-ckodex-workspace")) {
+                        hdr_workspace_opt = v;
+                    } else if (std.ascii.eqlIgnoreCase(k, "x-ckodex-check-target")) {
+                        hdr_check_target_opt = v;
+                    } else if (std.ascii.eqlIgnoreCase(k, "x-ckodex-branch-tier")) {
+                        hdr_branch_tier_opt = v;
+                    } else if (std.ascii.eqlIgnoreCase(k, "x-ckodex-policy-epoch")) {
+                        hdr_policy_epoch_opt = v;
+                    } else if (std.ascii.eqlIgnoreCase(k, "x-ckodex-artifact-ref")) {
+                        hdr_artifact_ref_opt = v;
+                    } else if (std.ascii.eqlIgnoreCase(k, "x-ckodex-anti-violations")) {
+                        hdr_anti_violations_opt = v;
+                    } else if (std.ascii.eqlIgnoreCase(k, "x-ckx-lease-id")) {
+                        hdr_lease_id_opt = v;
+                    } else if (std.ascii.eqlIgnoreCase(k, "x-ckx-lease-deadline-ms")) {
+                        hdr_lease_dl_opt = v;
+                    } else if (std.ascii.eqlIgnoreCase(k, "x-ckx-lease-token")) {
+                        hdr_lease_tok_opt = v;
+                    } else if (std.ascii.eqlIgnoreCase(k, "traceparent")) {
+                        hdr_traceparent_opt = v;
+                    }
+                }
+            }
+        }
+        if (hdr_expose_sid_opt) |expose_sid| {
+            if (hdr_dagger_sid_opt) |dagger_sid| {
+                if (!std.mem.eql(u8, expose_sid, dagger_sid)) {
+                    writeSimpleIoResponse(io, "400 Bad Request", "{\"error\":\"conflicting session identity headers\"}");
+                    return;
                 }
             }
         }
@@ -591,12 +1040,16 @@ pub const DaggerLoadBalancerServer = struct {
         };
 
         if (std.mem.eql(u8, req.path, "/healthz")) {
+            if (!std.mem.eql(u8, req.method, "GET")) {
+                writeSimpleIoResponse(io, "405 Method Not Allowed", "{\"error\":\"method not allowed\"}");
+                return;
+            }
             writeSimpleIoResponse(io, "200 OK", "{\"status\":\"ok\"}");
             return;
         }
 
-        const hdr_spiffe = req.header("x-ckodex-spiffe-id") orelse "";
-        const spiffe_id: []const u8 = if (self.tls_ctx != null) blk: {
+        const hdr_spiffe = hdr_spiffe_opt orelse "";
+        const spiffe_id: []const u8 = if (self.tls_cfg != null) blk: {
             const cert_id = mtls_peer_spiffe orelse {
                 self.recordAudit(hdr_spiffe, "anonymous-session", .isolated_pr_ro, "NONE", "DENY");
                 writeSimpleIoResponse(io, "403 Forbidden", "{\"error\":\"client X.509-SVID missing SPIFFE URI SAN\"}");
@@ -616,28 +1069,35 @@ pub const DaggerLoadBalancerServer = struct {
             return;
         }
 
-        const session_uuid = req.header("x-docker-expose-session-uuid") orelse
-            (req.header("x-dagger-session-id") orelse "anonymous-session");
-        const workspace = req.header("x-ckodex-workspace") orelse "default-workspace";
-        const check_target = req.header("x-ckodex-check-target") orelse "default-check";
-        const branch_tier = req.header("x-ckodex-branch-tier") orelse "pr";
-        const policy_epoch = req.header("x-ckodex-policy-epoch") orelse "epoch-default";
-        const scope_lease_id = req.header("x-ckx-lease-id");
-        const scope_dl_raw = req.header("x-ckx-lease-deadline-ms");
-        const traceparent_hdr = req.header("traceparent");
-        const scope_tok_hdr = req.header("x-ckx-lease-token");
+        const session_uuid = hdr_expose_sid_opt orelse
+            (hdr_dagger_sid_opt orelse "anonymous-session");
+        const workspace = hdr_workspace_opt orelse "default-workspace";
+        const check_target = hdr_check_target_opt orelse "default-check";
+        const branch_tier = hdr_branch_tier_opt orelse "pr";
+        const policy_epoch = hdr_policy_epoch_opt orelse "epoch-default";
+        const artifact_ref: ?[]const u8 = if (hdr_artifact_ref_opt) |ar|
+            if (ar.len > 0) ar else null
+        else
+            null;
+        const anti_violations = parseAntiViolations(self.allocator, hdr_anti_violations_opt) catch {
+            self.recordAudit(spiffe_id, session_uuid, .isolated_pr_ro, "NONE", "DENY");
+            writeSimpleIoResponse(io, "400 Bad Request", "{\"error\":\"invalid anti-violations header\"}");
+            return;
+        };
+        defer if (anti_violations.len > 0) self.allocator.free(anti_violations);
+        const scope_lease_id: ?[]const u8 = if (hdr_lease_id_opt) |sid|
+            if (sid.len > 0) sid else null
+        else
+            null;
+        const scope_dl_raw = hdr_lease_dl_opt;
+        const traceparent_hdr = hdr_traceparent_opt;
+        const scope_tok_hdr = hdr_lease_tok_opt;
 
-        var scope_timeout_secs: i64 = 10;
-        if (scope_dl_raw) |dl_str| {
-            const parsed_ms = std.fmt.parseInt(u64, std.mem.trim(u8, dl_str, " \t\r\n"), 10) catch 0;
-            if (parsed_ms == 0) {
-                self.recordAudit(spiffe_id, session_uuid, .isolated_pr_ro, "NONE", "DENY");
-                writeSimpleIoResponse(io, "408 Request Timeout", "{\"error\":\"Leased Scope deadline expired or malformed\"}");
-                return;
-            }
-            const clamped_s: u64 = @max(1, @min(10, (parsed_ms + 999) / 1000));
-            scope_timeout_secs = @intCast(clamped_s);
-        }
+        const scope_timeout_secs = parseScopeDeadlineSecs(scope_dl_raw) catch {
+            self.recordAudit(spiffe_id, session_uuid, .isolated_pr_ro, "NONE", "DENY");
+            writeSimpleIoResponse(io, "408 Request Timeout", "{\"error\":\"Leased Scope deadline expired or malformed\"}");
+            return;
+        };
 
         var protected_branch = false;
         if (std.mem.eql(u8, branch_tier, "protected")) {
@@ -683,9 +1143,15 @@ pub const DaggerLoadBalancerServer = struct {
                 check_target,
                 policy_epoch,
                 scope_lease_id,
-            ) catch {
+                artifact_ref,
+                anti_violations,
+            ) catch |err| {
                 self.recordAudit(spiffe_id, session_uuid, pool, "NONE", "DENY");
-                writeSimpleIoResponse(io, "503 Service Unavailable", "{\"error\":\"ckodex-gate unavailable\"}");
+                if (err == error.GateBadGateway) {
+                    writeSimpleIoResponse(io, "502 Bad Gateway", "{\"error\":\"ckodex-gate upstream error\"}");
+                } else {
+                    writeSimpleIoResponse(io, "503 Service Unavailable", "{\"error\":\"ckodex-gate unavailable\"}");
+                }
                 return;
             };
             if (!gate_dec.allowed) {
@@ -727,6 +1193,7 @@ pub const DaggerLoadBalancerServer = struct {
         };
 
         const ep = endpoint_opt orelse {
+            self.recordAudit(spiffe_id, session_uuid, decision.pool, decision.engine_id, "DENY");
             writeSimpleIoResponse(io, "502 Bad Gateway", "{\"error\":\"missing endpoint\"}");
             return;
         };
@@ -737,6 +1204,7 @@ pub const DaggerLoadBalancerServer = struct {
             self.gov_cfg.upstream_tls,
             req.method,
             req.path,
+            req.headers_raw,
             if (decision.cache_read_only) "read-only" else "read-write",
             part_key,
             policy_epoch,
@@ -747,6 +1215,7 @@ pub const DaggerLoadBalancerServer = struct {
             scope_timeout_secs,
             req.body,
         ) catch {
+            self.recordAudit(spiffe_id, session_uuid, decision.pool, decision.engine_id, "DENY");
             writeSimpleIoResponse(io, "502 Bad Gateway", "{\"error\":\"upstream failed\"}");
             return;
         };
@@ -765,7 +1234,7 @@ pub const DaggerLoadBalancerServer = struct {
                 null;
             defer if (gate_hdr) |gh| self.allocator.free(gh);
             const gate_suffix = gate_hdr orelse "";
-            const out = if (self.tls_ctx != null)
+            const out = if (self.tls_cfg != null)
                 std.fmt.allocPrint(
                     self.allocator,
                     "{s}\r\nX-Ckodex-Selected-Engine: {s}\r\nX-Ckodex-Pool: {s}\r\nX-Ckodex-Cache-Partition: {s}\r\nX-Ckodex-Auth-Identity: {s}{s}\r\n\r\n{s}",
@@ -802,12 +1271,18 @@ pub const DaggerLoadBalancerServer = struct {
             const b = data[pos.*];
             pos.* += 1;
             if (shift > 28) return null;
-            val += @as(usize, b & 0x7f) << @intCast(shift);
+            const addend = (@as(usize, b & 0x7f)) << @intCast(shift);
+            val = std.math.add(usize, val, addend) catch return null;
             if ((b & 0x80) == 0) return val;
             shift += 7;
         }
         return null;
     }
+
+    const H2HeaderPair = struct {
+        name: []const u8,
+        value: []const u8,
+    };
 
     const H2Headers = struct {
         branch_tier: []const u8 = "pr",
@@ -815,7 +1290,17 @@ pub const DaggerLoadBalancerServer = struct {
         session_uuid: []const u8 = "h2-session",
         workspace: []const u8 = "default-workspace",
         check_target: []const u8 = "h2-grpc",
+        policy_epoch: []const u8 = "epoch-default",
+        scope_lease_id: ?[]const u8 = null,
+        scope_dl_raw: ?[]const u8 = null,
+        artifact_ref: ?[]const u8 = null,
+        anti_violations_raw: ?[]const u8 = null,
+        path: []const u8 = "/",
         stream_id: u32 = 1,
+        headers_start_off: usize = 0,
+        headers_end_off: usize = 0,
+        headers_end_stream: bool = false,
+        sanitized_headers: std.ArrayList(H2HeaderPair) = .empty,
         arena: ?std.heap.ArenaAllocator = null,
 
         fn deinit(self: *H2Headers) void {
@@ -826,6 +1311,10 @@ pub const DaggerLoadBalancerServer = struct {
     const HuffEntry = struct { code: u32, len: u8 };
 
     fn decodeHpackHuffmanZig(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
+        return decodeHpackHuffmanBounded(allocator, input, MAX_H2_DECODED_HEADER_BYTES);
+    }
+
+    fn decodeHpackHuffmanBounded(allocator: std.mem.Allocator, input: []const u8, max_out_len: usize) ![]u8 {
         const table = [_]HuffEntry{
             .{ .code = 0x1ff8, .len = 13 },    .{ .code = 0x7fffd8, .len = 23 },   .{ .code = 0xfffffe2, .len = 28 },  .{ .code = 0xfffffe3, .len = 28 },
             .{ .code = 0xfffffe4, .len = 28 }, .{ .code = 0xfffffe5, .len = 28 },  .{ .code = 0xfffffe6, .len = 28 },  .{ .code = 0xfffffe7, .len = 28 },
@@ -907,6 +1396,7 @@ pub const DaggerLoadBalancerServer = struct {
                             const shift: u6 = @intCast(cur_bits - entry.len);
                             const mask: u64 = (@as(u64, 1) << @intCast(entry.len)) - 1;
                             if (((cur >> shift) & mask) == @as(u64, entry.code)) {
+                                if (out.items.len >= max_out_len) return error.InvalidHpackHuffman;
                                 try out.append(allocator, @intCast(sym));
                                 cur_bits -= entry.len;
                                 if (cur_bits == 0) {
@@ -945,6 +1435,7 @@ pub const DaggerLoadBalancerServer = struct {
         var finished = false;
         var off: usize = HTTP2_PREFACE.len;
         while (off + 9 <= initial_bytes.len) {
+            const frame_start_off = off;
             const flen: usize = (@as(usize, initial_bytes[off]) << 16) |
                 (@as(usize, initial_bytes[off + 1]) << 8) |
                 @as(usize, initial_bytes[off + 2]);
@@ -955,14 +1446,17 @@ pub const DaggerLoadBalancerServer = struct {
                 (@as(u32, initial_bytes[off + 7]) << 8) |
                 @as(u32, initial_bytes[off + 8]);
             off += 9;
-            if (off + flen > initial_bytes.len) return error.MalformedH2Headers;
+            if (flen > initial_bytes.len - off) return error.MalformedH2Headers;
             const payload = initial_bytes[off .. off + flen];
             off += flen;
 
             if (!in_headers) {
                 if (ftype != 0x01) continue;
+                if (sid == 0 or (sid % 2) == 0) return error.MalformedH2Headers;
                 in_headers = true;
-                out.stream_id = if (sid == 0) 1 else sid;
+                out.stream_id = sid;
+                out.headers_start_off = frame_start_off;
+                out.headers_end_stream = (flags & 0x01) != 0;
                 var slice = payload;
                 var pad_len: usize = 0;
                 if ((flags & 0x08) != 0) {
@@ -976,17 +1470,23 @@ pub const DaggerLoadBalancerServer = struct {
                 }
                 if (pad_len > slice.len) return error.MalformedH2Headers;
                 slice = slice[0 .. slice.len - pad_len];
-                if (hblock.items.len + slice.len > MAX_HEADER_BYTES) return error.MalformedH2Headers;
+                if (slice.len > MAX_HEADER_BYTES or hblock.items.len > MAX_HEADER_BYTES - slice.len) {
+                    return error.MalformedH2Headers;
+                }
                 try hblock.appendSlice(alloc, slice);
                 if ((flags & 0x04) != 0) {
+                    out.headers_end_off = off;
                     finished = true;
                     break;
                 }
             } else {
                 if (ftype != 0x09 or sid != out.stream_id) return error.MalformedH2Headers;
-                if (hblock.items.len + payload.len > MAX_HEADER_BYTES) return error.MalformedH2Headers;
+                if (payload.len > MAX_HEADER_BYTES or hblock.items.len > MAX_HEADER_BYTES - payload.len) {
+                    return error.MalformedH2Headers;
+                }
                 try hblock.appendSlice(alloc, payload);
                 if ((flags & 0x04) != 0) {
+                    out.headers_end_off = off;
                     finished = true;
                     break;
                 }
@@ -996,48 +1496,128 @@ pub const DaggerLoadBalancerServer = struct {
 
         const slice = hblock.items;
         var pos: usize = 0;
+        var seen_non_table_size_update = false;
+        var seen_regular_header = false;
+        var header_count: usize = 0;
+        var decoded_bytes: usize = 0;
+        var seen_unique_hdrs: [MAX_H2_HEADER_COUNT][]const u8 = undefined;
+        var seen_unique_count: usize = 0;
+        var hdr_expose_sid_opt: ?[]const u8 = null;
+        var hdr_dagger_sid_opt: ?[]const u8 = null;
+
         while (pos < slice.len) {
             const b = slice[pos];
-            if ((b & 0x80) != 0) {
-                _ = readHpackIntZig(slice, &pos, 7) orelse return error.MalformedH2Headers;
-                continue;
-            }
-            const prefix: u3 = if ((b & 0xc0) == 0x40) 6 else if ((b & 0xe0) == 0x20) {
-                _ = readHpackIntZig(slice, &pos, 5) orelse return error.MalformedH2Headers;
-                continue;
-            } else 4;
-            const name_idx = readHpackIntZig(slice, &pos, prefix) orelse return error.MalformedH2Headers;
             var name_str: []const u8 = "";
-            if (name_idx == 0) {
-                if (pos >= slice.len) return error.MalformedH2Headers;
-                const huff_n = (slice[pos] & 0x80) != 0;
-                const nlen = readHpackIntZig(slice, &pos, 7) orelse return error.MalformedH2Headers;
-                if (pos + nlen > slice.len) return error.MalformedH2Headers;
-                const raw_n = slice[pos .. pos + nlen];
-                pos += nlen;
-                name_str = if (huff_n) try decodeHpackHuffmanZig(alloc, raw_n) else raw_n;
-            }
-            if (pos >= slice.len) return error.MalformedH2Headers;
-            const huff_v = (slice[pos] & 0x80) != 0;
-            const vlen = readHpackIntZig(slice, &pos, 7) orelse return error.MalformedH2Headers;
-            if (pos + vlen > slice.len) return error.MalformedH2Headers;
-            const raw_v = slice[pos .. pos + vlen];
-            pos += vlen;
-            const val_str = if (huff_v) try decodeHpackHuffmanZig(alloc, raw_v) else raw_v;
-            if (name_str.len == 0) continue;
+            var val_str: []const u8 = "";
 
-            if (std.ascii.eqlIgnoreCase(name_str, "x-ckodex-branch-tier")) {
+            if ((b & 0xe0) == 0x20) {
+                if (seen_non_table_size_update) return error.MalformedH2Headers;
+                const new_size = readHpackIntZig(slice, &pos, 5) orelse return error.MalformedH2Headers;
+                if (new_size > MAX_H2_DYNAMIC_TABLE_SIZE) return error.MalformedH2Headers;
+                continue;
+            } else if ((b & 0x80) != 0) {
+                seen_non_table_size_update = true;
+                const idx = readHpackIntZig(slice, &pos, 7) orelse return error.MalformedH2Headers;
+                if (idx == 0 or idx > HPACK_STATIC_TABLE.len) return error.MalformedH2Headers;
+                name_str = HPACK_STATIC_TABLE[idx - 1].name;
+                val_str = HPACK_STATIC_TABLE[idx - 1].value;
+            } else {
+                seen_non_table_size_update = true;
+                const prefix: u3 = if ((b & 0xc0) == 0x40) 6 else 4;
+                const name_idx = readHpackIntZig(slice, &pos, prefix) orelse return error.MalformedH2Headers;
+                const rem_budget = MAX_H2_DECODED_HEADER_BYTES - decoded_bytes;
+                if (name_idx == 0) {
+                    if (pos >= slice.len) return error.MalformedH2Headers;
+                    const huff_n = (slice[pos] & 0x80) != 0;
+                    const nlen = readHpackIntZig(slice, &pos, 7) orelse return error.MalformedH2Headers;
+                    if (nlen > slice.len - pos) return error.MalformedH2Headers;
+                    const raw_n = slice[pos .. pos + nlen];
+                    pos += nlen;
+                    name_str = if (huff_n) try decodeHpackHuffmanBounded(alloc, raw_n, rem_budget) else raw_n;
+                } else {
+                    if (name_idx > HPACK_STATIC_TABLE.len) return error.MalformedH2Headers;
+                    name_str = HPACK_STATIC_TABLE[name_idx - 1].name;
+                }
+                if (name_str.len > rem_budget) return error.MalformedH2Headers;
+                const val_budget = rem_budget - name_str.len;
+                if (pos >= slice.len) return error.MalformedH2Headers;
+                const huff_v = (slice[pos] & 0x80) != 0;
+                const vlen = readHpackIntZig(slice, &pos, 7) orelse return error.MalformedH2Headers;
+                if (vlen > slice.len - pos) return error.MalformedH2Headers;
+                const raw_v = slice[pos .. pos + vlen];
+                pos += vlen;
+                val_str = if (huff_v) try decodeHpackHuffmanBounded(alloc, raw_v, val_budget) else raw_v;
+            }
+
+            if (!isValidH2HeaderName(name_str) or !isSafeHeaderValue(val_str)) {
+                return error.MalformedH2Headers;
+            }
+            header_count += 1;
+            if (header_count > MAX_H2_HEADER_COUNT) return error.MalformedH2Headers;
+            decoded_bytes = std.math.add(usize, decoded_bytes, name_str.len) catch return error.MalformedH2Headers;
+            decoded_bytes = std.math.add(usize, decoded_bytes, val_str.len) catch return error.MalformedH2Headers;
+            if (decoded_bytes > MAX_H2_DECODED_HEADER_BYTES) return error.MalformedH2Headers;
+
+            if (name_str[0] == ':') {
+                if (seen_regular_header) return error.MalformedH2Headers;
+            } else {
+                seen_regular_header = true;
+            }
+
+            const is_unique_hdr = name_str[0] == ':' or
+                isReservedSecurityHeader(name_str) or
+                std.ascii.eqlIgnoreCase(name_str, "x-docker-expose-session-uuid") or
+                std.ascii.eqlIgnoreCase(name_str, "x-dagger-session-id");
+            if (is_unique_hdr) {
+                for (seen_unique_hdrs[0..seen_unique_count]) |prev_k| {
+                    if (std.ascii.eqlIgnoreCase(prev_k, name_str)) {
+                        return error.MalformedH2Headers;
+                    }
+                }
+                seen_unique_hdrs[seen_unique_count] = name_str;
+                seen_unique_count += 1;
+            }
+
+            if (std.mem.eql(u8, name_str, ":path")) {
+                out.path = val_str;
+            } else if (std.ascii.eqlIgnoreCase(name_str, "x-ckodex-branch-tier")) {
                 out.branch_tier = val_str;
             } else if (std.ascii.eqlIgnoreCase(name_str, "x-ckodex-spiffe-id")) {
                 out.hdr_spiffe = val_str;
-            } else if (std.ascii.eqlIgnoreCase(name_str, "x-docker-expose-session-uuid") or
-                std.ascii.eqlIgnoreCase(name_str, "x-dagger-session-id"))
-            {
+            } else if (std.ascii.eqlIgnoreCase(name_str, "x-docker-expose-session-uuid")) {
+                hdr_expose_sid_opt = val_str;
                 out.session_uuid = val_str;
+            } else if (std.ascii.eqlIgnoreCase(name_str, "x-dagger-session-id")) {
+                hdr_dagger_sid_opt = val_str;
+                if (hdr_expose_sid_opt == null) out.session_uuid = val_str;
             } else if (std.ascii.eqlIgnoreCase(name_str, "x-ckodex-workspace")) {
                 out.workspace = val_str;
             } else if (std.ascii.eqlIgnoreCase(name_str, "x-ckodex-check-target")) {
                 out.check_target = val_str;
+            } else if (std.ascii.eqlIgnoreCase(name_str, "x-ckodex-policy-epoch")) {
+                out.policy_epoch = val_str;
+            } else if (std.ascii.eqlIgnoreCase(name_str, "x-ckodex-artifact-ref")) {
+                out.artifact_ref = if (val_str.len > 0) val_str else null;
+            } else if (std.ascii.eqlIgnoreCase(name_str, "x-ckodex-anti-violations")) {
+                out.anti_violations_raw = if (val_str.len > 0) val_str else null;
+            } else if (std.ascii.eqlIgnoreCase(name_str, "x-ckx-lease-id")) {
+                out.scope_lease_id = if (val_str.len > 0) val_str else null;
+            } else if (std.ascii.eqlIgnoreCase(name_str, "x-ckx-lease-deadline-ms")) {
+                out.scope_dl_raw = val_str;
+            }
+
+            if (!isReservedSecurityHeader(name_str)) {
+                try out.sanitized_headers.append(alloc, .{
+                    .name = name_str,
+                    .value = val_str,
+                });
+            }
+        }
+        if (hdr_expose_sid_opt) |expose_sid| {
+            if (hdr_dagger_sid_opt) |dagger_sid| {
+                if (!std.mem.eql(u8, expose_sid, dagger_sid)) {
+                    return error.MalformedH2Headers;
+                }
             }
         }
         return out;
@@ -1059,7 +1639,7 @@ pub const DaggerLoadBalancerServer = struct {
                 (@as(u32, buf[off + 7]) << 8) |
                 @as(u32, buf[off + 8]);
             off += 9;
-            if (off + flen > buf.len) return false;
+            if (flen > buf.len - off) return false;
             off += flen;
             if (!in_headers) {
                 if (ftype == 0x01) {
@@ -1074,6 +1654,76 @@ pub const DaggerLoadBalancerServer = struct {
         }
         return false;
     }
+    fn buildSanitizedH2Wire(
+        allocator: std.mem.Allocator,
+        orig_wire: []const u8,
+        h2h: *const H2Headers,
+        cache_mode: []const u8,
+        cache_partition: []const u8,
+        policy_epoch: []const u8,
+        mtls_spiffe: ?[]const u8,
+        gate_root: ?[]const u8,
+    ) ![]u8 {
+        var hblock = std.ArrayList(u8).empty;
+        defer hblock.deinit(allocator);
+
+        // RFC 9113 §8.3: pseudo-headers precede regular headers.
+        for (h2h.sanitized_headers.items) |pair| {
+            if (pair.name.len > 0 and pair.name[0] == ':') {
+                try appendHpackLit(&hblock, allocator, pair.name, pair.value);
+            }
+        }
+        for (h2h.sanitized_headers.items) |pair| {
+            if (pair.name.len > 0 and pair.name[0] != ':') {
+                try appendHpackLit(&hblock, allocator, pair.name, pair.value);
+            }
+        }
+        try appendHpackLit(&hblock, allocator, "x-ckodex-cache-mode", cache_mode);
+        try appendHpackLit(&hblock, allocator, "x-ckodex-cache-partition", cache_partition);
+        try appendHpackLit(&hblock, allocator, "x-ckodex-policy-epoch", policy_epoch);
+        if (mtls_spiffe) |sid| {
+            try appendHpackLit(&hblock, allocator, "x-ckodex-auth-identity", sid);
+        }
+        if (gate_root) |gr| {
+            try appendHpackLit(&hblock, allocator, "x-ckodex-gate-receipt-root", gr);
+        }
+
+        var out_wire = std.ArrayList(u8).empty;
+        errdefer out_wire.deinit(allocator);
+        try out_wire.appendSlice(allocator, orig_wire[0..h2h.headers_start_off]);
+        var h_off: usize = 0;
+        var first = true;
+        while (true) {
+            const rem = hblock.items.len - h_off;
+            const take: usize = @min(rem, MAX_H2_FRAME_PAYLOAD);
+            const is_last = (h_off + take == hblock.items.len);
+            const ftype: u8 = if (first) 0x01 else 0x09;
+            var flags: u8 = 0;
+            if (first and h2h.headers_end_stream) flags |= 0x01;
+            if (is_last) flags |= 0x04;
+            const hdr = [9]u8{
+                @intCast((take >> 16) & 0xff),
+                @intCast((take >> 8) & 0xff),
+                @intCast(take & 0xff),
+                ftype,
+                flags,
+                @intCast((h2h.stream_id >> 24) & 0x7f),
+                @intCast((h2h.stream_id >> 16) & 0xff),
+                @intCast((h2h.stream_id >> 8) & 0xff),
+                @intCast(h2h.stream_id & 0xff),
+            };
+            try out_wire.appendSlice(allocator, &hdr);
+            if (take > 0) try out_wire.appendSlice(allocator, hblock.items[h_off .. h_off + take]);
+            h_off += take;
+            first = false;
+            if (is_last) break;
+        }
+        if (h2h.headers_end_off < orig_wire.len) {
+            try out_wire.appendSlice(allocator, orig_wire[h2h.headers_end_off..]);
+        }
+        return out_wire.toOwnedSlice(allocator);
+    }
+
     fn handleH2Stream(
         self: *DaggerLoadBalancerServer,
         io: *ClientIo,
@@ -1091,51 +1741,78 @@ pub const DaggerLoadBalancerServer = struct {
         }
         var h2h = parseH2InitialHeaders(self.allocator, replay.items) catch {
             self.recordAudit("", "h2-malformed", .isolated_pr_ro, "NONE", "DENY");
-            writeH2ErrorIo(io, 1, "400", "2", "malformed HTTP/2 HPACK headers");
+            writeH2ErrorIo(self.allocator, io, 1, "400", "2", "malformed HTTP/2 HPACK headers");
             return;
         };
         defer h2h.deinit();
 
-        const spiffe_id: []const u8 = if (self.tls_ctx != null) blk: {
+        const spiffe_id: []const u8 = if (self.tls_cfg != null) blk: {
             const cert_id = mtls_peer_spiffe orelse {
                 self.recordAudit(h2h.hdr_spiffe, h2h.session_uuid, .isolated_pr_ro, "NONE", "DENY");
-                writeH2ErrorIo(io, h2h.stream_id, "403", "7", "client X.509-SVID missing SPIFFE URI SAN");
+                writeH2ErrorIo(self.allocator, io, h2h.stream_id, "403", "7", "client X.509-SVID missing SPIFFE URI SAN");
                 return;
             };
             if (h2h.hdr_spiffe.len > 0 and !std.mem.eql(u8, h2h.hdr_spiffe, cert_id)) {
                 self.recordAudit(cert_id, h2h.session_uuid, .isolated_pr_ro, "NONE", "DENY");
-                writeH2ErrorIo(io, h2h.stream_id, "403", "7", "SPIFFE header spoofing mismatch");
+                writeH2ErrorIo(self.allocator, io, h2h.stream_id, "403", "7", "SPIFFE header spoofing mismatch");
                 return;
             }
             break :blk cert_id;
         } else if (h2h.hdr_spiffe.len > 0) h2h.hdr_spiffe else {
             self.recordAudit("", h2h.session_uuid, .isolated_pr_ro, "NONE", "DENY");
-            writeH2ErrorIo(io, h2h.stream_id, "403", "7", "missing client SPIFFE identity");
+            writeH2ErrorIo(self.allocator, io, h2h.stream_id, "403", "7", "missing client SPIFFE identity");
             return;
         };
 
         if (!std.mem.startsWith(u8, spiffe_id, "spiffe://ckodex.internal/")) {
             self.recordAudit(spiffe_id, h2h.session_uuid, .isolated_pr_ro, "NONE", "DENY");
-            writeH2ErrorIo(io, h2h.stream_id, "403", "7", "untrusted SPIFFE identity");
+            writeH2ErrorIo(self.allocator, io, h2h.stream_id, "403", "7", "untrusted SPIFFE identity");
             return;
         }
+
+        const scope_timeout_secs = parseScopeDeadlineSecs(h2h.scope_dl_raw) catch {
+            self.recordAudit(spiffe_id, h2h.session_uuid, .isolated_pr_ro, "NONE", "DENY");
+            writeH2ErrorIo(self.allocator, io, h2h.stream_id, "408", "4", "Leased Scope deadline expired or malformed");
+            return;
+        };
+        const anti_violations = parseAntiViolations(self.allocator, h2h.anti_violations_raw) catch {
+            self.recordAudit(spiffe_id, h2h.session_uuid, .isolated_pr_ro, "NONE", "DENY");
+            writeH2ErrorIo(self.allocator, io, h2h.stream_id, "400", "3", "invalid anti-violations header");
+            return;
+        };
+        defer if (anti_violations.len > 0) self.allocator.free(anti_violations);
 
         var protected_branch = false;
         if (std.mem.eql(u8, h2h.branch_tier, "protected")) {
             protected_branch = true;
         } else if (!std.mem.eql(u8, h2h.branch_tier, "pr")) {
             self.recordAudit(spiffe_id, h2h.session_uuid, .isolated_pr_ro, "NONE", "DENY");
-            writeH2ErrorIo(io, h2h.stream_id, "403", "7", "invalid branch tier");
+            writeH2ErrorIo(self.allocator, io, h2h.stream_id, "403", "7", "invalid branch tier");
             return;
         }
 
         const pool: lb.EnginePool = if (protected_branch) .protected_rw else .isolated_pr_ro;
         if (protected_branch and !std.mem.startsWith(u8, spiffe_id, "spiffe://ckodex.internal/ci/protected/")) {
             self.recordAudit(spiffe_id, h2h.session_uuid, pool, "NONE", "DENY");
-            writeH2ErrorIo(io, h2h.stream_id, "403", "7", "caller identity forbidden from protected pool");
+            writeH2ErrorIo(self.allocator, io, h2h.stream_id, "403", "7", "caller identity forbidden from protected pool");
             return;
         }
 
+        const part_key = lb.cachePartitionKey(
+            self.allocator,
+            spiffe_id,
+            pool,
+            h2h.policy_epoch,
+            h2h.check_target,
+        ) catch {
+            self.recordAudit(spiffe_id, h2h.session_uuid, pool, "NONE", "DENY");
+            writeH2ErrorIo(self.allocator, io, h2h.stream_id, "400", "3", "invalid cache partition parameters");
+            return;
+        };
+        defer self.allocator.free(part_key);
+
+        var gate_root: ?[]u8 = null;
+        defer if (gate_root) |r| self.allocator.free(r);
         if (self.gov_cfg.gate_addr) |gate_addr| {
             const gate_dec = consultCkodexGate(
                 self.allocator,
@@ -1144,19 +1821,26 @@ pub const DaggerLoadBalancerServer = struct {
                 h2h.branch_tier,
                 h2h.workspace,
                 h2h.check_target,
-                "epoch-default",
-                null,
-            ) catch {
+                h2h.policy_epoch,
+                h2h.scope_lease_id,
+                h2h.artifact_ref,
+                anti_violations,
+            ) catch |err| {
                 self.recordAudit(spiffe_id, h2h.session_uuid, pool, "NONE", "DENY");
-                writeH2ErrorIo(io, h2h.stream_id, "503", "14", "ckodex-gate unavailable");
+                if (err == error.GateBadGateway) {
+                    writeH2ErrorIo(self.allocator, io, h2h.stream_id, "502", "14", "ckodex-gate upstream error");
+                } else {
+                    writeH2ErrorIo(self.allocator, io, h2h.stream_id, "503", "14", "ckodex-gate unavailable");
+                }
                 return;
             };
-            defer gate_dec.deinit(self.allocator);
             if (!gate_dec.allowed) {
+                gate_dec.deinit(self.allocator);
                 self.recordAudit(spiffe_id, h2h.session_uuid, pool, "NONE", "DENY");
-                writeH2ErrorIo(io, h2h.stream_id, "403", "7", "ckodex-gate denied route");
+                writeH2ErrorIo(self.allocator, io, h2h.stream_id, "403", "7", "ckodex-gate denied route");
                 return;
             }
+            gate_root = gate_dec.merkle_root_sha384;
         }
 
         self.mu.lock();
@@ -1180,36 +1864,80 @@ pub const DaggerLoadBalancerServer = struct {
 
         const decision = dec_res catch {
             self.recordAudit(spiffe_id, h2h.session_uuid, pool, "NONE", "DENY");
-            writeH2ErrorIo(io, h2h.stream_id, "503", "14", "no healthy backend engine");
+            writeH2ErrorIo(self.allocator, io, h2h.stream_id, "503", "14", "no healthy backend engine");
             return;
         };
         const ep = endpoint_opt orelse {
-            writeH2ErrorIo(io, h2h.stream_id, "502", "14", "missing backend endpoint");
+            self.recordAudit(spiffe_id, h2h.session_uuid, decision.pool, decision.engine_id, "DENY");
+            writeH2ErrorIo(self.allocator, io, h2h.stream_id, "502", "14", "missing backend endpoint");
             return;
         };
 
+        const is_h2_shutdown = std.mem.eql(u8, h2h.path, "/shutdown") or std.mem.endsWith(u8, h2h.path, "/Shutdown");
+        defer if (is_h2_shutdown) {
+            self.mu.lock();
+            _ = self.router.releasePin(h2h.session_uuid);
+            self.mu.unlock();
+        };
+
+        const sanitized_wire = buildSanitizedH2Wire(
+            self.allocator,
+            replay.items,
+            &h2h,
+            if (decision.cache_read_only) "read-only" else "read-write",
+            part_key,
+            h2h.policy_epoch,
+            if (self.tls_cfg != null) spiffe_id else null,
+            gate_root,
+        ) catch {
+            self.recordAudit(spiffe_id, h2h.session_uuid, decision.pool, decision.engine_id, "DENY");
+            writeH2ErrorIo(self.allocator, io, h2h.stream_id, "502", "14", "failed encoding sanitized headers");
+            return;
+        };
+        defer self.allocator.free(sanitized_wire);
+
         const hp = parseHostPort(ep) catch {
-            writeH2ErrorIo(io, h2h.stream_id, "502", "14", "invalid backend endpoint");
+            self.recordAudit(spiffe_id, h2h.session_uuid, decision.pool, decision.engine_id, "DENY");
+            writeH2ErrorIo(self.allocator, io, h2h.stream_id, "502", "14", "invalid backend endpoint");
             return;
         };
         const up_fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
         if (up_fd < 0) {
-            writeH2ErrorIo(io, h2h.stream_id, "502", "14", "upstream socket failed");
+            self.recordAudit(spiffe_id, h2h.session_uuid, decision.pool, decision.engine_id, "DENY");
+            writeH2ErrorIo(self.allocator, io, h2h.stream_id, "502", "14", "upstream socket failed");
             return;
         }
         const up_addr: c.sockaddr.in = .{
             .port = std.mem.nativeToBig(u16, hp.port),
             .addr = hp.ip_be,
         };
-        if (c.connect(up_fd, @ptrCast(&up_addr), @sizeOf(c.sockaddr.in)) != 0) {
+        const eff_timeout_secs: i64 = @min(@max(self.gov_cfg.upstream_timeout_secs, 1), scope_timeout_secs);
+        const connect_timeout_ms: i32 = @intCast(@as(i64, @min(eff_timeout_secs, 5)) * 1000);
+        connectWithTimeout(up_fd, @ptrCast(&up_addr), @sizeOf(c.sockaddr.in), connect_timeout_ms) catch {
             _ = c.close(up_fd);
-            writeH2ErrorIo(io, h2h.stream_id, "502", "14", "upstream connect failed");
+            self.recordAudit(spiffe_id, h2h.session_uuid, decision.pool, decision.engine_id, "DENY");
+            writeH2ErrorIo(self.allocator, io, h2h.stream_id, "502", "14", "upstream connect failed");
             return;
-        }
-        setSocketTimeouts(up_fd, 10);
+        };
+        setSocketTimeouts(up_fd, if (h2h.scope_dl_raw != null) eff_timeout_secs else self.gov_cfg.upstream_timeout_secs);
 
         if (self.gov_cfg.upstream_tls) |ut| {
-            const sni = ut.server_name_override orelse "localhost";
+            var sni_owned: ?[:0]u8 = null;
+            defer if (sni_owned) |so| self.allocator.free(so);
+            const sni: [:0]const u8 = if (ut.server_name_override) |ov|
+                ov
+            else blk: {
+                const raw_host = endpointHost(ep);
+                const copy = self.allocator.allocSentinel(u8, raw_host.len, 0) catch {
+                    _ = c.close(up_fd);
+                    self.recordAudit(spiffe_id, h2h.session_uuid, decision.pool, decision.engine_id, "DENY");
+                    writeH2ErrorIo(self.allocator, io, h2h.stream_id, "502", "14", "upstream TLS init failed");
+                    return;
+                };
+                @memcpy(copy[0..raw_host.len], raw_host);
+                sni_owned = copy;
+                break :blk copy;
+            };
             var cli_ctx = cnsa2.Cnsa2TlsClientCtx.initFromFiles(
                 self.allocator,
                 ut.ca_path,
@@ -1218,26 +1946,34 @@ pub const DaggerLoadBalancerServer = struct {
                 ut.profile,
             ) catch {
                 _ = c.close(up_fd);
-                writeH2ErrorIo(io, h2h.stream_id, "502", "14", "upstream TLS init failed");
+                self.recordAudit(spiffe_id, h2h.session_uuid, decision.pool, decision.engine_id, "DENY");
+                writeH2ErrorIo(self.allocator, io, h2h.stream_id, "502", "14", "upstream TLS init failed");
                 return;
             };
             defer cli_ctx.deinit();
             var tls_up = cli_ctx.connectFd(up_fd, sni) catch {
                 _ = c.close(up_fd);
-                writeH2ErrorIo(io, h2h.stream_id, "502", "14", "upstream TLS handshake failed");
+                self.recordAudit(spiffe_id, h2h.session_uuid, decision.pool, decision.engine_id, "DENY");
+                writeH2ErrorIo(self.allocator, io, h2h.stream_id, "502", "14", "upstream TLS handshake failed");
                 return;
             };
             defer tls_up.deinit();
-            tls_up.writeAll(replay.items) catch return;
+            tls_up.writeAll(sanitized_wire) catch {
+                self.recordAudit(spiffe_id, h2h.session_uuid, decision.pool, decision.engine_id, "DENY");
+                return;
+            };
             self.recordAudit(spiffe_id, h2h.session_uuid, decision.pool, decision.engine_id, "ALLOW");
             var up_io: ClientIo = .{ .tls = &tls_up };
-            pumpBidirectional(io, &up_io);
+            pumpBidirectional(self.allocator, io, &up_io, self.gov_cfg.h2_idle_timeout_secs, &self.stop);
         } else {
             defer _ = c.close(up_fd);
-            _ = c.send(up_fd, replay.items.ptr, replay.items.len, 0);
+            sendNoSigpipeAll(up_fd, sanitized_wire) catch {
+                self.recordAudit(spiffe_id, h2h.session_uuid, decision.pool, decision.engine_id, "DENY");
+                return;
+            };
             self.recordAudit(spiffe_id, h2h.session_uuid, decision.pool, decision.engine_id, "ALLOW");
             var up_io: ClientIo = .{ .raw = up_fd };
-            pumpBidirectional(io, &up_io);
+            pumpBidirectional(self.allocator, io, &up_io, self.gov_cfg.h2_idle_timeout_secs, &self.stop);
         }
     }
 };
@@ -1277,33 +2013,43 @@ fn writeSimpleIoResponse(io: *ClientIo, status: []const u8, body: []const u8) vo
 }
 
 fn nowUnixS() i64 {
-    var ts: c.timespec = undefined;
-    _ = c.clock_gettime(c.CLOCK.REALTIME, &ts);
+    var ts: c.timespec = .{ .sec = 0, .nsec = 0 };
+    if (c.clock_gettime(c.CLOCK.REALTIME, &ts) != 0) return 0;
     return @intCast(ts.sec);
 }
 
-fn fileMtimeSum(ca: [:0]const u8, cert: [:0]const u8, key: [:0]const u8) i64 {
-    var total: i64 = 0;
-    const paths = [_][:0]const u8{ ca, cert, key };
-    for (paths) |p| {
-        if (builtin.os.tag == .linux) {
-            const linux = std.os.linux;
-            var stx: linux.Statx = undefined;
-            if (linux.statx(linux.AT.FDCWD, p.ptr, 0, .{ .MTIME = true }, &stx) == 0) {
-                total +%= stx.mtime.sec;
+fn updateHashFromFile(hasher: *std.crypto.hash.sha2.Sha384, path_z: [:0]const u8) !void {
+    const f = c.fopen(path_z.ptr, "rb") orelse return error.IoFailed;
+    defer _ = c.fclose(f);
+    var total: usize = 0;
+    var tmp: [4096]u8 = undefined;
+    while (true) {
+        const n = c.fread(&tmp, 1, tmp.len, f);
+        if (n > 0) {
+            if (total > MAX_SVID_FILE_BYTES or n > MAX_SVID_FILE_BYTES - total) {
+                return error.SvidFileTooLarge;
             }
-        } else {
-            var st: c.Stat = undefined;
-            if (c.stat(p.ptr, &st) == 0) {
-                const msec: i64 = if (@hasField(c.Stat, "mtimespec"))
-                    @intCast(st.mtimespec.sec)
-                else
-                    @intCast(st.mtim.sec);
-                total +%= msec;
-            }
+            hasher.update(tmp[0..n]);
+            total += n;
+        }
+        if (n < tmp.len) {
+            if (ferror(f) != 0) return error.IoFailed;
+            break;
         }
     }
-    return total;
+    var len_buf: [8]u8 = undefined;
+    std.mem.writeInt(u64, &len_buf, @intCast(total), .big);
+    hasher.update(&len_buf);
+}
+
+fn computeSvidFilesSha384(ca: [:0]const u8, cert: [:0]const u8, key: [:0]const u8) ![48]u8 {
+    var hasher = std.crypto.hash.sha2.Sha384.init(.{});
+    try updateHashFromFile(&hasher, ca);
+    try updateHashFromFile(&hasher, cert);
+    try updateHashFromFile(&hasher, key);
+    var out: [48]u8 = undefined;
+    hasher.final(&out);
+    return out;
 }
 
 pub const HostPort = struct {
@@ -1375,6 +2121,8 @@ fn consultCkodexGate(
     check_target: []const u8,
     policy_epoch: []const u8,
     scope_lease_id: ?[]const u8,
+    artifact_ref: ?[]const u8,
+    anti_violations: []const []const u8,
 ) !GateDecision {
     const hp = try parseHostPort(gate_addr);
     const fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
@@ -1385,9 +2133,7 @@ fn consultCkodexGate(
         .port = std.mem.nativeToBig(u16, hp.port),
         .addr = hp.ip_be,
     };
-    if (c.connect(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) != 0) {
-        return error.ConnectFailed;
-    }
+    try connectWithTimeout(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in), GATE_CONNECT_TIMEOUT_MS);
     setSocketTimeouts(fd, 3);
 
     var body_buf = std.ArrayList(u8).empty;
@@ -1408,7 +2154,18 @@ fn consultCkodexGate(
             try appendJsonEscaped(&body_buf, allocator, sid);
         }
     }
-    try body_buf.appendSlice(allocator, ",\"artifact_ref\":null,\"anti_violations\":[]}");
+    try body_buf.appendSlice(allocator, ",\"artifact_ref\":");
+    if (artifact_ref) |ar| {
+        try appendJsonEscaped(&body_buf, allocator, ar);
+    } else {
+        try body_buf.appendSlice(allocator, "null");
+    }
+    try body_buf.appendSlice(allocator, ",\"anti_violations\":[");
+    for (anti_violations, 0..) |av, idx| {
+        if (idx > 0) try body_buf.append(allocator, ',');
+        try appendJsonEscaped(&body_buf, allocator, av);
+    }
+    try body_buf.appendSlice(allocator, "]}");
     const body = body_buf.items;
 
     const req = try std.fmt.allocPrint(
@@ -1417,25 +2174,31 @@ fn consultCkodexGate(
         .{ gate_addr, body.len, body },
     );
     defer allocator.free(req);
-    sendNoSigpipe(fd, req);
+    try sendNoSigpipeAll(fd, req);
 
     var resp = std.ArrayList(u8).empty;
     defer resp.deinit(allocator);
     var tmp: [4096]u8 = undefined;
     while (true) {
         const n = c.recv(fd, @ptrCast(&tmp), tmp.len, 0);
-        if (n <= 0) break;
+        if (n < 0) {
+            if (std.posix.errno(n) == .INTR) continue;
+            return error.ReadFailed;
+        }
+        if (n == 0) break;
         const nu: usize = @intCast(n);
         if (resp.items.len + nu > MAX_GATE_RESPONSE_BYTES) return error.ResponseTooLarge;
         try resp.appendSlice(allocator, tmp[0..nu]);
     }
     const sep = std.mem.indexOf(u8, resp.items, "\r\n\r\n") orelse return error.MalformedResponse;
     const resp_head = resp.items[0..sep];
-    const is_200 = std.mem.startsWith(u8, resp_head, "HTTP/1.1 200") or
-        std.mem.startsWith(u8, resp_head, "HTTP/1.0 200");
-    if (!is_200) {
+    const status_code = parseHttpStatusCode(resp_head) orelse return error.MalformedResponse;
+    if (status_code == 503) return error.GateUnavailable;
+    if (status_code >= 500 and status_code <= 599) return error.GateBadGateway;
+    if (status_code >= 400 and status_code <= 499) {
         return .{ .allowed = false, .merkle_root_sha384 = null };
     }
+    if (status_code != 200) return error.MalformedResponse;
     const resp_body = resp.items[sep + 4 ..];
     const GateJson = struct {
         allowed: bool = false,
@@ -1443,10 +2206,14 @@ fn consultCkodexGate(
     };
     const parsed = std.json.parseFromSlice(GateJson, allocator, resp_body, .{
         .ignore_unknown_fields = true,
+        .duplicate_field_behavior = .@"error",
     }) catch return error.MalformedResponse;
     defer parsed.deinit();
     const root_copy: ?[]u8 = if (parsed.value.allowed)
-        if (parsed.value.merkle_root_sha384) |r| try allocator.dupe(u8, r) else null
+        if (parsed.value.merkle_root_sha384) |r|
+            if (isSafeHeaderValue(r)) try allocator.dupe(u8, r) else return error.MalformedResponse
+        else
+            null
     else
         null;
     return .{ .allowed = parsed.value.allowed, .merkle_root_sha384 = root_copy };
@@ -1469,22 +2236,44 @@ fn writeH2FrameRaw(io: *ClientIo, ftype: u8, flags: u8, sid: u32, payload: []con
     if (payload.len > 0) io.sendAll(payload);
 }
 
-fn appendHpackLit(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, k: []const u8, v: []const u8) void {
-    buf.append(allocator, 0x00) catch return;
-    buf.append(allocator, @intCast(k.len)) catch return;
-    buf.appendSlice(allocator, k) catch return;
-    buf.append(allocator, @intCast(v.len)) catch return;
-    buf.appendSlice(allocator, v) catch return;
+fn appendHpackInt(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, value: usize, prefix_bits: u3, mask_hi: u8) !void {
+    const max_prefix: usize = (@as(usize, 1) << prefix_bits) - 1;
+    if (value < max_prefix) {
+        try buf.append(allocator, mask_hi | @as(u8, @intCast(value)));
+        return;
+    }
+    try buf.append(allocator, mask_hi | @as(u8, @intCast(max_prefix)));
+    var rem = value - max_prefix;
+    while (rem >= 128) {
+        try buf.append(allocator, @as(u8, @intCast((rem & 0x7f) | 0x80)));
+        rem >>= 7;
+    }
+    try buf.append(allocator, @as(u8, @intCast(rem)));
 }
 
-fn writeH2ErrorIo(io: *ClientIo, sid: u32, http_status: []const u8, grpc_status: []const u8, msg: []const u8) void {
+fn appendHpackLit(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, k: []const u8, v: []const u8) !void {
+    try buf.append(allocator, 0x00);
+    try appendHpackInt(buf, allocator, k.len, 7, 0x00);
+    try buf.appendSlice(allocator, k);
+    try appendHpackInt(buf, allocator, v.len, 7, 0x00);
+    try buf.appendSlice(allocator, v);
+}
+
+fn writeH2ErrorIo(
+    allocator: std.mem.Allocator,
+    io: *ClientIo,
+    sid: u32,
+    http_status: []const u8,
+    grpc_status: []const u8,
+    msg: []const u8,
+) void {
     writeH2FrameRaw(io, 0x04, 0x00, 0, &[_]u8{});
     var block = std.ArrayList(u8).empty;
-    defer block.deinit(std.heap.c_allocator);
-    appendHpackLit(&block, std.heap.c_allocator, ":status", http_status);
-    appendHpackLit(&block, std.heap.c_allocator, "content-type", "application/grpc");
-    appendHpackLit(&block, std.heap.c_allocator, "grpc-status", grpc_status);
-    appendHpackLit(&block, std.heap.c_allocator, "grpc-message", msg);
+    defer block.deinit(allocator);
+    appendHpackLit(&block, allocator, ":status", http_status) catch return;
+    appendHpackLit(&block, allocator, "content-type", "application/grpc") catch return;
+    appendHpackLit(&block, allocator, "grpc-status", grpc_status) catch return;
+    appendHpackLit(&block, allocator, "grpc-message", msg) catch return;
     writeH2FrameRaw(io, 0x01, 0x05, sid, block.items);
     const goaway = [8]u8{
         @intCast((sid >> 24) & 0x7f),
@@ -1500,7 +2289,7 @@ fn writeH2ErrorIo(io: *ClientIo, sid: u32, http_status: []const u8, grpc_status:
 }
 
 fn setFdNonBlocking(fd: c.fd_t) void {
-    const o_nonblock_flag: c_int = if (builtin.os.tag == .macos) 0x0004 else 0x0800;
+    const o_nonblock_flag: c_int = @intCast(@as(u32, @bitCast(c.O{ .NONBLOCK = true })));
     const flags = c.fcntl(fd, c.F.GETFL, @as(c_int, 0));
     if (flags >= 0) {
         _ = c.fcntl(fd, c.F.SETFL, flags | o_nonblock_flag);
@@ -1512,6 +2301,24 @@ fn ioFd(io: *ClientIo) c.fd_t {
         .raw => |fd| fd,
         .tls => |s| s.fd,
     };
+}
+
+fn ioHasPending(io: *const ClientIo) bool {
+    return switch (io.*) {
+        .raw => false,
+        .tls => |s| s.hasPending(),
+    };
+}
+
+fn ioShutdownWrite(io: *ClientIo) void {
+    switch (io.*) {
+        .raw => |fd| {
+            _ = c.shutdown(fd, c.SHUT.WR);
+        },
+        .tls => |s| {
+            s.closeGracefully();
+        },
+    }
 }
 
 fn ioReadNonBlocking(io: *ClientIo, buf: []u8) cnsa2.NonBlockIoResult {
@@ -1543,37 +2350,66 @@ fn ioWriteNonBlocking(io: *ClientIo, buf: []const u8) cnsa2.NonBlockIoResult {
     };
 }
 
-fn pumpBidirectional(client: *ClientIo, upstream: *ClientIo) void {
-    setFdNonBlocking(ioFd(client));
-    setFdNonBlocking(ioFd(upstream));
+fn pumpBidirectional(
+    allocator: std.mem.Allocator,
+    client: *ClientIo,
+    upstream: *ClientIo,
+    idle_timeout_secs: i64,
+    stop: *const std.atomic.Value(bool),
+) void {
+    const c_fd = ioFd(client);
+    const u_fd = ioFd(upstream);
+    setFdNonBlocking(c_fd);
+    setFdNonBlocking(u_fd);
 
     var c2u = std.ArrayList(u8).empty;
-    defer c2u.deinit(std.heap.c_allocator);
+    defer c2u.deinit(allocator);
     var u2c = std.ArrayList(u8).empty;
-    defer u2c.deinit(std.heap.c_allocator);
+    defer u2c.deinit(allocator);
     var tmp: [16 * 1024]u8 = undefined;
-    var c_eof = false;
-    var u_eof = false;
+    var c_read_eof = false;
+    var u_read_eof = false;
+    var c_shut_wr = false;
+    var u_shut_wr = false;
+    var c_err = false;
+    var u_err = false;
+    var c_want_rw = false;
+    var u_want_rw = false;
     var last_activity_s: i64 = nowUnixS();
-    var sleep_ns: u64 = 1_000_000;
+    const max_idle = if (idle_timeout_secs < 1) @as(i64, 1) else idle_timeout_secs;
 
-    while (!(c_eof and u_eof) and (nowUnixS() - last_activity_s) < 3600) {
+    while (!stop.load(.seq_cst) and
+        !(c_shut_wr and u_shut_wr) and
+        !c_err and
+        !u_err and
+        (nowUnixS() - last_activity_s) < max_idle)
+    {
         var progressed = false;
+        c_want_rw = false;
+        u_want_rw = false;
 
-        if (!c_eof and c2u.items.len < 65536) {
+        if (!c_read_eof and !u_shut_wr and c2u.items.len < 65536) {
             switch (ioReadNonBlocking(client, &tmp)) {
                 .data => |n| {
-                    c2u.appendSlice(std.heap.c_allocator, tmp[0..n]) catch {};
+                    c2u.appendSlice(allocator, tmp[0..n]) catch {
+                        c_err = true;
+                    };
                     progressed = true;
                 },
-                .eof, .err => {
-                    c_eof = true;
+                .eof => {
+                    c_read_eof = true;
                     progressed = true;
                 },
-                .would_block => {},
+                .err => {
+                    c_err = true;
+                    progressed = true;
+                },
+                .would_block => {
+                    if (client.* == .tls) c_want_rw = true;
+                },
             }
         }
-        if (c2u.items.len > 0) {
+        if (c2u.items.len > 0 and !u_shut_wr) {
             switch (ioWriteNonBlocking(upstream, c2u.items)) {
                 .data => |n| {
                     const rem = c2u.items.len - n;
@@ -1582,28 +2418,43 @@ fn pumpBidirectional(client: *ClientIo, upstream: *ClientIo) void {
                     progressed = true;
                 },
                 .eof, .err => {
-                    u_eof = true;
+                    u_err = true;
                     c2u.clearRetainingCapacity();
                     progressed = true;
                 },
-                .would_block => {},
+                .would_block => {
+                    if (upstream.* == .tls) u_want_rw = true;
+                },
             }
+        }
+        if (c_read_eof and c2u.items.len == 0 and !u_shut_wr) {
+            ioShutdownWrite(upstream);
+            u_shut_wr = true;
+            progressed = true;
         }
 
-        if (!u_eof and u2c.items.len < 65536) {
+        if (!u_read_eof and !c_shut_wr and u2c.items.len < 65536) {
             switch (ioReadNonBlocking(upstream, &tmp)) {
                 .data => |n| {
-                    u2c.appendSlice(std.heap.c_allocator, tmp[0..n]) catch {};
+                    u2c.appendSlice(allocator, tmp[0..n]) catch {
+                        u_err = true;
+                    };
                     progressed = true;
                 },
-                .eof, .err => {
-                    u_eof = true;
+                .eof => {
+                    u_read_eof = true;
                     progressed = true;
                 },
-                .would_block => {},
+                .err => {
+                    u_err = true;
+                    progressed = true;
+                },
+                .would_block => {
+                    if (upstream.* == .tls) u_want_rw = true;
+                },
             }
         }
-        if (u2c.items.len > 0) {
+        if (u2c.items.len > 0 and !c_shut_wr) {
             switch (ioWriteNonBlocking(client, u2c.items)) {
                 .data => |n| {
                     const rem = u2c.items.len - n;
@@ -1612,22 +2463,43 @@ fn pumpBidirectional(client: *ClientIo, upstream: *ClientIo) void {
                     progressed = true;
                 },
                 .eof, .err => {
-                    c_eof = true;
+                    c_err = true;
                     u2c.clearRetainingCapacity();
                     progressed = true;
                 },
-                .would_block => {},
+                .would_block => {
+                    if (client.* == .tls) c_want_rw = true;
+                },
             }
+        }
+        if (u_read_eof and u2c.items.len == 0 and !c_shut_wr) {
+            ioShutdownWrite(client);
+            c_shut_wr = true;
+            progressed = true;
         }
 
         if (progressed) {
             last_activity_s = nowUnixS();
-            sleep_ns = 1_000_000;
-        } else {
-            const ts: c.timespec = .{ .sec = 0, .nsec = @intCast(sleep_ns) };
-            _ = c.nanosleep(&ts, null);
-            sleep_ns = if (sleep_ns < 10_000_000) @min(sleep_ns * 2, 10_000_000) else 10_000_000;
+            continue;
         }
+        if (ioHasPending(client) or ioHasPending(upstream)) continue;
+
+        var c_ev: i16 = 0;
+        if (!c_read_eof and !u_shut_wr and c2u.items.len < 65536) c_ev |= c.POLL.IN;
+        if (u2c.items.len > 0 and !c_shut_wr) c_ev |= c.POLL.OUT;
+        if (c_want_rw) c_ev |= c.POLL.IN | c.POLL.OUT;
+
+        var u_ev: i16 = 0;
+        if (!u_read_eof and !c_shut_wr and u2c.items.len < 65536) u_ev |= c.POLL.IN;
+        if (c2u.items.len > 0 and !u_shut_wr) u_ev |= c.POLL.OUT;
+        if (u_want_rw) u_ev |= c.POLL.IN | c.POLL.OUT;
+
+        var pfds = [_]c.pollfd{
+            .{ .fd = c_fd, .events = c_ev, .revents = 0 },
+            .{ .fd = u_fd, .events = u_ev, .revents = 0 },
+        };
+        const rc = c.poll(&pfds, 2, 250);
+        if (rc < 0 and std.posix.errno(rc) != .INTR) break;
     }
 }
 
@@ -1638,7 +2510,8 @@ fn appendOptionalSafeHeader(
     val_opt: ?[]const u8,
 ) !void {
     const val = val_opt orelse return;
-    if (val.len == 0 or std.mem.indexOfAny(u8, val, "\r\n") != null) return;
+    if (val.len == 0) return;
+    if (!isValidHttpToken(name) or !isSafeHeaderValue(val)) return error.InvalidHeaderValue;
     try buf.appendSlice(allocator, name);
     try buf.appendSlice(allocator, ": ");
     try buf.appendSlice(allocator, val);
@@ -1651,6 +2524,7 @@ fn forwardUpstream(
     upstream_tls: ?UpstreamTlsConfig,
     method: []const u8,
     path: []const u8,
+    client_headers_raw: []const u8,
     cache_mode: []const u8,
     cache_partition: []const u8,
     policy_epoch: []const u8,
@@ -1661,6 +2535,16 @@ fn forwardUpstream(
     timeout_secs: i64,
     body: []const u8,
 ) ![]u8 {
+    if (!isValidHttpToken(method) or
+        !isValidRequestTarget(path) or
+        !isSafeHeaderValue(endpoint) or
+        !isSafeHeaderValue(cache_mode) or
+        !isSafeHeaderValue(cache_partition) or
+        !isSafeHeaderValue(policy_epoch))
+    {
+        return error.InvalidHeaderValue;
+    }
+
     const hp = try parseHostPort(endpoint);
     const fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
     if (fd < 0) return error.SocketFailed;
@@ -1669,14 +2553,24 @@ fn forwardUpstream(
         .port = std.mem.nativeToBig(u16, hp.port),
         .addr = hp.ip_be,
     };
-    if (c.connect(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) != 0) {
+    const connect_timeout_ms: i32 = @intCast(@as(i64, @min(@max(timeout_secs, 1), 5)) * 1000);
+    connectWithTimeout(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in), connect_timeout_ms) catch |e| {
         _ = c.close(fd);
-        return error.ConnectFailed;
-    }
+        return e;
+    };
     setSocketTimeouts(fd, timeout_secs);
 
     var extra_hdrs = std.ArrayList(u8).empty;
     defer extra_hdrs.deinit(allocator);
+    var h_lines = std.mem.splitSequence(u8, client_headers_raw, "\r\n");
+    _ = h_lines.next(); // request line
+    while (h_lines.next()) |line| {
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        const name = line[0..colon];
+        if (!isAllowlistedForwardHeader(name)) continue;
+        const val = std.mem.trim(u8, line[colon + 1 ..], " \t");
+        try appendOptionalSafeHeader(&extra_hdrs, allocator, name, val);
+    }
     try appendOptionalSafeHeader(&extra_hdrs, allocator, "traceparent", traceparent_hdr);
     try appendOptionalSafeHeader(&extra_hdrs, allocator, "x-ckx-lease-id", scope_lease_id);
     try appendOptionalSafeHeader(&extra_hdrs, allocator, "x-ckx-lease-deadline-ms", scope_dl_raw);
@@ -1694,7 +2588,20 @@ fn forwardUpstream(
     var tmp: [4096]u8 = undefined;
 
     if (upstream_tls) |ut| {
-        const sni = ut.server_name_override orelse "localhost";
+        var sni_owned: ?[:0]u8 = null;
+        defer if (sni_owned) |so| allocator.free(so);
+        const sni: [:0]const u8 = if (ut.server_name_override) |ov|
+            ov
+        else blk: {
+            const raw_host = endpointHost(endpoint);
+            const copy = allocator.allocSentinel(u8, raw_host.len, 0) catch |e| {
+                _ = c.close(fd);
+                return e;
+            };
+            @memcpy(copy[0..raw_host.len], raw_host);
+            sni_owned = copy;
+            break :blk copy;
+        };
         var cli_ctx = cnsa2.Cnsa2TlsClientCtx.initFromFiles(
             allocator,
             ut.ca_path,
@@ -1713,17 +2620,21 @@ fn forwardUpstream(
         defer tls_stream.deinit();
         try tls_stream.writeAll(req);
         while (true) {
-            const n = tls_stream.read(&tmp) catch break;
+            const n = tls_stream.read(&tmp) catch |e| return e;
             if (n == 0) break;
             if (resp.items.len + n > MAX_UPSTREAM_RESPONSE_BYTES) return error.ResponseTooLarge;
             try resp.appendSlice(allocator, tmp[0..n]);
         }
     } else {
         defer _ = c.close(fd);
-        sendNoSigpipe(fd, req);
+        try sendNoSigpipeAll(fd, req);
         while (true) {
             const n = c.recv(fd, @ptrCast(&tmp), tmp.len, 0);
-            if (n <= 0) break;
+            if (n < 0) {
+                if (std.posix.errno(n) == .INTR) continue;
+                return error.ReadFailed;
+            }
+            if (n == 0) break;
             const nu: usize = @intCast(n);
             if (resp.items.len + nu > MAX_UPSTREAM_RESPONSE_BYTES) return error.ResponseTooLarge;
             try resp.appendSlice(allocator, tmp[0..nu]);
@@ -2059,10 +2970,10 @@ test "dagger-lb-zig parses H2 literal headers and rejects PR escalation to prote
     try wire.appendSlice(std.testing.allocator, HTTP2_PREFACE);
     var hblock = std.ArrayList(u8).empty;
     defer hblock.deinit(std.testing.allocator);
-    appendHpackLit(&hblock, std.testing.allocator, ":method", "POST");
-    appendHpackLit(&hblock, std.testing.allocator, ":path", "/moby.buildkit.v1.Control/Session");
-    appendHpackLit(&hblock, std.testing.allocator, "x-ckodex-branch-tier", "protected");
-    appendHpackLit(&hblock, std.testing.allocator, "x-ckodex-spiffe-id", "spiffe://ckodex.internal/ci/pr/runner");
+    try appendHpackLit(&hblock, std.testing.allocator, ":method", "POST");
+    try appendHpackLit(&hblock, std.testing.allocator, ":path", "/moby.buildkit.v1.Control/Session");
+    try appendHpackLit(&hblock, std.testing.allocator, "x-ckodex-branch-tier", "protected");
+    try appendHpackLit(&hblock, std.testing.allocator, "x-ckodex-spiffe-id", "spiffe://ckodex.internal/ci/pr/runner");
 
     const len = hblock.items.len;
     const hdr = [9]u8{
@@ -2715,4 +3626,527 @@ test "zig l7 proxy escapes JSON headers to ckodex-gate and rejects HTTP smugglin
     defer parsed_h2.deinit();
     try std.testing.expectEqualStrings("protected", parsed_h2.branch_tier);
     try std.testing.expectEqualStrings(spiffe_val, parsed_h2.hdr_spiffe);
+}
+
+test "zig l7 proxy handles >1024 audit rollover without OOB or corruption and encodes multi-byte HPACK" {
+    var nodes = [_]lb.EngineNode{
+        .{ .engine_id = "eng-roll", .pool = .isolated_pr_ro, .endpoint = "127.0.0.1:9" },
+    };
+    var router = lb.RendezvousRouter.init(std.testing.allocator, &nodes, 8500, 8500);
+    defer router.deinit();
+    const srv = try DaggerLoadBalancerServer.initStart(std.testing.allocator, &router);
+    defer srv.shutdown();
+
+    const total_records: usize = MAX_RETAINED_AUDIT_RECORDS + 8;
+    for (0..total_records) |idx| {
+        var sbuf: [32]u8 = undefined;
+        const sid = try std.fmt.bufPrint(&sbuf, "sess-{d}", .{idx});
+        srv.recordAudit("spiffe://ckodex.internal/ci/pr/1", sid, .isolated_pr_ro, "eng-roll", "ALLOW");
+    }
+
+    try std.testing.expectEqual(total_records, srv.auditCount());
+    try std.testing.expectEqual(@as(usize, 8), srv.evicted_audit_count);
+    try std.testing.expectEqual(MAX_RETAINED_AUDIT_RECORDS, srv.audit_leaves.items.len);
+    try std.testing.expectEqual(MAX_RETAINED_AUDIT_RECORDS, srv.signed_records.items.len);
+    try std.testing.expectError(merkle.MerkleError.IndexOutOfBounds, srv.auditProof(0));
+    try std.testing.expectError(merkle.MerkleError.IndexOutOfBounds, srv.auditProof(7));
+
+    const root = srv.auditRootHex();
+    var p_oldest = try srv.auditProof(8);
+    defer p_oldest.proof.deinit();
+    try std.testing.expectEqualStrings(&root, &p_oldest.proof.root_hex);
+    try merkle.verifyInclusionProof(std.testing.allocator, p_oldest.leaf, &p_oldest.proof);
+    try cnsa2.verifyMlDsa87(&p_oldest.verifying_key_bytes, p_oldest.json_line, LB_AUDIT_CONTEXT, p_oldest.signature);
+    try std.testing.expect(std.mem.indexOf(u8, p_oldest.json_line, "\"session_uuid\":\"sess-8\"") != null);
+
+    var p_newest = try srv.auditProof(total_records - 1);
+    defer p_newest.proof.deinit();
+    try std.testing.expectEqualStrings(&root, &p_newest.proof.root_hex);
+    try merkle.verifyInclusionProof(std.testing.allocator, p_newest.leaf, &p_newest.proof);
+    try cnsa2.verifyMlDsa87(&p_newest.verifying_key_bytes, p_newest.json_line, LB_AUDIT_CONTEXT, p_newest.signature);
+    try std.testing.expect(std.mem.indexOf(u8, p_newest.json_line, "\"session_uuid\":\"sess-1031\"") != null);
+
+    // Multi-byte HPACK integer encoding round-trip (length >= 127)
+    var long_val: [200]u8 = undefined;
+    @memset(&long_val, 'a');
+    var hblock = std.ArrayList(u8).empty;
+    defer hblock.deinit(std.testing.allocator);
+    try appendHpackLit(&hblock, std.testing.allocator, "x-long", &long_val);
+    var pos: usize = 1; // skip 0x00 literal prefix
+    const klen = DaggerLoadBalancerServer.readHpackIntZig(hblock.items, &pos, 7) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 6), klen);
+    pos += klen;
+    const vlen = DaggerLoadBalancerServer.readHpackIntZig(hblock.items, &pos, 7) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 200), vlen);
+    try std.testing.expectEqualStrings(&long_val, hblock.items[pos .. pos + vlen]);
+
+    // Strict RFC 9112 status check + allowlist filter + CRLF/NUL header guard
+    try std.testing.expect(isSuccess200Status("HTTP/1.1 200 OK\r\n"));
+    try std.testing.expect(!isSuccess200Status("HTTP/1.1 2001 OK\r\n"));
+    try std.testing.expect(isAllowlistedForwardHeader("Authorization"));
+    try std.testing.expect(!isAllowlistedForwardHeader("X-Ckodex-Spiffe-Id"));
+    try std.testing.expect(!isAllowlistedForwardHeader("Connection"));
+    try std.testing.expect(!isSafeHeaderValue("bad\r\nvalue"));
+    try std.testing.expect(!isSafeHeaderValue("bad\x00value"));
+}
+
+test "zig l7 proxy hardens H2 parsing, sanitizes H2 headers, forwards gate metadata, and releases H2 /shutdown pin" {
+    // 1. Reject sid == 0 and even sid
+    var hblock_min = std.ArrayList(u8).empty;
+    defer hblock_min.deinit(std.testing.allocator);
+    try appendHpackLit(&hblock_min, std.testing.allocator, ":method", "POST");
+
+    const buildH2Frame = struct {
+        fn frame(allocator: std.mem.Allocator, sid: u32, payload: []const u8) ![]u8 {
+            var buf = std.ArrayList(u8).empty;
+            try buf.appendSlice(allocator, HTTP2_PREFACE);
+            try buf.appendSlice(allocator, &[_]u8{
+                @intCast((payload.len >> 16) & 0xff),
+                @intCast((payload.len >> 8) & 0xff),
+                @intCast(payload.len & 0xff),
+                0x01,
+                0x04,
+                @intCast((sid >> 24) & 0x7f),
+                @intCast((sid >> 16) & 0xff),
+                @intCast((sid >> 8) & 0xff),
+                @intCast(sid & 0xff),
+            });
+            try buf.appendSlice(allocator, payload);
+            return buf.toOwnedSlice(allocator);
+        }
+    }.frame;
+
+    const zero_sid = try buildH2Frame(std.testing.allocator, 0, hblock_min.items);
+    defer std.testing.allocator.free(zero_sid);
+    try std.testing.expectError(error.MalformedH2Headers, DaggerLoadBalancerServer.parseH2InitialHeaders(std.testing.allocator, zero_sid));
+
+    const even_sid = try buildH2Frame(std.testing.allocator, 2, hblock_min.items);
+    defer std.testing.allocator.free(even_sid);
+    try std.testing.expectError(error.MalformedH2Headers, DaggerLoadBalancerServer.parseH2InitialHeaders(std.testing.allocator, even_sid));
+
+    // 2. Dynamic table-size update <= 4096 at start succeeds; > 4096 or after header fails
+    var ts_ok = std.ArrayList(u8).empty;
+    defer ts_ok.deinit(std.testing.allocator);
+    try appendHpackInt(&ts_ok, std.testing.allocator, 4096, 5, 0x20);
+    // Indexed static entry 3 (:method: POST) + indexed name 1 (:authority) = "eng.local"
+    try ts_ok.append(std.testing.allocator, 0x83);
+    try appendHpackInt(&ts_ok, std.testing.allocator, 1, 4, 0x00);
+    try appendHpackInt(&ts_ok, std.testing.allocator, 9, 7, 0x00);
+    try ts_ok.appendSlice(std.testing.allocator, "eng.local");
+    const ts_ok_wire = try buildH2Frame(std.testing.allocator, 1, ts_ok.items);
+    defer std.testing.allocator.free(ts_ok_wire);
+    var ts_ok_parsed = try DaggerLoadBalancerServer.parseH2InitialHeaders(std.testing.allocator, ts_ok_wire);
+    defer ts_ok_parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 2), ts_ok_parsed.sanitized_headers.items.len);
+    try std.testing.expectEqualStrings(":method", ts_ok_parsed.sanitized_headers.items[0].name);
+    try std.testing.expectEqualStrings(":authority", ts_ok_parsed.sanitized_headers.items[1].name);
+    try std.testing.expectEqualStrings("eng.local", ts_ok_parsed.sanitized_headers.items[1].value);
+
+    var ts_big = std.ArrayList(u8).empty;
+    defer ts_big.deinit(std.testing.allocator);
+    try appendHpackInt(&ts_big, std.testing.allocator, 4097, 5, 0x20);
+    const ts_big_wire = try buildH2Frame(std.testing.allocator, 1, ts_big.items);
+    defer std.testing.allocator.free(ts_big_wire);
+    try std.testing.expectError(error.MalformedH2Headers, DaggerLoadBalancerServer.parseH2InitialHeaders(std.testing.allocator, ts_big_wire));
+
+    var ts_late = std.ArrayList(u8).empty;
+    defer ts_late.deinit(std.testing.allocator);
+    try ts_late.append(std.testing.allocator, 0x83);
+    try appendHpackInt(&ts_late, std.testing.allocator, 1024, 5, 0x20);
+    const ts_late_wire = try buildH2Frame(std.testing.allocator, 1, ts_late.items);
+    defer std.testing.allocator.free(ts_late_wire);
+    try std.testing.expectError(error.MalformedH2Headers, DaggerLoadBalancerServer.parseH2InitialHeaders(std.testing.allocator, ts_late_wire));
+
+    // 3. Unknown/dynamic HPACK index (> 61) fails closed
+    var dyn_idx = std.ArrayList(u8).empty;
+    defer dyn_idx.deinit(std.testing.allocator);
+    try appendHpackInt(&dyn_idx, std.testing.allocator, 62, 7, 0x80);
+    const dyn_wire = try buildH2Frame(std.testing.allocator, 1, dyn_idx.items);
+    defer std.testing.allocator.free(dyn_wire);
+    try std.testing.expectError(error.MalformedH2Headers, DaggerLoadBalancerServer.parseH2InitialHeaders(std.testing.allocator, dyn_wire));
+
+    // 4. Duplicate security header fails closed
+    var dup_sec = std.ArrayList(u8).empty;
+    defer dup_sec.deinit(std.testing.allocator);
+    try appendHpackLit(&dup_sec, std.testing.allocator, "x-ckodex-branch-tier", "pr");
+    try appendHpackLit(&dup_sec, std.testing.allocator, "x-ckodex-branch-tier", "protected");
+    const dup_sec_wire = try buildH2Frame(std.testing.allocator, 1, dup_sec.items);
+    defer std.testing.allocator.free(dup_sec_wire);
+    try std.testing.expectError(error.MalformedH2Headers, DaggerLoadBalancerServer.parseH2InitialHeaders(std.testing.allocator, dup_sec_wire));
+
+    // 5. Header count cap (> 128) fails closed
+    var too_many = std.ArrayList(u8).empty;
+    defer too_many.deinit(std.testing.allocator);
+    for (0..MAX_H2_HEADER_COUNT + 1) |_| {
+        try appendHpackLit(&too_many, std.testing.allocator, "x-custom", "v");
+    }
+    const too_many_wire = try buildH2Frame(std.testing.allocator, 1, too_many.items);
+    defer std.testing.allocator.free(too_many_wire);
+    try std.testing.expectError(error.MalformedH2Headers, DaggerLoadBalancerServer.parseH2InitialHeaders(std.testing.allocator, too_many_wire));
+
+    // 6. End-to-end H2 sanitization + real gate metadata + /shutdown pin release
+    const CaptureH2Engine = struct {
+        allocator: std.mem.Allocator,
+        srv_fd: c.fd_t,
+        port: u16,
+        stop: std.atomic.Value(bool),
+        saw_spoof: std.atomic.Value(bool),
+        saw_lease: std.atomic.Value(bool),
+        saw_traceparent: std.atomic.Value(bool),
+        saw_cache_mode: std.atomic.Value(bool),
+        done: std.atomic.Value(bool),
+        thread: ?std.Thread,
+
+        fn initStart(allocator: std.mem.Allocator) !*@This() {
+            const fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+            if (fd < 0) return error.SocketFailed;
+            const addr: c.sockaddr.in = .{ .port = 0, .addr = std.mem.nativeToBig(u32, 0x7f000001) };
+            if (c.bind(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) != 0) return error.BindFailed;
+            if (c.listen(fd, 8) != 0) return error.ListenFailed;
+            var bound: c.sockaddr.in = undefined;
+            var blen: c.socklen_t = @sizeOf(c.sockaddr.in);
+            _ = c.getsockname(fd, @ptrCast(&bound), &blen);
+            const self = try allocator.create(@This());
+            self.* = .{
+                .allocator = allocator,
+                .srv_fd = fd,
+                .port = std.mem.bigToNative(u16, bound.port),
+                .stop = .init(false),
+                .saw_spoof = .init(false),
+                .saw_lease = .init(false),
+                .saw_traceparent = .init(false),
+                .saw_cache_mode = .init(false),
+                .done = .init(false),
+                .thread = null,
+            };
+            self.thread = try std.Thread.spawn(.{}, runLoop, .{self});
+            return self;
+        }
+
+        fn runLoop(self: *@This()) void {
+            while (!self.stop.load(.seq_cst)) {
+                const conn = c.accept(self.srv_fd, null, null);
+                if (conn < 0) continue;
+                defer _ = c.close(conn);
+                if (self.stop.load(.seq_cst)) break;
+                var buf: [8192]u8 = undefined;
+                const n = c.recv(conn, &buf, buf.len, 0);
+                if (n <= 0) continue;
+                const data = buf[0..@intCast(n)];
+                if (std.mem.indexOf(u8, data, "x-ckodex-spiffe-id") != null) self.saw_spoof.store(true, .seq_cst);
+                if (std.mem.indexOf(u8, data, "x-ckx-lease-id") != null) self.saw_lease.store(true, .seq_cst);
+                if (std.mem.indexOf(u8, data, "traceparent") != null) self.saw_traceparent.store(true, .seq_cst);
+                if (std.mem.indexOf(u8, data, "x-ckodex-cache-mode") != null) self.saw_cache_mode.store(true, .seq_cst);
+                self.done.store(true, .seq_cst);
+            }
+        }
+
+        fn shutdown(self: *@This()) void {
+            self.stop.store(true, .seq_cst);
+            const w = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+            if (w >= 0) {
+                const addr: c.sockaddr.in = .{
+                    .port = std.mem.nativeToBig(u16, self.port),
+                    .addr = std.mem.nativeToBig(u32, 0x7f000001),
+                };
+                _ = c.connect(w, @ptrCast(&addr), @sizeOf(c.sockaddr.in));
+                _ = c.close(w);
+            }
+            if (self.thread) |t| t.join();
+            _ = c.close(self.srv_fd);
+            self.allocator.destroy(self);
+        }
+    };
+
+    const CaptureGate = struct {
+        srv_fd: c.fd_t,
+        port: u16,
+        stop: std.atomic.Value(bool),
+        saw_epoch: std.atomic.Value(bool),
+        saw_lease: std.atomic.Value(bool),
+        saw_artifact: std.atomic.Value(bool),
+        saw_anti: std.atomic.Value(bool),
+        status_mode: std.atomic.Value(u16),
+        thread: ?std.Thread,
+
+        fn initStart(allocator: std.mem.Allocator) !*@This() {
+            const fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+            if (fd < 0) return error.SocketFailed;
+            const addr: c.sockaddr.in = .{ .port = 0, .addr = std.mem.nativeToBig(u32, 0x7f000001) };
+            if (c.bind(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) != 0) return error.BindFailed;
+            if (c.listen(fd, 8) != 0) return error.ListenFailed;
+            var bound: c.sockaddr.in = undefined;
+            var blen: c.socklen_t = @sizeOf(c.sockaddr.in);
+            _ = c.getsockname(fd, @ptrCast(&bound), &blen);
+            const self = try allocator.create(@This());
+            self.* = .{
+                .srv_fd = fd,
+                .port = std.mem.bigToNative(u16, bound.port),
+                .stop = .init(false),
+                .saw_epoch = .init(false),
+                .saw_lease = .init(false),
+                .saw_artifact = .init(false),
+                .saw_anti = .init(false),
+                .status_mode = .init(200),
+                .thread = null,
+            };
+            self.thread = try std.Thread.spawn(.{}, runLoop, .{self});
+            return self;
+        }
+
+        fn runLoop(self: *@This()) void {
+            while (!self.stop.load(.seq_cst)) {
+                const conn = c.accept(self.srv_fd, null, null);
+                if (conn < 0) continue;
+                defer _ = c.close(conn);
+                if (self.stop.load(.seq_cst)) break;
+                var buf: [4096]u8 = undefined;
+                const n = c.recv(conn, &buf, buf.len, 0);
+                if (n <= 0) continue;
+                const req = buf[0..@intCast(n)];
+                if (std.mem.indexOf(u8, req, "\"policy_epoch\":\"epoch-h2-7\"") != null) self.saw_epoch.store(true, .seq_cst);
+                if (std.mem.indexOf(u8, req, "\"scope_lease_id\":\"lease-h2-9\"") != null) self.saw_lease.store(true, .seq_cst);
+                if (std.mem.indexOf(u8, req, "\"artifact_ref\":\"reg/app@sha256:aa\"") != null) self.saw_artifact.store(true, .seq_cst);
+                if (std.mem.indexOf(u8, req, "\"anti_violations\":[\"V1\",\"V2\"]") != null) self.saw_anti.store(true, .seq_cst);
+                const mode = self.status_mode.load(.seq_cst);
+                if (mode == 502) {
+                    writeSimpleResponse(conn, "502 Bad Gateway", "{\"error\":\"upstream\"}", &.{});
+                } else if (mode == 503) {
+                    writeSimpleResponse(conn, "503 Service Unavailable", "{\"error\":\"down\"}", &.{});
+                } else {
+                    writeSimpleResponse(conn, "200 OK", "{\"allowed\":true}", &.{});
+                }
+            }
+        }
+
+        fn shutdown(self: *@This(), allocator: std.mem.Allocator) void {
+            self.stop.store(true, .seq_cst);
+            const w = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+            if (w >= 0) {
+                const addr: c.sockaddr.in = .{
+                    .port = std.mem.nativeToBig(u16, self.port),
+                    .addr = std.mem.nativeToBig(u32, 0x7f000001),
+                };
+                _ = c.connect(w, @ptrCast(&addr), @sizeOf(c.sockaddr.in));
+                _ = c.close(w);
+            }
+            if (self.thread) |t| t.join();
+            _ = c.close(self.srv_fd);
+            allocator.destroy(self);
+        }
+    };
+
+    const cap_eng = try CaptureH2Engine.initStart(std.testing.allocator);
+    defer cap_eng.shutdown();
+    const cap_gate = try CaptureGate.initStart(std.testing.allocator);
+    defer cap_gate.shutdown(std.testing.allocator);
+
+    const eng_ep = try std.fmt.allocPrint(std.testing.allocator, "127.0.0.1:{d}", .{cap_eng.port});
+    defer std.testing.allocator.free(eng_ep);
+    const gate_ep = try std.fmt.allocPrint(std.testing.allocator, "127.0.0.1:{d}", .{cap_gate.port});
+    defer std.testing.allocator.free(gate_ep);
+
+    var nodes = [_]lb.EngineNode{
+        .{ .engine_id = "eng-h2-san", .pool = .protected_rw, .endpoint = eng_ep },
+    };
+    var router = lb.RendezvousRouter.init(std.testing.allocator, &nodes, 8500, 8500);
+    defer router.deinit();
+
+    // Non-loopback gate rejected by default
+    try std.testing.expectError(
+        error.NonLoopbackGateForbidden,
+        DaggerLoadBalancerServer.initStartGoverned(
+            std.testing.allocator,
+            std.mem.nativeToBig(u32, 0x7f000001),
+            0,
+            &router,
+            null,
+            .{ .gate_addr = "10.0.0.5:8080" },
+        ),
+    );
+
+    const srv = try DaggerLoadBalancerServer.initStartGoverned(
+        std.testing.allocator,
+        std.mem.nativeToBig(u32, 0x7f000001),
+        0,
+        &router,
+        null,
+        .{ .gate_addr = gate_ep },
+    );
+    defer srv.shutdown();
+
+    var h2_san_block = std.ArrayList(u8).empty;
+    defer h2_san_block.deinit(std.testing.allocator);
+    try appendHpackLit(&h2_san_block, std.testing.allocator, ":method", "POST");
+    try appendHpackLit(&h2_san_block, std.testing.allocator, ":path", "/shutdown");
+    try appendHpackLit(&h2_san_block, std.testing.allocator, "x-ckodex-spiffe-id", "spiffe://ckodex.internal/ci/protected/main");
+    try appendHpackLit(&h2_san_block, std.testing.allocator, "x-ckodex-branch-tier", "protected");
+    try appendHpackLit(&h2_san_block, std.testing.allocator, "x-ckodex-policy-epoch", "epoch-h2-7");
+    try appendHpackLit(&h2_san_block, std.testing.allocator, "x-ckodex-artifact-ref", "reg/app@sha256:aa");
+    try appendHpackLit(&h2_san_block, std.testing.allocator, "x-ckodex-anti-violations", "V1, V2");
+    try appendHpackLit(&h2_san_block, std.testing.allocator, "x-ckx-lease-id", "lease-h2-9");
+    try appendHpackLit(&h2_san_block, std.testing.allocator, "x-docker-expose-session-uuid", "sess-h2-sd");
+    try appendHpackLit(&h2_san_block, std.testing.allocator, "traceparent", "00-00000000000000000000000000000001-0000000000000001-01");
+    const h2_san_wire = try buildH2Frame(std.testing.allocator, 1, h2_san_block.items);
+    defer std.testing.allocator.free(h2_san_wire);
+
+    const h2_resp = try sendPlainHttp(std.testing.allocator, srv.port, h2_san_wire);
+    defer std.testing.allocator.free(h2_resp);
+    try std.testing.expect(cap_eng.done.load(.seq_cst));
+    try std.testing.expect(!cap_eng.saw_spoof.load(.seq_cst));
+    try std.testing.expect(!cap_eng.saw_lease.load(.seq_cst));
+    try std.testing.expect(!cap_eng.saw_traceparent.load(.seq_cst));
+    try std.testing.expect(cap_eng.saw_cache_mode.load(.seq_cst));
+    try std.testing.expect(cap_gate.saw_epoch.load(.seq_cst));
+    try std.testing.expect(cap_gate.saw_lease.load(.seq_cst));
+    try std.testing.expect(cap_gate.saw_artifact.load(.seq_cst));
+    try std.testing.expect(cap_gate.saw_anti.load(.seq_cst));
+    // Wait for H2 worker to observe client close and finish defer pin release.
+    var wait_iters: usize = 0;
+    while (srv.inflight.load(.seq_cst) > 0 and wait_iters < 200) : (wait_iters += 1) {
+        const ts: c.timespec = .{ .sec = 0, .nsec = 5_000_000 };
+        _ = c.nanosleep(&ts, null);
+    }
+    try std.testing.expectEqual(@as(usize, 0), router.remainingPins("eng-h2-san"));
+
+    // 7. HTTP/1.1 polish: non-GET /healthz -> 405, dup security header -> 400, deadline overflow safe, gate 502/503 != 403
+    const h_post = try sendLoopbackRequest(
+        std.testing.allocator,
+        srv.port,
+        "POST /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    defer std.testing.allocator.free(h_post);
+    try std.testing.expect(std.mem.indexOf(u8, h_post, "405 Method Not Allowed") != null);
+
+    const dup_spiffe = try sendLoopbackRequest(
+        std.testing.allocator,
+        srv.port,
+        "POST /query HTTP/1.1\r\nHost: localhost\r\nX-Ckodex-Spiffe-Id: spiffe://ckodex.internal/ci/protected/main\r\nX-Ckodex-Spiffe-Id: spiffe://ckodex.internal/ci/pr/1\r\nConnection: close\r\n\r\n",
+    );
+    defer std.testing.allocator.free(dup_spiffe);
+    try std.testing.expect(std.mem.indexOf(u8, dup_spiffe, "400 Bad Request") != null);
+
+    try std.testing.expectEqual(@as(i64, 10), try parseScopeDeadlineSecs("18446744073709551615"));
+    try std.testing.expectError(error.InvalidDeadline, parseScopeDeadlineSecs("0"));
+    try std.testing.expectError(error.InvalidDeadline, parseScopeDeadlineSecs("1_000"));
+
+    cap_gate.status_mode.store(502, .seq_cst);
+    const r_502 = try sendPlainHttp(
+        std.testing.allocator,
+        srv.port,
+        "POST /query HTTP/1.1\r\nHost: localhost\r\nX-Ckodex-Spiffe-Id: spiffe://ckodex.internal/ci/protected/main\r\nX-Ckodex-Branch-Tier: protected\r\nConnection: close\r\n\r\n",
+    );
+    defer std.testing.allocator.free(r_502);
+    try std.testing.expect(std.mem.indexOf(u8, r_502, "502 Bad Gateway") != null);
+
+    cap_gate.status_mode.store(503, .seq_cst);
+    const r_503 = try sendPlainHttp(
+        std.testing.allocator,
+        srv.port,
+        "POST /query HTTP/1.1\r\nHost: localhost\r\nX-Ckodex-Spiffe-Id: spiffe://ckodex.internal/ci/protected/main\r\nX-Ckodex-Branch-Tier: protected\r\nConnection: close\r\n\r\n",
+    );
+    defer std.testing.allocator.free(r_503);
+    try std.testing.expect(std.mem.indexOf(u8, r_503, "503 Service Unavailable") != null);
+}
+
+test "zig l7 proxy rotates SVID SSL_CTX safely while inflight > 0" {
+    const pid = c.getpid();
+    var p_bufs: [6][96]u8 = undefined;
+    const ca_cert_p = try testTmpPathZ(&p_bufs[0], "/tmp/ckx-lbrot-{d}-ca.pem", .{pid});
+    const ca_key_p = try testTmpPathZ(&p_bufs[1], "/tmp/ckx-lbrot-{d}-ca.key", .{pid});
+    const srv_cert_p = try testTmpPathZ(&p_bufs[2], "/tmp/ckx-lbrot-{d}-srv.pem", .{pid});
+    const srv_key_p = try testTmpPathZ(&p_bufs[3], "/tmp/ckx-lbrot-{d}-srv.key", .{pid});
+    const cli_cert_p = try testTmpPathZ(&p_bufs[4], "/tmp/ckx-lbrot-{d}-cli.pem", .{pid});
+    const cli_key_p = try testTmpPathZ(&p_bufs[5], "/tmp/ckx-lbrot-{d}-cli.key", .{pid});
+    defer {
+        for ([_][:0]const u8{ ca_cert_p, ca_key_p, srv_cert_p, srv_key_p, cli_cert_p, cli_key_p }) |p| {
+            _ = c.unlink(p.ptr);
+        }
+    }
+
+    const ca = try cnsa2.writeMlDsa87CertPemForTest(ca_cert_p, ca_key_p, "CKODEX ROT CA", null, true, null, null, 20);
+    defer {
+        cnsa2.ossl.X509_free(ca.cert);
+        cnsa2.ossl.EVP_PKEY_free(ca.key);
+    }
+    const srv1 = try cnsa2.writeMlDsa87CertPemForTest(
+        srv_cert_p,
+        srv_key_p,
+        "localhost",
+        "spiffe://ckodex.internal/services/dagger-lb-zig",
+        false,
+        ca.cert,
+        ca.key,
+        21,
+    );
+    defer {
+        cnsa2.ossl.X509_free(srv1.cert);
+        cnsa2.ossl.EVP_PKEY_free(srv1.key);
+    }
+    const cli = try cnsa2.writeMlDsa87CertPemForTest(
+        cli_cert_p,
+        cli_key_p,
+        "rot-client",
+        "spiffe://ckodex.internal/ci/protected/main",
+        false,
+        ca.cert,
+        ca.key,
+        22,
+    );
+    defer {
+        cnsa2.ossl.X509_free(cli.cert);
+        cnsa2.ossl.EVP_PKEY_free(cli.key);
+    }
+
+    var nodes = [_]lb.EngineNode{
+        .{ .engine_id = "eng-rot", .pool = .protected_rw, .endpoint = "127.0.0.1:9" },
+    };
+    var router = lb.RendezvousRouter.init(std.testing.allocator, &nodes, 8500, 8500);
+    defer router.deinit();
+
+    const srv = try DaggerLoadBalancerServer.initStartGoverned(
+        std.testing.allocator,
+        std.mem.nativeToBig(u32, 0x7f000001),
+        0,
+        &router,
+        .{
+            .ca_path = ca_cert_p,
+            .cert_path = srv_cert_p,
+            .key_path = srv_key_p,
+            .profile = .strict,
+            .require_client_auth = true,
+        },
+        .{ .svid_reload_secs = 1 },
+    );
+    defer srv.shutdown();
+
+    const old_hash = srv.last_svid_sha384;
+    // Hold a cloned SSL_CTX reference AND simulate inflight > 0 during rotation.
+    srv.mu.lock();
+    var held_ref = if (srv.tls_ctx) |*ctx|
+        try ctx.cloneRef()
+    else
+        return error.MissingTlsCtx;
+    srv.last_svid_check_s = 0;
+    srv.mu.unlock();
+    defer held_ref.deinit();
+    _ = srv.inflight.fetchAdd(1, .seq_cst);
+    defer _ = srv.inflight.fetchSub(1, .seq_cst);
+
+    const srv2 = try cnsa2.writeMlDsa87CertPemForTest(
+        srv_cert_p,
+        srv_key_p,
+        "localhost",
+        "spiffe://ckodex.internal/services/dagger-lb-zig",
+        false,
+        ca.cert,
+        ca.key,
+        23,
+    );
+    defer {
+        cnsa2.ossl.X509_free(srv2.cert);
+        cnsa2.ossl.EVP_PKEY_free(srv2.key);
+    }
+    srv.maybeReloadSvid();
+    try std.testing.expect(!std.mem.eql(u8, &old_hash, &srv.last_svid_sha384));
 }

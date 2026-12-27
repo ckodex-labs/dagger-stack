@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -172,16 +173,29 @@ func TestLeasedScopeInvariantsI1ToI12(t *testing.T) {
 		t.Fatalf("I7 should forbid ExecuteQuery")
 	}
 
-	// I12 invalid shutdown plan rejected
+	// I12 invalid shutdown plan rejected (including overflow wraparound)
 	badPlan := ShutdownPlan{ShutdownDeadline: 100 * time.Millisecond, Settle: 200 * time.Millisecond, Finalize: 50 * time.Millisecond}
 	if _, err := root.Shutdown(badPlan, nil); err == nil {
 		t.Fatalf("I12 should reject phase sum exceeding deadline")
 	}
+	overflowPlan := ShutdownPlan{
+		ShutdownDeadline: 10 * time.Second,
+		Settle:           math.MaxInt64,
+		Cancel:           math.MaxInt64,
+		Finalize:         time.Second,
+	}
+	if err := overflowPlan.Validate(); err == nil {
+		t.Fatalf("I12 should reject overflowing phase budgets")
+	}
 
-	// I4 + I8 + I11 graceful shutdown emits receipt and reverses deps
+	// I4 + I8 + I11 graceful shutdown is idempotent, emits receipt once, and reverses deps
 	sd, err := root.Shutdown(DefaultShutdownPlan(), nil)
 	if err != nil || sd == nil {
 		t.Fatalf("Shutdown failed: %v", err)
+	}
+	sd2, err2 := root.Shutdown(DefaultShutdownPlan(), nil)
+	if err2 != nil || sd2 == nil || sd2.ReceiptSHA384 != sd.ReceiptSHA384 {
+		t.Fatalf("idempotent Shutdown mismatch: sd=%+v sd2=%+v err=%v", sd, sd2, err2)
 	}
 	if strings.Join(released, ",") != "b,a" {
 		t.Fatalf("reverse dep release wrong: %v", released)
@@ -220,6 +234,7 @@ func TestExecuteGraphQLScopedParity(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
+			defer func() { _ = api.Close() }()
 			if err := api.Init(CryptoCnsa2Strict, false, false, ""); err != nil {
 				t.Fatalf("Init: %v", err)
 			}
@@ -236,6 +251,16 @@ func TestExecuteGraphQLScopedParity(t *testing.T) {
 			resp, cancelRec, err := cli.ExecuteGraphQLScoped(context.Background(), scope, "{go_scoped}")
 			if err != nil || cancelRec != nil || !bytes.Contains(resp, []byte(`"go_scoped":"ok"`)) {
 				t.Fatalf("ExecuteGraphQLScoped ok path failed: resp=%s rec=%+v err=%v", resp, cancelRec, err)
+			}
+
+			// Cancelling only caller ctx must NOT cancel the shared scope.
+			callerCtx, callerCancel := context.WithCancel(context.Background())
+			callerCancel()
+			if _, _, err := cli.ExecuteGraphQLScoped(callerCtx, scope, "{go_scoped}"); !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled on pre-cancelled caller ctx, got %v", err)
+			}
+			if scope.CancelRecord() != nil {
+				t.Fatalf("caller cancellation must not cancel shared scope: %+v", scope.CancelRecord())
 			}
 
 			scope.Cancel(CancelCause{Kind: CauseRevoked, Detail: "test-revoke"}, CancelHard)
@@ -314,16 +339,23 @@ func TestWithoutCancelLintRule(t *testing.T) {
 }
 
 func TestObservabilityTapReplaySnapshotAndStudioPush(t *testing.T) {
+	var studioMu sync.Mutex
 	var studioHit bool
 	var studioBody string
 	studio := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/traces" {
-			studioHit = true
 			buf := new(bytes.Buffer)
 			_, _ = buf.ReadFrom(r.Body)
+			studioMu.Lock()
+			studioHit = true
 			studioBody = buf.String()
+			studioMu.Unlock()
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"status":"ingested"}`))
+			return
+		}
+		if r.URL.Path == "/redirect/v1/traces" {
+			http.Redirect(w, r, "http://example.com/steal", http.StatusFound)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -397,26 +429,67 @@ func TestObservabilityTapReplaySnapshotAndStudioPush(t *testing.T) {
 	if err := root.PushToStudio(studio.URL, "go-obs-run", "dagger-stack", "epoch-2026-04", "trust-2026-04"); err != nil {
 		t.Fatalf("PushToStudio failed: %v", err)
 	}
-	if !studioHit || !strings.Contains(studioBody, "ckx.scope.lease_id") || !strings.Contains(studioBody, "quarantine:go-obs-q") {
+	studioMu.Lock()
+	gotHit := studioHit
+	gotBody := studioBody
+	studioMu.Unlock()
+	if !gotHit || !strings.Contains(gotBody, "ckx.scope.lease_id") || !strings.Contains(gotBody, "quarantine:go-obs-q") {
 		t.Fatalf("studio did not receive expected Leased Scope OTLP payload")
 	}
-	if err := root.PushToStudio("http://example.com:8787", "bad", "dagger-stack", "ep", "tr"); err == nil {
-		t.Fatalf("expected PushToStudio to reject non-loopback host")
+	for _, badURL := range []string{
+		"http://example.com:8787",
+		"https://127.0.0.1:8787",
+		"http://user:pass@127.0.0.1:8787",
+		"http://127.0.0.1:8787?foo=bar",
+		"http://127.0.0.1:8787#frag",
+		studio.URL + "/redirect",
+	} {
+		if err := root.PushToStudio(badURL, "bad", "dagger-stack", "ep", "tr"); err == nil {
+			t.Fatalf("expected PushToStudio to reject %q", badURL)
+		}
+	}
+	// Negative TimestampUnixMs must clamp to 0 without uint64 wrap.
+	root.hub.emit(ScopeObservabilityEvent{
+		TimestampUnixMs: -500,
+		Channel:         ChannelTelemetry,
+		EventKind:       "scope.neg_ts",
+		ScopeURN:        root.ScopeURN(),
+		LeaseID:         root.LeaseID(),
+		Trace:           root.trace,
+		StatusOK:        true,
+	})
+	otlp, err := root.ExportOTLPJSON("neg-run", "dagger-stack", "ep", "tr")
+	if err != nil || !bytes.Contains(otlp, []byte(`"startTimeUnixNano":"0"`)) {
+		t.Fatalf("expected negative timestamp clamped to 0, err=%v otlp=%s", err, otlp)
 	}
 }
 
 func TestGateHeartbeatAndRemoteQuarantineCascade(t *testing.T) {
+	var modeMu sync.Mutex
 	mode := "alive"
+	setMode := func(m string) {
+		modeMu.Lock()
+		mode = m
+		modeMu.Unlock()
+	}
+	getMode := func() string {
+		modeMu.Lock()
+		defer modeMu.Unlock()
+		return mode
+	}
 	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/scope/register":
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"admitted":true}`))
 		case "/v1/scope/heartbeat":
-			switch mode {
+			switch getMode() {
 			case "alive":
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte(`{"alive":true,"revoked":false,"quarantined":false}`))
+			case "revoked":
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"alive":false,"revoked":true,"quarantined":false,"effective_cause":"gate-revoke"}`))
 			case "quarantine":
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte(`{"alive":false,"revoked":true,"quarantined":true,"effective_cause":"quarantine:gate-alert"}`))
@@ -462,7 +535,7 @@ func TestGateHeartbeatAndRemoteQuarantineCascade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Derive: %v", err)
 	}
-	mode = "quarantine"
+	setMode("quarantine")
 	alive, err = s1.PollGateHeartbeat(gate.URL)
 	if err != nil || alive {
 		t.Fatalf("expected revoked=false heartbeat, got alive=%v err=%v", alive, err)
@@ -470,14 +543,31 @@ func TestGateHeartbeatAndRemoteQuarantineCascade(t *testing.T) {
 	if !s1.CancelRecord().IsQuarantine() || !child.CancelRecord().IsQuarantine() {
 		t.Fatalf("expected quarantine cascade to child")
 	}
+	if len(s1.CancelRecord().History) != 1 {
+		t.Fatalf("expected single cancel history entry without duplicate CauseRevoked, got %+v", s1.CancelRecord().History)
+	}
 	_, _ = s1.Shutdown(DefaultShutdownPlan(), nil)
+
+	// Remote revocation records exactly one CauseRevoked entry.
+	sRev, _, _, err := BootScope(context.Background(), baseBootCfg("hb-rev", nil, nil, nil))
+	if err != nil {
+		t.Fatalf("BootScope sRev: %v", err)
+	}
+	setMode("revoked")
+	if alive, err := sRev.PollGateHeartbeat(gate.URL); err != nil || alive {
+		t.Fatalf("expected revoked heartbeat, got alive=%v err=%v", alive, err)
+	}
+	if len(sRev.CancelRecord().History) != 1 || sRev.CancelRecord().FirstCause.Kind != CauseRevoked {
+		t.Fatalf("expected single CauseRevoked entry, got %+v", sRev.CancelRecord().History)
+	}
+	_, _ = sRev.Shutdown(DefaultShutdownPlan(), nil)
 
 	// 4 consecutive 503 heartbeats trip missed > 3 auto-cancel (I5)
 	s2, _, _, err := BootScope(context.Background(), baseBootCfg("hb-2", nil, nil, nil))
 	if err != nil {
 		t.Fatalf("BootScope s2: %v", err)
 	}
-	mode = "down"
+	setMode("down")
 	for i := 0; i < 4; i++ {
 		_, _ = s2.PollGateHeartbeat(gate.URL)
 	}
@@ -497,7 +587,9 @@ func TestWaitQuiescentNoGoroutineLeakOnTimeout(t *testing.T) {
 	}()
 
 	before := runtime.NumGoroutine()
-	scope.beginTask()
+	scope.mu.Lock()
+	scope.beginTaskLocked()
+	scope.mu.Unlock()
 	for i := 0; i < 20; i++ {
 		if scope.waitQuiescent(2 * time.Millisecond) {
 			t.Fatalf("expected waitQuiescent timeout while task is active (iter=%d)", i)

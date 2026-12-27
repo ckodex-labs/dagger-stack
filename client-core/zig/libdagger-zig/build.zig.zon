@@ -2,7 +2,7 @@
     .name = .libdagger_zig,
     .version = "1.0.0-rc.2",
     .fingerprint = 0x579f4d42c53f281c,
-    .minimum_zig_version = "0.15.0",
+    .minimum_zig_version = "0.16.0",
     .dependencies = .{},
     .paths = .{
         "build.zig",

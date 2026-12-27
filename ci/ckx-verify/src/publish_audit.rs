@@ -15,30 +15,9 @@ use libdagger_adapters::receipt::{
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::{now_unix_s, rel_posix, sha256_hex, sha384_hex, walk_files};
-
-const SKIP_DIRS: &[&str] = &[
-    "target",
-    "target-cabi",
-    "target-cabi-fips",
-    "target-wasm",
-    ".win-target",
-    ".build",
-    ".lake",
-    "bin",
-    "obj",
-    ".zig-cache",
-    "zig-out",
-    "zig-out-fips",
-    ".git",
-    ".cache",
-    "artifacts",
-    "node_modules",
-    "__pycache__",
-    "engineering-audit",
-    ".claude",
-    ".100x",
-];
+use crate::{
+    SKIP_DIRS, format_rfc3339_utc, now_unix_s, rel_posix, sha256_hex, sha384_hex, walk_files,
+};
 
 const REQUIRED_CODEOWNERS_PATHS: &[&str] = &[
     "/specs/",
@@ -347,13 +326,15 @@ fn check_no_workstation_leaks(root: &Path) -> Result<usize, String> {
         {
             continue;
         }
+        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if !scan_exts.contains(&ext) {
+        let is_extensionless_tracked = fname == "Makefile"
+            || fname.starts_with("Dockerfile")
+            || matches!(fname, "CODEOWNERS" | "LICENSE" | "NOTICE");
+        if !is_extensionless_tracked && !scan_exts.contains(&ext) {
             continue;
         }
-        let Ok(txt) = fs::read_to_string(&p) else {
-            continue;
-        };
+        let txt = fs::read_to_string(&p).map_err(|e| format!("read '{rel}': {e}"))?;
         scanned += 1;
         for (idx, line) in txt.lines().enumerate() {
             let low = line.to_ascii_lowercase();
@@ -387,13 +368,21 @@ fn check_slsa_source_policy(root: &Path) -> Result<String, String> {
     }
     let enforced = val["current_enforced_level"]
         .as_str()
-        .ok_or_else(|| {
-            "slsa-source-policy.json must honestly declare current_enforced_level=SLSA_SOURCE_LEVEL_2_BOOTSTRAP"
-                .to_string()
-        })?;
-    if enforced != "SLSA_SOURCE_LEVEL_2_BOOTSTRAP" {
+        .ok_or_else(|| "slsa-source-policy.json missing current_enforced_level".to_string())?;
+    if !matches!(
+        enforced,
+        "SLSA_SOURCE_LEVEL_2_BOOTSTRAP" | "SLSA_SOURCE_LEVEL_3"
+    ) {
+        return Err(format!(
+            "slsa-source-policy.json invalid current_enforced_level '{enforced}'"
+        ));
+    }
+    if enforced == "SLSA_SOURCE_LEVEL_3"
+        && (val["require_two_party_review"].as_bool() != Some(true)
+            || val["two_party_review_enforced_on_github"].as_bool() != Some(true))
+    {
         return Err(
-            "slsa-source-policy.json must honestly declare current_enforced_level=SLSA_SOURCE_LEVEL_2_BOOTSTRAP"
+            "slsa-source-policy.json claims SLSA_SOURCE_LEVEL_3 without enforced two-party review"
                 .to_string(),
         );
     }
@@ -427,9 +416,15 @@ fn check_slsa_source_policy(root: &Path) -> Result<String, String> {
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     if allowed.is_empty()
-        || allowed
-            .iter()
-            .any(|a| a.contains("ed25519") || a.contains("p256"))
+        || allowed.iter().any(|a| {
+            let low = a.to_ascii_lowercase();
+            low.contains("ed25519")
+                || low.contains("p256")
+                || low.contains("p-256")
+                || low.contains("secp256r1")
+                || low.contains("prime256v1")
+                || low.contains("x25519")
+        })
     {
         return Err("slsa-source-policy.json allowed_git_signature_algorithms invalid".to_string());
     }
@@ -788,26 +783,6 @@ fn emit_bundle(
     Ok(())
 }
 
-fn format_rfc3339_utc(unix_s: u64) -> String {
-    let days = (unix_s / 86_400) as i64;
-    let rem = unix_s % 86_400;
-    let hh = rem / 3_600;
-    let mm = (rem % 3_600) / 60;
-    let ss = rem % 60;
-    // Howard Hinnant's civil_from_days algorithm (pure integer, zero dependencies).
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
-}
-
 /// Runs the pre-publish readiness and full SSDLC/SLSA governance audit.
 pub fn run(root: &Path, out_dir: Option<&Path>) -> Result<(), String> {
     check_governance_files(root)?;
@@ -841,8 +816,7 @@ mod tests {
     #[test]
     fn publish_audit_passes_and_emits_verified_vsa_bundle() {
         let root = default_repo_root();
-        let out_dir =
-            std::env::temp_dir().join(format!("ckx-publish-audit-test-{}", std::process::id()));
+        let out_dir = crate::unique_temp_dir("ckx-publish-audit-test");
         let _ = fs::remove_dir_all(&out_dir);
         run(&root, Some(&out_dir)).unwrap();
         let vsa_raw = fs::read_to_string(out_dir.join("vsa.intoto.jsonl")).unwrap();
@@ -892,7 +866,7 @@ mod tests {
 
     #[test]
     fn publish_audit_rejects_unpinned_action_leak_and_missing_license() {
-        let base = std::env::temp_dir().join(format!("ckx-publish-neg-{}", std::process::id()));
+        let base = crate::unique_temp_dir("ckx-publish-neg");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join(".github/workflows")).unwrap();
         fs::write(
@@ -916,7 +890,7 @@ mod tests {
 
     #[test]
     fn workflow_accepts_parameterized_registry_with_promoted_digest_only() {
-        let base = std::env::temp_dir().join(format!("ckx-wf-param-{}", std::process::id()));
+        let base = crate::unique_temp_dir("ckx-wf-param");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join(".github/workflows")).unwrap();
         let promoted_digest =
@@ -934,7 +908,7 @@ mod tests {
 
     #[test]
     fn airgap_readiness_rejects_cdn_url_unlocked_nuget_and_online_trusted_root() {
-        let base = std::env::temp_dir().join(format!("ckx-airgap-neg-{}", std::process::id()));
+        let base = crate::unique_temp_dir("ckx-airgap-neg");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("docs")).unwrap();
         fs::create_dir_all(base.join("sdks/wasm-browser/web")).unwrap();
@@ -1004,7 +978,7 @@ mod tests {
 
     #[test]
     fn workflow_audit_rejects_run_expr_prt_eol_sha_and_missing_step_persist_false() {
-        let base = std::env::temp_dir().join(format!("ckx-wf-audit-{}", std::process::id()));
+        let base = crate::unique_temp_dir("ckx-wf-audit");
         let _ = fs::remove_dir_all(&base);
         let wf_dir = base.join(".github/workflows");
         fs::create_dir_all(&wf_dir).unwrap();

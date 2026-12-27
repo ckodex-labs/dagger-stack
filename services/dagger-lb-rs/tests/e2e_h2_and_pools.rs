@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -177,7 +177,11 @@ fn issue_svid(
 
 #[test]
 fn h2_grpc_bidirectional_streaming_and_multi_pool_governance() {
-    let dir = std::env::temp_dir().join(format!("dagger-lb-h2-e2e-{}", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("dagger-lb-h2-e2e-{}-{nanos}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
@@ -225,7 +229,10 @@ fn h2_grpc_bidirectional_streaming_and_multi_pool_governance() {
             engine_id: "engine-rw-01".to_string(),
             endpoint: engine.addr.to_string(),
         }],
-        isolated_pr_ro: vec![],
+        isolated_pr_ro: vec![PoolNodeSpec {
+            engine_id: "engine-pr-01".to_string(),
+            endpoint: engine.addr.to_string(),
+        }],
     };
     fs::write(&pool_cfg_path, serde_json::to_vec(&cfg).unwrap()).unwrap();
     let router: Arc<RwLock<RendezvousRouter>> = Arc::new(RwLock::new(
@@ -316,6 +323,7 @@ fn h2_grpc_bidirectional_streaming_and_multi_pool_governance() {
     assert_eq!((f2, s2, flags2), (0x00, 1, 0x01));
     assert_eq!(p2, b"echo:chunk-2");
     assert_eq!(engine.hits.load(Ordering::SeqCst), 1);
+    drop(stream);
 
     // 2. Negative: PR workload requesting protected tier over H2 gets :status=403, grpc-status=7, GOAWAY, 0 extra upstream hits
     let pr_client = TlsSessionClient {
@@ -355,6 +363,7 @@ fn h2_grpc_bidirectional_streaming_and_multi_pool_governance() {
     let (gf, _, _, _) = read_frame(&mut bad_stream).unwrap();
     assert_eq!(gf, 0x07);
     assert_eq!(engine.hits.load(Ordering::SeqCst), 1);
+    drop(bad_stream);
 
     let records = audit.snapshot_signed();
     assert!(records.iter().any(|r| r.record.verdict == AuditVerdict::Allow && r.record.reason == "routed-h2-grpc"));
@@ -364,9 +373,35 @@ fn h2_grpc_bidirectional_streaming_and_multi_pool_governance() {
             .any(|r| r.record.verdict == AuditVerdict::Deny)
     );
 
-    // Also verify loopback TcpStream health endpoint reports both pool counts
-    let mut hc = TcpStream::connect("127.0.0.1:0").err();
-    let _ = hc.take();
+    // Verify GET /healthz over mTLS reports both pool counts and POST /healthz is NOT bypassed
+    let (mut hc_stream, _) = prot_client.connect_verified().unwrap();
+    hc_stream
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    hc_stream.flush().unwrap();
+    let mut hc_raw = String::new();
+    let _ = hc_stream.read_to_string(&mut hc_raw);
+    assert!(hc_raw.starts_with("HTTP/1.1 200 OK"), "healthz: {hc_raw}");
+    assert!(
+        hc_raw.contains("\"protected_rw_active\":1"),
+        "healthz: {hc_raw}"
+    );
+    assert!(
+        hc_raw.contains("\"isolated_pr_ro_active\":1"),
+        "healthz: {hc_raw}"
+    );
+
+    let (mut hc_post, _) = prot_client.connect_verified().unwrap();
+    hc_post
+        .write_all(b"POST /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+        .unwrap();
+    hc_post.flush().unwrap();
+    let mut hc_post_raw = String::new();
+    let _ = hc_post.read_to_string(&mut hc_post_raw);
+    assert!(
+        !hc_post_raw.contains("\"protected_rw_active\""),
+        "POST /healthz must not bypass route authz: {hc_post_raw}"
+    );
 
     lb.shutdown();
     gate.shutdown();

@@ -2,7 +2,7 @@
 
 - **Status:** Proposed — Qualified Candidate (`rust-toolchain.toml` pins **`1.100.1`** as the production baseline; `1.101.0` remains side-by-side in qualification only)
 - **Date:** 2026-12-25
-- **Committed Qualification Run (`git_sha`):** `b8cd4fc2c7a64cb207ecad5e034cdb5e2396a4d0` (superseded earlier Wave-1 `CONDITIONAL` run `edabbafb3606ba6aa9deba693c0e70a303d23396` after runtime `default_repo_root()` discovery eliminated `env!("CARGO_MANIFEST_DIR")`)
+- **Historical Pre-Squash Qualification Run (`git_sha`):** `b8cd4fc2c7a64cb207ecad5e034cdb5e2396a4d0` (superseded earlier Wave-1 `CONDITIONAL` pre-squash run `edabbafb3606ba6aa9deba693c0e70a303d23396` after runtime `default_repo_root()` discovery eliminated `env!("CARGO_MANIFEST_DIR")`; neither SHA is an ancestor of squashed `main`/`v1.0.0-rc.1`)
 - **Evidence:** [`ci/qualify/rust-1.101/m0-inventory.json`](../../ci/qualify/rust-1.101/m0-inventory.json), [`ci/qualify/rust-1.101/qualification-results.json`](../../ci/qualify/rust-1.101/qualification-results.json), [`ci/qualify/rust-1.101/custodian-verify.go`](../../ci/qualify/rust-1.101/custodian-verify.go)
 
 ## Context
@@ -32,7 +32,7 @@ Rust `1.101.0` (`rustc 1.101.0 (4fe83d837 2026-12-22)`, `cargo 1.101.0 (6b5fa479
 | `ROLLBACK-001` | `PASS` | Default `rustc --version` remains `rustc 1.100.1 (20ddd0171 2026-11-25)`. |
 | `GITCLI-001` | `PASS` | `third_party/vendor-rust/.cargo/config.toml` sets `offline = true` and `git-fetch-with-cli = false`. |
 | `RUSTCI-001` | `PASS` | Hermetic Git/Cargo env vars, `QualifyToolchain`, and lockstepped `toolchainImage` default verified. |
-| `M0-001` | `PASS` | 12 workspaces and 5 platform targets inventoried (11 workspaces in standalone mode without `../ckodex-libcontainer`). |
+| `M0-001` | `PASS` | 12 workspaces and 5 platform targets inventoried (standalone builds require no sibling `../ckodex-libcontainer` via in-repo `runtime/rust/ckx-oci-contract`; historical 11-workspace mode omitted `runtime/rust`). |
 | `QUAL-001` | `PASS` | `12/12` workspaces passed offline locked tests & clippy (`+0` warning delta) on both `1.100.1` and `1.101.0`. |
 | `REPRO-001` | `PASS` | `dagger-cabi-gen`: **byte-identical** (`709,056` B, SHA-384 `2b33e0f1…580b80`, zero residual paths). `ckx-verify`: **byte-identical** (`7,135,296` B, SHA-384 `474a0e76…df375e`, zero residual paths). Neither emitted `.trim-paths.json`. |
 | `PROBE-001` | `PASS` | `sync_view=NOT_STABILIZED_OR_DIFFERENT_PATH`, `optimize=AVAILABLE_STABLE`, `align_zst=PASS`, `git_cli_refusal=PASS`, `wasm32_parity=true` (`1.100.1`: `2,031,590` B [`41c249cb…`], `1.101.0`: `2,061,690` B [`bdb1a96e…`], `+30,100` B / `+1.48%`). |
@@ -50,7 +50,7 @@ Rust `1.101.0` (`rustc 1.101.0 (4fe83d837 2026-12-22)`, `cargo 1.101.0 (6b5fa479
 
 ## Honest Custodian Verdict
 
-`QUALIFIED_CANDIDATE` (`8 passed, 0 warned, 0 failed` in committed `qualification-results.json` from `b8cd4fc2c7a64cb207ecad5e034cdb5e2396a4d0`). Wave-1's `REPRO-001` warning (`env!("CARGO_MANIFEST_DIR")` residual path in `ckx-verify`) was resolved in Wave-2 via runtime `default_repo_root()` discovery. Zero compiler or test regressions were observed between `1.100.1` and `1.101.0` across all `12/12` workspaces, and `wasm32-unknown-unknown` parity passed on both toolchains. Next step to unblock M4 promotion: confirm `QualifyToolchain` inside the digest-pinned Linux builder container.
+`QUALIFIED_CANDIDATE` (`8 passed, 0 warned, 0 failed` in committed `qualification-results.json` from pre-squash run `b8cd4fc2c7a64cb207ecad5e034cdb5e2396a4d0`). Wave-1's `REPRO-001` warning (`env!("CARGO_MANIFEST_DIR")` residual path in `ckx-verify`) was resolved in Wave-2 via runtime `default_repo_root()` discovery. Zero compiler or test regressions were observed between `1.100.1` and `1.101.0` across all `12/12` workspaces, and `wasm32-unknown-unknown` parity passed on both toolchains. Next step to unblock M4 promotion: confirm `QualifyToolchain` inside the digest-pinned Linux builder container.
 
 ## Rollback Guarantee
 

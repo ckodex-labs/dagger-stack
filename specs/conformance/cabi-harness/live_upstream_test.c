@@ -7,6 +7,29 @@
 #include <stdlib.h>
 #include <string.h>
 
+static bool bytes_contains(const uint8_t *data, size_t len, const char *needle) {
+    if (!data || !needle) {
+        return false;
+    }
+    size_t nlen = strlen(needle);
+    if (nlen == 0U || nlen > len) {
+        return false;
+    }
+    for (size_t i = 0U; i + nlen <= len; ++i) {
+        if (memcmp(data + i, needle, nlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void clear_err(dagger_error_t **errp) {
+    if (errp && *errp) {
+        dagger_error_free(*errp);
+        *errp = NULL;
+    }
+}
+
 static int g_passed = 0;
 static int g_failed = 0;
 
@@ -61,7 +84,7 @@ int main(void) {
     iopts.crypto_profile = DAGGER_CRYPTO_CNSA2_STRICT;
     iopts.require_fips_post = false;
     ASSERT_TRUE(dagger_init(&iopts, &err) == DAGGER_OK, "dagger_init ok");
-    dagger_error_free(err);
+    clear_err(&err);
 
     char uri[256];
     snprintf(uri, sizeof(uri), "http://127.0.0.1:%s/query", port);
@@ -71,7 +94,7 @@ int main(void) {
     copts.engine_uri = uri;
     dagger_client_t *client = NULL;
     ASSERT_TRUE(dagger_client_open(&copts, &client, &err) == DAGGER_OK, "open live session client");
-    dagger_error_free(err);
+    clear_err(&err);
 
     /* 1. Live {version} query */
     const char *expected_ver = getenv("EXPECTED_DAGGER_VERSION");
@@ -85,11 +108,11 @@ int main(void) {
         "live {version} query"
     );
     ASSERT_TRUE(
-        resp_ver.data != NULL && strstr((const char *)resp_ver.data, expected_ver) != NULL,
+        bytes_contains(resp_ver.data, resp_ver.len, expected_ver),
         "live engine reports expected Dagger v1.0.0 version"
     );
     dagger_bytes_free(&resp_ver);
-    dagger_error_free(err);
+    clear_err(&err);
 
     /* 2. Live {__schema{queryType{name}}} query */
     static const char q_schema[] = "{__schema{queryType{name}}}";
@@ -99,11 +122,11 @@ int main(void) {
         "live schema queryType"
     );
     ASSERT_TRUE(
-        resp_schema.data != NULL && strstr((const char *)resp_schema.data, "\"Query\"") != NULL,
+        bytes_contains(resp_schema.data, resp_schema.len, "\"Query\""),
         "live schema root type is Query"
     );
     dagger_bytes_free(&resp_schema);
-    dagger_error_free(err);
+    clear_err(&err);
 
     /* 3. Live Directory.withNewFile + File.contents sync AND async + poll_fd */
     static const char q_dir[] =
@@ -114,11 +137,11 @@ int main(void) {
         "live directory.withNewFile sync"
     );
     ASSERT_TRUE(
-        resp_dir.data != NULL && strstr((const char *)resp_dir.data, "ckodex-v1-live-verified") != NULL,
+        bytes_contains(resp_dir.data, resp_dir.len, "ckodex-v1-live-verified"),
         "live directory roundtrip content verified"
     );
     dagger_bytes_free(&resp_dir);
-    dagger_error_free(err);
+    clear_err(&err);
 
     async_ctx_t actx = {0};
     ASSERT_TRUE(
@@ -134,12 +157,11 @@ int main(void) {
     size_t count = 0U;
     ASSERT_TRUE(dagger_client_drain_events(client, events, 4U, &count, &err) == DAGGER_OK, "live drain events");
     ASSERT_TRUE(
-        count == 1U && events[0].payload.data != NULL &&
-        strstr((const char *)events[0].payload.data, "ckodex-v1-live-verified") != NULL,
+        count == 1U && bytes_contains(events[0].payload.data, events[0].payload.len, "ckodex-v1-live-verified"),
         "live drained event matches engine output"
     );
     dagger_bytes_free(&events[0].payload);
-    dagger_error_free(err);
+    clear_err(&err);
 
     /* 4. Secret URI parity (including upstream llmconfig:// scheme) */
     dagger_secret_options_t sopts = {0};
@@ -151,7 +173,7 @@ int main(void) {
         "accept upstream llmconfig:// secret scheme"
     );
     dagger_handle_release(h_llm);
-    dagger_error_free(err);
+    clear_err(&err);
 
     /* 5. Cancellation token blocks query */
     dagger_cancel_token_t *tok = NULL;
@@ -162,7 +184,7 @@ int main(void) {
         dagger_execute_graphql(client, q_ver, sizeof(q_ver) - 1U, tok, &resp_cancel, &err) == DAGGER_ERR_CANCELLED,
         "cancelled live query fails closed"
     );
-    dagger_error_free(err);
+    clear_err(&err);
     dagger_cancel_token_free(tok);
 
     dagger_client_close(client);

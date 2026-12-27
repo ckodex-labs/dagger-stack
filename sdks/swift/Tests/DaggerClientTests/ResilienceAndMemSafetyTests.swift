@@ -39,14 +39,25 @@ final class ResilienceAndMemSafetyTests: XCTestCase {
         for attempt in 0..<10 {
             XCTAssertLessThanOrEqual(policy.delayMs(forAttempt: attempt), 50)
         }
+        // Cap maxAttempts and saturate delay math at extreme bounds.
+        let extreme = RetryPolicy(
+            maxAttempts: daggerMaxRetryAttempts + 500,
+            baseDelayMs: UInt64.max - 1,
+            maxDelayMs: UInt64.max,
+            jitterPercent: 100
+        )
+        XCTAssertEqual(extreme.maxAttempts, daggerMaxRetryAttempts)
+        let dExtreme = extreme.delayMs(forAttempt: Int.max)
+        XCTAssertGreaterThanOrEqual(dExtreme, extreme.baseDelayMs)
+        XCTAssertLessThanOrEqual(dExtreme, extreme.maxDelayMs)
     }
 
     func testCircuitBreakerTransitions() {
         final class FakeClock: @unchecked Sendable {
             private let lock = NSLock()
-            private var value = Date(timeIntervalSince1970: 1000)
-            func now() -> Date { lock.lock(); defer { lock.unlock() }; return value }
-            func advance(_ seconds: TimeInterval) { lock.lock(); value = value.addingTimeInterval(seconds); lock.unlock() }
+            private var value: TimeInterval = 1000.0
+            func now() -> TimeInterval { lock.lock(); defer { lock.unlock() }; return value }
+            func advance(_ seconds: TimeInterval) { lock.lock(); value += seconds; lock.unlock() }
         }
         let clock = FakeClock()
         let cb = CircuitBreaker(failureThreshold: 2, openCooldownSeconds: 5.0, nowProvider: { clock.now() })
@@ -84,9 +95,9 @@ final class ResilienceAndMemSafetyTests: XCTestCase {
     func testExecuteResilientReleasesHalfOpenProbeOnNonRetryableError() {
         final class FakeClock: @unchecked Sendable {
             private let lock = NSLock()
-            private var value = Date(timeIntervalSince1970: 2000)
-            func now() -> Date { lock.lock(); defer { lock.unlock() }; return value }
-            func advance(_ seconds: TimeInterval) { lock.lock(); value = value.addingTimeInterval(seconds); lock.unlock() }
+            private var value: TimeInterval = 2000.0
+            func now() -> TimeInterval { lock.lock(); defer { lock.unlock() }; return value }
+            func advance(_ seconds: TimeInterval) { lock.lock(); value += seconds; lock.unlock() }
         }
         let clock = FakeClock()
         let cb = CircuitBreaker(failureThreshold: 1, openCooldownSeconds: 5.0, nowProvider: { clock.now() })
@@ -195,15 +206,47 @@ final class ResilienceAndMemSafetyTests: XCTestCase {
                 // expected
             }
 
-            // 6. Circuit open rejects executeGraphQLResilient
+            // 6. Circuit open rejects executeGraphQLResilient with dedicated non-retryable error
             let openCB = CircuitBreaker(failureThreshold: 1, openCooldownSeconds: 10.0)
             openCB.recordFailure()
             do {
                 _ = try live.executeGraphQLResilient("{version}", breaker: openCB)
                 XCTFail("\(backend.rawValue): open circuit must reject")
             } catch let err as DaggerError {
-                XCTAssertEqual(err, .ioError("circuit breaker open"))
+                XCTAssertEqual(err, .circuitOpen)
+                XCTAssertNil(err.statusCode)
             }
+
+            // 7. Concurrent close() + operations stress test across clients and scopes
+            let group = DispatchGroup()
+            for idx in 0..<8 {
+                let stressCli = try lib.openClient(engineURI: "http://127.0.0.1:1/query")
+                let (stressScope, _) = try lib.bootScope(leaseId: "sw-stress-\(idx)", scopeURN: "urn:ckx:scope:sw-stress-\(idx)")
+                group.enter()
+                DispatchQueue.global().async {
+                    defer { group.leave() }
+                    _ = try? stressCli.drainEvents(maxEvents: 2)
+                }
+                group.enter()
+                DispatchQueue.global().async {
+                    defer { group.leave() }
+                    _ = stressCli.pollFD
+                }
+                group.enter()
+                DispatchQueue.global().async {
+                    defer { group.leave() }
+                    _ = try? stressScope.status()
+                }
+                group.enter()
+                DispatchQueue.global().async {
+                    defer { group.leave() }
+                    stressCli.close()
+                    stressCli.close()
+                    stressScope.close()
+                    stressScope.close()
+                }
+            }
+            XCTAssertEqual(group.wait(timeout: .now() + 10.0), .success)
         }
     }
 

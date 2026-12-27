@@ -12,9 +12,12 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use libdagger_domain::{
-    DomainError, sha384_hex, validate_immutable_digest_ref, validate_jwks_json,
-    validate_trusted_root_json,
+    DomainError, is_synthetic_digest, sha384_hex, validate_immutable_digest_ref,
+    validate_jwks_json, validate_trusted_root_json,
 };
+
+/// Fixed byte length of a FIPS 204 `ML-DSA-87` signature.
+pub const MLDSA87_SIG_LEN: usize = 4627;
 
 /// Domain separation context for CNSA 2.0 `libdagger` receipts.
 pub const RECEIPT_CONTEXT: &[u8] = b"ckodex.libdagger.receipt.v1";
@@ -75,14 +78,6 @@ fn is_valid_hex_len(s: &str, expected_len: usize) -> bool {
     s.len() == expected_len && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn is_synthetic_hex_digest(s: &str) -> bool {
-    let low = s.trim().to_ascii_lowercase();
-    let Some(first) = low.as_bytes().first() else {
-        return true;
-    };
-    low.bytes().all(|b| b == *first)
-}
-
 /// Verifies a CNSA 2.0 `ML-DSA-87` DSSE v1 envelope containing an in-toto Statement v1
 /// with a SLSA Provenance v1.0 predicate (Build Level 3 requirements) against a pinned
 /// `trusted_root.json`. Signatures MUST use standard Base64 encoding per DSSE v1 spec.
@@ -121,9 +116,9 @@ pub fn verify_dsse_slsa_v1(
         let pk = hex::decode(&sig_entry.verifying_key_hex)
             .map_err(|e| DomainError::SlsaUnverified(format!("bad DSSE vk hex: {e}")))?;
         let pk_sha384 = sha384_hex(&pk);
-        let pinned = trusted_signers
-            .iter()
-            .any(|s| s.algorithm == "ML-DSA-87" && s.verifying_key_sha384 == pk_sha384);
+        let pinned = trusted_signers.iter().any(|s| {
+            s.algorithm == "ML-DSA-87" && s.verifying_key_sha384.eq_ignore_ascii_case(&pk_sha384)
+        });
         if !pinned {
             return Err(DomainError::SlsaUnverified(format!(
                 "DSSE signer key sha384:{pk_sha384} is not pinned in trusted_root.json trustedSigners"
@@ -134,9 +129,9 @@ pub fn verify_dsse_slsa_v1(
                 "DSSE signature must be standard Base64 encoded".to_string(),
             )
         })?;
-        if sig.len() != 4627 {
+        if sig.len() != MLDSA87_SIG_LEN {
             return Err(DomainError::SlsaUnverified(format!(
-                "DSSE ML-DSA-87 signature must decode to 4627 bytes, got {}",
+                "DSSE ML-DSA-87 signature must decode to {MLDSA87_SIG_LEN} bytes, got {}",
                 sig.len()
             )));
         }
@@ -165,12 +160,12 @@ pub fn verify_dsse_slsa_v1(
     for subj in subjects {
         let s256 = subj["digest"]["sha256"].as_str().unwrap_or("");
         let s384 = subj["digest"]["sha384"].as_str().unwrap_or("");
-        if !is_valid_hex_len(s256, 64) || is_synthetic_hex_digest(s256) {
+        if !is_valid_hex_len(s256, 64) || is_synthetic_digest(s256) {
             return Err(DomainError::SlsaUnverified(
                 "SLSA subject has missing/invalid/synthetic sha256 digest".to_string(),
             ));
         }
-        if !is_valid_hex_len(s384, 96) || is_synthetic_hex_digest(s384) {
+        if !is_valid_hex_len(s384, 96) || is_synthetic_digest(s384) {
             return Err(DomainError::SlsaUnverified(
                 "SLSA subject has missing/invalid/synthetic sha384 digest".to_string(),
             ));
@@ -254,7 +249,7 @@ pub fn verify_dsse_slsa_v1(
     for dep in deps {
         let uri = dep["uri"].as_str().unwrap_or("");
         let d256 = dep["digest"]["sha256"].as_str().unwrap_or("");
-        if uri.is_empty() || !is_valid_hex_len(d256, 64) || is_synthetic_hex_digest(d256) {
+        if uri.is_empty() || !is_valid_hex_len(d256, 64) || is_synthetic_digest(d256) {
             return Err(DomainError::SlsaUnverified(format!(
                 "SLSA resolvedDependency '{uri}' has invalid or synthetic sha256 digest"
             )));
@@ -283,7 +278,7 @@ pub fn verify_dsse_slsa_v1(
         })?;
     for bp in byproducts {
         let d256 = bp["digest"]["sha256"].as_str().unwrap_or("");
-        if !is_valid_hex_len(d256, 64) || is_synthetic_hex_digest(d256) {
+        if !is_valid_hex_len(d256, 64) || is_synthetic_digest(d256) {
             return Err(DomainError::SlsaUnverified(
                 "SLSA byproduct has invalid or synthetic sha256 digest".to_string(),
             ));
@@ -331,9 +326,9 @@ pub fn verify_dsse_slsa_vsa_v1(
         let pk = hex::decode(&sig_entry.verifying_key_hex)
             .map_err(|e| DomainError::SlsaUnverified(format!("bad VSA DSSE vk hex: {e}")))?;
         let pk_sha384 = sha384_hex(&pk);
-        let pinned = trusted_signers
-            .iter()
-            .any(|s| s.algorithm == "ML-DSA-87" && s.verifying_key_sha384 == pk_sha384);
+        let pinned = trusted_signers.iter().any(|s| {
+            s.algorithm == "ML-DSA-87" && s.verifying_key_sha384.eq_ignore_ascii_case(&pk_sha384)
+        });
         if !pinned {
             return Err(DomainError::SlsaUnverified(format!(
                 "VSA DSSE signer key sha384:{pk_sha384} is not pinned in trusted_root.json trustedSigners"
@@ -344,9 +339,9 @@ pub fn verify_dsse_slsa_vsa_v1(
                 "VSA DSSE signature must be standard Base64 encoded".to_string(),
             )
         })?;
-        if sig.len() != 4627 {
+        if sig.len() != MLDSA87_SIG_LEN {
             return Err(DomainError::SlsaUnverified(format!(
-                "VSA DSSE ML-DSA-87 signature must decode to 4627 bytes, got {}",
+                "VSA DSSE ML-DSA-87 signature must decode to {MLDSA87_SIG_LEN} bytes, got {}",
                 sig.len()
             )));
         }
@@ -371,7 +366,7 @@ pub fn verify_dsse_slsa_vsa_v1(
         .ok_or_else(|| DomainError::SlsaUnverified("VSA statement missing subjects".to_string()))?;
     for subj in subjects {
         let s256 = subj["digest"]["sha256"].as_str().unwrap_or("");
-        if !is_valid_hex_len(s256, 64) || is_synthetic_hex_digest(s256) {
+        if !is_valid_hex_len(s256, 64) || is_synthetic_digest(s256) {
             return Err(DomainError::SlsaUnverified(
                 "VSA subject has missing/invalid/synthetic sha256 digest".to_string(),
             ));
@@ -486,7 +481,7 @@ impl MlDsa87Signer {
         let vk = VerifyingKey::<MlDsa87>::decode(&encoded_vk);
         let sig = Signature::<MlDsa87>::try_from(sig_bytes).map_err(|_| {
             DomainError::SlsaUnverified(format!(
-                "ML-DSA-87 signature must be 4627 bytes, got {}",
+                "ML-DSA-87 signature must be {MLDSA87_SIG_LEN} bytes, got {}",
                 sig_bytes.len()
             ))
         })?;
@@ -614,7 +609,10 @@ fn decode_base64url_no_pad(input: &str) -> Result<Vec<u8>, DomainError> {
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            out.push((buf >> bits) as u8);
+            let byte = u8::try_from((buf >> bits) & 0xff).map_err(|_| {
+                DomainError::OidcForbidden("base64url byte conversion failed".to_string())
+            })?;
+            out.push(byte);
             buf &= (1u32 << bits) - 1;
         }
     }
@@ -632,14 +630,14 @@ fn rsa_jwk_modulus_bits(n_b64url: &str) -> Result<usize, DomainError> {
         Some(idx) => &bytes[idx..],
         None => return Ok(0),
     };
-    let leading = trimmed[0].leading_zeros() as usize;
+    let leading = usize::try_from(trimmed[0].leading_zeros()).unwrap_or(0);
     Ok(trimmed.len() * 8 - leading)
 }
 
 /// Parses an RFC-3339 timestamp (`YYYY-MM-DDTHH:MM:SS[Z|±HH:MM]`) to Unix seconds (UTC).
 pub fn parse_rfc3339_utc_seconds(raw: &str) -> Result<i64, DomainError> {
     let s = raw.trim();
-    if s.len() < 20 {
+    if !s.is_ascii() || s.len() < 20 {
         return Err(DomainError::CryptoPolicyViolation(format!(
             "invalid RFC-3339 derogation expiry '{s}'"
         )));
@@ -739,14 +737,20 @@ pub fn parse_rfc3339_utc_seconds(raw: &str) -> Result<i64, DomainError> {
     let doy = (153 * m + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    let utc_secs = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_secs;
+    let utc_secs = days
+        .checked_mul(86_400)
+        .and_then(|d| d.checked_add(hour * 3_600 + minute * 60 + second))
+        .and_then(|t| t.checked_sub(offset_secs))
+        .ok_or_else(|| {
+            DomainError::CryptoPolicyViolation(format!("overflow in RFC-3339 expiry '{s}'"))
+        })?;
     Ok(utc_secs)
 }
 
 fn current_unix_s() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
         .unwrap_or(0)
 }
 
@@ -888,7 +892,7 @@ fn validate_signer_alg_and_key(
             "trusted_root.json contains unsupported signer algorithm '{alg}'"
         )));
     }
-    if !is_valid_hex_len(vk_sha384, 96) || is_synthetic_hex_digest(vk_sha384) {
+    if !is_valid_hex_len(vk_sha384, 96) || is_synthetic_digest(vk_sha384) {
         return Err(DomainError::SlsaUnverified(
             "trusted_root.json signer verifyingKeySha384 must be 96 non-synthetic hex chars"
                 .to_string(),
@@ -1528,6 +1532,8 @@ mod tests {
     fn derogation_expiry_rejects_expired_and_malformed_rfc3339() {
         assert!(parse_rfc3339_utc_seconds("never").is_err());
         assert!(parse_rfc3339_utc_seconds("2026-13-01T00:00:00Z").is_err());
+        assert!(parse_rfc3339_utc_seconds("2026-01-01T00:00:00é").is_err());
+        assert!(parse_rfc3339_utc_seconds("éééééééééééééééééééé").is_err());
         let expired = serde_json::json!({
             "authority": "secops",
             "expiry": "2020-01-01T00:00:00Z"

@@ -299,4 +299,130 @@ theorem scope_i12_close_rejects_phase_budget_overflow_or_zero_finalize
   · have hnot : ¬ (s + c + a + f + r ≤ d) := Nat.not_le_of_gt hov
     simp [hnot]
 
+/-! ## Non-Vacuity Witnesses & Extended Policy Parity Theorems -/
+
+theorem secret_valid_env_admitted :
+    validSecretSpec .env true 1024 = true := by
+  decide
+
+theorem workspace_check_matching_digest_admitted :
+    admitWorkspaceCheck true 42 42 = true := by
+  decide
+
+theorem protected_runner_authorized_for_protected_rw :
+    authorizePool .ProtectedRunner .Protected = some .ProtectedRw := by
+  rfl
+
+theorem cnsa2_valid_mldsa87_admitted :
+    admitCrypto .Tls13 .Aes256GcmSha384 .MlKem1024 .MlDsa87 false false = true := by
+  rfl
+
+theorem cnsa2_valid_transitional_es384_admitted :
+    admitCrypto .Tls13 .Aes256GcmSha384 .SecP384r1MlKem1024 .EcdsaP384Sha384 true true = true := by
+  rfl
+
+theorem transitional_rsa_pss_requires_x509_and_derogation
+    (tls : TlsVersion) (cipher : TlsCipher) (kex : KexGroup) (tx der : Bool)
+    (h : tx = false ∨ der = false) :
+    admitCrypto tls cipher kex .RsaPssSha384 tx der = false := by
+  rcases h with rfl | rfl <;>
+    (cases tls <;> cases cipher <;> cases kex <;> simp [admitCrypto, allowedKex, allowedSig])
+
+theorem cnsa2_rejects_sha256_hash :
+    allowedHash .Sha256 = false := by
+  rfl
+
+theorem ffi_valid_init_admitted :
+    admitFfiInit 64 64 0 30000 true = true := by
+  decide
+
+theorem oci_valid_lifecycle_and_spawn_admitted :
+    validTransition .Creating .Created = true ∧
+    validTransition .Created .Running = true ∧
+    validTransition .Running .Stopped = true ∧
+    canSpawnContainer true true true true = true := by
+  decide
+
+theorem redacted_presence_never_conformant
+    (sv : StateVector) (h : sv.presence = .Redacted) :
+    isConformant sv = false := by
+  unfold isConformant
+  simp [h]
+
+theorem conformant_state_vector_admitted :
+    isConformant {
+      presence := .Present
+      valence := .Positive
+      coherence := .Coherent
+      evidence := .Verified
+      lifecycle := .ProductionGa
+      antiCount := 0
+    } = true := by
+  decide
+
+theorem trust_zone_no_self_edges (z : TrustZone) :
+    zoneAllowedEdge z z = false := by
+  cases z <;> rfl
+
+theorem scope_valid_derive_admitted :
+    admitDerive .Serving false 0 1 false false 2000 5000 4 10 = true := by
+  decide
+
+theorem scope_i5_heartbeat_within_limit_not_cancelled
+    (missed : Nat) (h : missed ≤ 3) :
+    heartbeatCancelled missed false = false := by
+  unfold heartbeatCancelled
+  have hnot : ¬ (missed > 3) := Nat.not_lt_of_ge h
+  simp [hnot]
+
+theorem scope_i6_escalate_cause_monotonic (cur inc : CancelCause) :
+    causeSeverity cur ≤ causeSeverity (escalateCause cur inc) := by
+  unfold escalateCause
+  split
+  · rename_i hgt
+    exact Nat.le_of_lt hgt
+  · exact Nat.le_refl _
+
+theorem scope_valid_cancel_evidence_admitted :
+    admitCancelEvidence true 500 40 .EmitReceipt = true := by
+  decide
+
+theorem scope_i9_history_gate_allows_valid_reset :
+    admitBootHistoryGateChecked (some .Quarantine) (some {
+      algorithm := .MlDsa87
+      actorKind := .Human
+      actorNonEmpty := true
+      matchesScopeUrn := true
+      sha384HexLen := 96
+      sha384LowerHex := true
+      sigHexLen := 9254
+      sigLowerHex := true
+    }) = true := by
+  decide
+
+theorem scope_i9_reset_evidence_rejects_invalid_params
+    (ev : ResetEvidence)
+    (h : ev.algorithm ≠ .MlDsa87 ∨
+         validResetActor ev.actorKind ev.actorNonEmpty = false ∨
+         ev.matchesScopeUrn = false ∨
+         ev.sha384HexLen ≠ 96 ∨
+         ev.sha384LowerHex = false ∨
+         ev.sigHexLen ≠ 9254 ∨
+         ev.sigLowerHex = false) :
+    admitBootHistoryGateChecked (some .Quarantine) (some ev) = false := by
+  unfold admitBootHistoryGateChecked validResetEvidence
+  rcases h with halg | hact | hurn | hshalen | hshahex | hsiglen | hsighex
+  · simp [halg]
+  · simp [hact]
+  · simp [hurn]
+  · simp [hshalen]
+  · simp [hshahex]
+  · simp [hsiglen]
+  · simp [hsighex]
+
+theorem scope_valid_ready_and_close_admitted :
+    admitReady true true true true = true ∧
+    admitClose 0 300 200 200 200 100 1000 = true := by
+  decide
+
 end DaggerParity.Proofs

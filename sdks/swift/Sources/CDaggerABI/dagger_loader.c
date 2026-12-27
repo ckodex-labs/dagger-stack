@@ -5,17 +5,36 @@
 
 #define LOAD_SYM(field, sym_name)                                              \
     do {                                                                       \
+        (void)dlerror();                                                       \
         void *p = dlsym(dl, sym_name);                                         \
-        if (!p) {                                                              \
+        const char *dl_err = dlerror();                                        \
+        if (!p || dl_err != NULL) {                                            \
             if (missing_buf && missing_len > 0) {                              \
-                snprintf(missing_buf, missing_len, "%s", sym_name);            \
+                if (dl_err) {                                                  \
+                    snprintf(missing_buf, missing_len, "%s (%s)", sym_name, dl_err); \
+                } else {                                                       \
+                    snprintf(missing_buf, missing_len, "%s", sym_name);        \
+                }                                                              \
             }                                                                  \
             return -1;                                                         \
         }                                                                      \
         memcpy(&out->field, &p, sizeof(out->field));                           \
     } while (0)
 
+void dagger_secure_zero(void *ptr, size_t len) {
+    if (!ptr || len == 0) {
+        return;
+    }
+    volatile unsigned char *p = (volatile unsigned char *)ptr;
+    while (len-- > 0) {
+        *p++ = 0;
+    }
+}
+
 int dagger_load_vtable(void *dl, dagger_vtable_t *out, char *missing_buf, size_t missing_len) {
+    if (missing_buf && missing_len > 0) {
+        missing_buf[0] = '\0';
+    }
     if (!dl || !out) {
         return -1;
     }

@@ -165,7 +165,10 @@ namespace Ckodex.Dagger
         {
             lock (_gate)
             {
-                _consecutiveFailures++;
+                if (_consecutiveFailures < int.MaxValue)
+                {
+                    _consecutiveFailures++;
+                }
                 if (_state == CircuitState.HalfOpen || _consecutiveFailures >= _failureThreshold)
                 {
                     _state = CircuitState.Open;
@@ -186,8 +189,8 @@ namespace Ckodex.Dagger
             DaggerCancelToken? cancelToken = null,
             CancellationToken cancellationToken = default)
         {
-            if (client is null) throw new ArgumentNullException(nameof(client));
-            if (query is null) throw new ArgumentNullException(nameof(query));
+            ArgumentNullException.ThrowIfNull(client);
+            ArgumentNullException.ThrowIfNull(query);
             return ExecuteWithResilience(
                 () => client.ExecuteGraphQl(query, cancelToken),
                 retryPolicy,
@@ -202,13 +205,17 @@ namespace Ckodex.Dagger
             CancellationToken cancellationToken = default)
         {
             RetryPolicy policy = retryPolicy ?? new RetryPolicy();
+            Exception? lastException = null;
             for (int attempt = 1; ; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
                 if (circuitBreaker is not null && !circuitBreaker.AllowRequest())
                 {
-                    throw new DaggerException(DaggerStatus.ErrIo, "circuit breaker is open; request rejected fast");
+                    throw new DaggerException(
+                        DaggerStatus.ErrIo,
+                        "circuit breaker is open; request rejected fast",
+                        innerException: lastException);
                 }
 
                 try
@@ -219,6 +226,7 @@ namespace Ckodex.Dagger
                 }
                 catch (DaggerException ex) when (RetryPolicy.IsRetryableStatus(ex.Status))
                 {
+                    lastException = ex;
                     circuitBreaker?.RecordFailure();
                     if (attempt >= policy.MaxAttempts)
                     {

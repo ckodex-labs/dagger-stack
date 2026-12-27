@@ -832,8 +832,11 @@
       "version": "1.0.23"
     }
   ],
+  "inactive_optional_banned_crates": [
+    "ring"
+  ],
   "schema": "ckodex.dmz.vendor-rust-manifest.v1",
-  "total_unique_crates": 166,
+  "total_crate_versions": 166,
   "workspaces": [
     "runtime/rust",
     "client-core/rust",

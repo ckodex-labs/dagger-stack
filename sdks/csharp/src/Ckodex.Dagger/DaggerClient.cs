@@ -269,10 +269,12 @@ namespace Ckodex.Dagger
         private static void EvalCompleteTrampoline(nint userdata, int status, NativeDaggerBytes result, nint err)
         {
             if (userdata == 0) return;
+            EvalAsyncCallbackState? capturedState = null;
             try
             {
                 var gch = GCHandle.FromIntPtr(userdata);
                 if (gch.Target is not EvalAsyncCallbackState state) return;
+                capturedState = state;
                 if (status == (int)DaggerStatus.Ok)
                 {
                     string payload = (result.Data != 0 && result.Len > 0)
@@ -291,9 +293,10 @@ namespace Ckodex.Dagger
                     state.Tcs.TrySetException(new DaggerException((DaggerStatus)status, msg));
                 }
             }
-            catch
+            catch (Exception ex)
             {
                 // Never allow managed exceptions to unwind across the C11 FFI boundary.
+                try { capturedState?.Tcs.TrySetException(ex); } catch { }
             }
         }
 
@@ -357,48 +360,89 @@ namespace Ckodex.Dagger
 
         public Task<string> EvalAsync(
             string query,
-            CancellationToken cancellationToken = default,
-            Action<string>? onLog = null)
+            CancellationToken cancellationToken = default) =>
+            EvalAsync(query, onLog: null, cancellationToken);
+
+        public Task<string> EvalAsync(
+            string query,
+            Action<string>? onLog,
+            CancellationToken cancellationToken = default)
         {
             EnsureNotDisposed();
             byte[] qBytes = Encoding.UTF8.GetBytes(query);
 
-            nint tokRaw = 0;
-            nint tokErr = 0;
-            int tokSt = _fn.CancelTokenNew(&tokRaw, &tokErr);
-            _fn.CheckStatus(tokSt, tokErr);
-            var cancelTok = new DaggerCancelToken(_fn, new DaggerCancelTokenSafeHandle(_fn, tokRaw));
-
-            if (cancellationToken.IsCancellationRequested)
+            bool cliAdded = false;
+            bool fnAdded = false;
+            DaggerCancelToken cancelTok;
+            try
             {
-                cancelTok.Cancel();
-            }
-
-            CancellationTokenRegistration reg = cancellationToken.Register(() =>
-            {
+                _handle.DangerousAddRef(ref cliAdded);
+                ObjectDisposedException.ThrowIf(!_fn.TryAddRef(), this);
+                fnAdded = true;
+                nint tokRaw = 0;
+                nint tokErr = 0;
+                int tokSt = _fn.CancelTokenNew(&tokRaw, &tokErr);
                 try
                 {
-                    cancelTok.Cancel();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-            });
-
-            var state = new EvalAsyncCallbackState(_fn, onLog);
-            return Task.Run(() =>
-            {
-                try
-                {
-                    InvokeEvalAsyncSync(qBytes, cancelTok, state);
+                    _fn.CheckStatus(tokSt, tokErr);
+                    if (tokRaw == 0)
+                    {
+                        throw new DaggerException(DaggerStatus.ErrInternal, "dagger_cancel_token_new returned null handle");
+                    }
+                    cancelTok = new DaggerCancelToken(_fn, new DaggerCancelTokenSafeHandle(_fn, tokRaw));
+                    tokRaw = 0;
                 }
                 finally
                 {
-                    reg.Dispose();
-                    cancelTok.Dispose();
+                    if (tokRaw != 0) _fn.CancelTokenFree(tokRaw);
                 }
-                return state.Tcs.Task;
-            });
+            }
+            finally
+            {
+                if (fnAdded) _fn.ReleaseRef();
+                if (cliAdded) _handle.DangerousRelease();
+            }
+
+            CancellationTokenRegistration reg = default;
+            try
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    cancelTok.Cancel();
+                }
+
+                reg = cancellationToken.Register(() =>
+                {
+                    try
+                    {
+                        cancelTok.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                });
+
+                var state = new EvalAsyncCallbackState(_fn, onLog);
+                return Task.Run(() =>
+                {
+                    try
+                    {
+                        InvokeEvalAsyncSync(qBytes, cancelTok, state);
+                    }
+                    finally
+                    {
+                        reg.Dispose();
+                        cancelTok.Dispose();
+                    }
+                    return state.Tcs.Task;
+                });
+            }
+            catch
+            {
+                reg.Dispose();
+                cancelTok.Dispose();
+                throw;
+            }
         }
 
         public IReadOnlyList<DaggerEvent> DrainEvents(int maxEvents = 16)
@@ -410,6 +454,8 @@ namespace Ckodex.Dagger
             }
             var buffer = new NativeDaggerEvent[maxEvents];
             nuint count = 0;
+            int drained = 0;
+            int freedUpTo = 0;
             bool added = false;
             try
             {
@@ -425,10 +471,19 @@ namespace Ckodex.Dagger
                         &count,
                         &errPtr);
                 }
-                _fn.CheckStatus(st, errPtr);
-                var events = new List<DaggerEvent>((int)count);
-                for (int i = 0; i < (int)count; i++)
+                if (count > (nuint)maxEvents)
                 {
+                    _fn.FreeError(ref errPtr);
+                    throw new DaggerException(
+                        DaggerStatus.ErrInternal,
+                        $"dagger_client_drain_events returned count {count} > maxEvents {maxEvents}");
+                }
+                drained = checked((int)count);
+                _fn.CheckStatus(st, errPtr);
+                var events = new List<DaggerEvent>(drained);
+                for (int i = 0; i < drained; i++)
+                {
+                    freedUpTo = i + 1;
                     string payload = _fn.TakeAndFreeBytes(ref buffer[i].Payload);
                     events.Add(new DaggerEvent(buffer[i].RequestId, (DaggerStatus)buffer[i].Status, payload));
                 }
@@ -436,6 +491,10 @@ namespace Ckodex.Dagger
             }
             finally
             {
+                for (int j = freedUpTo; j < drained; j++)
+                {
+                    _fn.FreeBytes(ref buffer[j].Payload);
+                }
                 if (added) _handle.DangerousRelease();
             }
         }
@@ -517,7 +576,7 @@ namespace Ckodex.Dagger
         public string ExecuteGraphQlScoped(DaggerScope scope, string query)
         {
             EnsureNotDisposed();
-            if (scope is null) throw new ArgumentNullException(nameof(scope));
+            ArgumentNullException.ThrowIfNull(scope);
             scope.EnsureNotDisposed();
             byte[] qBytes = Encoding.UTF8.GetBytes(query);
             bool cliAdded = false;
@@ -550,7 +609,8 @@ namespace Ckodex.Dagger
                 }
                 catch
                 {
-                    _fn.TakeAndFreeBytes(ref cancelRcpt);
+                    _fn.FreeBytes(ref resp);
+                    _fn.FreeBytes(ref cancelRcpt);
                     _fn.FreeError(ref errPtr);
                     throw;
                 }

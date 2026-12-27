@@ -12,9 +12,10 @@
   --surface: #EFE8DC;
   --line: #CFC5B4;
   --ink: #211B14;
-  --muted: #6E6457;
-  --tone: #6E6457;
+  --muted: #63594D;
+  --tone: #63594D;
   --rust: #B4532A;
+  --rust-fg: #FFFFFF;
   --violet: #6D28D9;
   --red: #B91C1C;
   --z0: var(--violet);
@@ -36,6 +37,7 @@
   --muted: #BFB7A8;
   --tone: #BFB7A8;
   --rust: #FFA078;
+  --rust-fg: #0A1322;
   --violet: #BEACFE;
   --red: #FE9D9A;
 }
@@ -47,6 +49,7 @@
   --muted: #E5E5E5;
   --tone: #E5E5E5;
   --rust: #FFD700;
+  --rust-fg: #000000;
   --violet: #D8B4FE;
   --red: #FF6B6B;
 }
@@ -60,6 +63,7 @@
     --muted: CanvasText;
     --tone: CanvasText;
     --rust: Highlight;
+    --rust-fg: HighlightText;
     --violet: CanvasText;
     --red: CanvasText;
   }
@@ -136,7 +140,7 @@ button { font: inherit; color: inherit; cursor: pointer; border-radius: 0; }
 .actions { display: flex; gap: 8px; margin-top: 4px; }
 .action { flex: 1 1 auto; border-color: var(--line); font-size: 14px; }
 .action:hover { border-color: var(--muted); }
-.action.next { background: var(--rust); border-color: var(--rust); color: var(--canvas); font-weight: 600; }
+.action.next { background: var(--rust); border-color: var(--rust); color: var(--rust-fg); font-weight: 600; }
 .action[aria-disabled="true"] { background: var(--surface); border-color: var(--line); color: var(--muted); font-weight: 400; cursor: default; }
 
 .drawer { bottom: 16px; padding-top: 0; }
@@ -261,9 +265,11 @@ button { font: inherit; color: inherit; cursor: pointer; border-radius: 0; }
   <div id="legend-parts"></div>
   <h3>Disclosures for assessors</h3>
   <p><strong>CMVP #5314</strong> The certificate covers the AWS-LC FIPS v3 module that libdagger-ffi links. It does not cover the SDKs, ml-dsa 0.1.3 or libdagger-zig, so the wireframe encloses only the libdagger-ffi block.</p>
-  <p><strong>DER-2026-01</strong> The TransitionalX509 profile accepts ECDSA-P384-SHA384 or RSA &gt;= 3072 for X.509 and OIDC authentication only, because AWS-LC FIPS #5314 and external identity providers lack native ML-DSA-87 X.509 verification. Expires 2027-12-31.</p>
+  <p><strong>POAM-2026-01 (DER-2026-01)</strong> The TransitionalX509 profile accepts ECDSA-P384-SHA384 or RSA &gt;= 3072 for X.509 and OIDC authentication only, because AWS-LC FIPS #5314 and external identity providers lack native ML-DSA-87 X.509 verification. Expires 2027-12-31.</p>
   <p><strong>POAM-2026-02</strong> ML-DSA-87 receipt and DSSE signing uses ml-dsa 0.1.3, which sits outside the CMVP #5314 boundary and has no CMVP validation. Due 2027-09-30.</p>
   <p><strong>POAM-2026-03</strong> libdagger-zig and dagger-lb-zig need an OpenSSL FIPS provider that the container images do not yet ship; with -Dfips=true they fail closed when it is absent. Due 2027-03-31.</p>
+  <p><strong>POAM-2026-04</strong> Live enclave registry-side ML-DSA-87 image signature admission enforcement (CM-14) remains open while offline verification runs in ckx-verify and OciLayoutStore. Due 2027-06-30.</p>
+  <p><strong>POAM-2026-05</strong> Bare-metal Linux runtime re-qualification against official Dagger v1.0.0 GA remains open (the historical RC1 bare-metal proof ran on v1.0.0-beta.32).</p>
   <p><strong>dagger_pool_tier_t</strong> The C11 ABI defines two tiers: DAGGER_POOL_ISOLATED_PR_RO = 0 and DAGGER_POOL_PROTECTED_RW = 1. The untrusted-sandbox pool is not an ABI value; deploy/kata-cloud-hypervisor/networkpolicy.yaml enforces separate ingress rules: dagger-lb reaches protected-rw and isolated-pr-ro on TCP 1234, while ckx-agent-sandbox reaches untrusted-sandbox on TCP 1234.</p>
   <p><strong>sdks/wasm-browser</strong> Does not bind the C ABI. It verifies offline in its own wasm32-unknown-unknown kernel, drawn with a dashed connector.</p>
   <p><strong>This page</strong> vendors Three.js 0.174.0 (MIT) locally under docs/architecture/vendor/three-0.174.0/ (SHA384SUMS pinned): zero external network calls (air-gap ready).</p>
@@ -285,7 +291,7 @@ button { font: inherit; color: inherit; cursor: pointer; border-radius: 0; }
     </defs>
     <!-- Z0 -->
     <polygon points="14,14 796,14 806,24 806,56 24,56 14,46" fill="var(--surface)" stroke="var(--violet)" stroke-width="2" class="sealed-box"/>
-    <text x="28" y="40" font-size="12" font-weight="600" fill="var(--ink)" font-family="ui-monospace, Menlo, monospace">Z0 specs/ ◆  LIBDAGGER_1.1 · Lean 4 37/37 · Z3 10/10 · Rego 19/19</text>
+    <text x="28" y="40" font-size="12" font-weight="600" fill="var(--ink)" font-family="ui-monospace, Menlo, monospace">Z0 specs/ ◆  LIBDAGGER_1.1 · Lean 4 56/56 · Z3 12/12 · Rego 27/27</text>
     <line x1="160" y1="56" x2="160" y2="76" stroke="var(--ink)" stroke-width="1.2" marker-end="url(#fb-arr-attested)"/>
     <!-- Z3 SDKs + Z2 Choke Point -->
     <rect x="14" y="78" width="290" height="44" fill="var(--surface)" stroke="var(--line)" stroke-width="1"/>
@@ -329,7 +335,7 @@ button { font: inherit; color: inherit; cursor: pointer; border-radius: 0; }
 <script type="module">
 /* ---------- Content: zones, parts, connectors, steps ---------- */
 const THEME_PALETTES = {
-  ledger: { canvas: '#F6F1E8', surface: '#EFE8DC', ink: '#211B14', tone: '#6E6457', violet: '#6D28D9', red: '#B91C1C', line: '#CFC5B4' },
+  ledger: { canvas: '#F6F1E8', surface: '#EFE8DC', ink: '#211B14', tone: '#63594D', violet: '#6D28D9', red: '#B91C1C', line: '#CFC5B4' },
   vault: { canvas: '#0A1322', surface: '#111D31', ink: '#EAE5DA', tone: '#BFB7A8', violet: '#BEACFE', red: '#FE9D9A', line: '#2E3D56' },
   hc: { canvas: '#000000', surface: '#0A0A0A', ink: '#FFFFFF', tone: '#E5E5E5', violet: '#D8B4FE', red: '#FF6B6B', line: '#FFFFFF' }
 };
@@ -340,10 +346,10 @@ const ZONES = {
   Z0: { color: '#6D28D9', name: 'specs/' },
   Z1: { color: '#211B14', name: 'runtime/' },
   Z2: { color: '#211B14', name: 'client-core/' },
-  Z3: { color: '#6E6457', name: 'sdks/, services/' },
-  Z4: { color: '#6E6457', name: 'ci/, deploy/, compliance/' }
+  Z3: { color: '#63594D', name: 'sdks/, services/' },
+  Z4: { color: '#63594D', name: 'ci/, deploy/, compliance/' }
 };
-const DENY = '#B91C1C';
+let DENY = '#B91C1C';
 
 /* Shape helpers. y is the bottom of the shape; tone picks a shade of the zone color. */
 const box = (w, h, d, x = 0, y = 0, z = 0, tone = 'body') => ({ kind: 'box', dims: [w, h, d], at: [x, y + h / 2, z], tone });
@@ -374,7 +380,7 @@ const PARTS = {
     shapes: [box(.3, 1.4, .5, -.95, .4), box(.3, 1.4, .5, .95, .4), box(2.4, .3, .6, 0, 1.8), box(1.4, .8, .15, 0, .6, 0, 'light')] },
   formal: { zone: 'Z0', label: 'specs/formal', path: 'specs/formal/lean/, specs/formal/smt/', note: 'Lean 4 and Z3 proofs drawn as a stepped plinth.', at: [-16.6, 2.6], size: [2.2, 2.2, 1.8],
     shapes: [box(2.2, .3, 1.8, 0, .4), box(1.6, .3, 1.3, 0, .7), oct(.6, 0, 1.0, 0, 'light')] },
-  manifest: { zone: 'Z0', label: 'manifest.sha384.json', path: 'specs/formal/manifest.sha384.json', note: 'SHA-384 pins drawn as a seal. It pins files under specs/abi, specs/policy, specs/formal and specs/upstream.', at: [-20, 0], size: [1.4, 1.1, 1.4],
+  manifest: { zone: 'Z0', label: 'manifest.sha384.json', path: 'specs/formal/manifest.sha384.json', note: 'SHA-384 pins drawn as a seal. It pins 10 files under specs/abi, specs/policy (incl. leased_scope.rego), specs/formal and specs/upstream.', at: [-20, 0], size: [1.4, 1.1, 1.4],
     shapes: [cyl(.7, .5, 8, 0, .4), cyl(.4, .2, 8, 0, .9, 0, 'light')] },
 
   'sdk-rust': { zone: 'Z3', label: 'sdks/rust/dagger-client', short: 'rust', path: 'sdks/rust/dagger-client', note: 'SDK drawn as a small block.', at: [-6, SDK_LANES[0]], size: [.9, .52, .8], shapes: sdkShape },
@@ -402,10 +408,10 @@ const PARTS = {
     shapes: [box(1.6, .25, 1.2), box(1.3, .15, 1, 0, .25, 0, 'dark'), box(1.6, .25, 1.2, 0, .4, 0, 'light')] },
   scope: { zone: 'Z2', label: 'dagger_scope_t · x-ckx-lease-id', short: 'dagger_scope_t · lease ID', path: 'specs/abi/dagger.h, services/dagger-lb-rs/src/proxy.rs, services/ckodex-gate/src/scope_registry.rs', note: 'Leased scope ID forwarded by dagger-lb-rs via x-ckx-lease-id to ckodex-gate.', at: [4.4, 2.2], size: [1.8, .45, 1.2],
     shapes: [box(1.8, .3, 1.2), box(1, .15, .6, 0, .3, 0, 'light')] },
-  barrier: { zone: 'Z3', color: DENY, label: 'DENY / QUARANTINE', path: 'services/dagger-lb-rs/src/proxy.rs, services/ckodex-gate/src/scope_registry.rs', note: 'Fail-closed outcome drawn as a barrier. An expired lease returns 408, a denial 403, an unreachable gate 503.', at: [14.4, -2.9], size: [.5, 2.2, 4.2],
+  barrier: { zone: 'Z3', color: DENY, isDeny: true, label: 'DENY / QUARANTINE', path: 'services/dagger-lb-rs/src/proxy.rs, services/ckodex-gate/src/scope_registry.rs', note: 'Fail-closed outcome drawn as a barrier. An expired lease returns 408, a denial 403, an unreachable gate 503.', at: [14.4, -2.9], size: [.5, 2.2, 4.2],
     shapes: [box(.5, 2.2, .4, 0, 0, -1.9), box(.5, 2.2, .4, 0, 0, 1.9), box(.25, .35, 3.4, 0, .25), box(.25, .35, 3.4, 0, .95), box(.25, .35, 3.4, 0, 1.65)] },
 
-  shim: { zone: 'Z1', label: 'ckx-dagger-shim (ro)', path: '../ckodex-libcontainer (ckx-dagger-shim)', note: 'Drawn once; each pool mounts its own read-only copy at /usr/local/bin/runc and /usr/bin/crun.', at: [15.2, -2.9], size: [.8, 1.5, 2.8],
+  shim: { zone: 'Z1', label: 'ckx-dagger-shim (ro)', path: 'runtime/rust/ckx-oci-contract (Linux shim: ckx-dagger-shim)', note: 'Drawn once; each pool mounts its own read-only copy at /usr/local/bin/runc and /usr/bin/crun.', at: [15.2, -2.9], size: [.8, 1.5, 2.8],
     shapes: [box(.7, 1.3, 2.6), box(.8, .2, 2.8, 0, 1.3, 0, 'light'), box(.76, .5, 1.2, 0, .3, 0, 'dark')] },
   'pool-rw': { zone: 'Z1', label: 'protected-rw', path: 'deploy/kata-cloud-hypervisor/statefulset-template.yaml', note: 'Kata Cloud Hypervisor pool (4 replicas) drawn as one microVM. The manifest itself is in Z4.', at: [21, -7.2], size: [3.2, 1.9, 2.9],
     shapes: poolShape(box(1, .3, .8, 0, 1.1, 0, 'light')) },
@@ -417,7 +423,7 @@ const PARTS = {
   receipts: { zone: 'Z2', label: 'ML-DSA-87 receipts', path: 'client-core/rust/libdagger-adapters/src/leased_scope.rs', note: 'Signed receipts emitted by Z2 client-core, drawn as three sheets (POAM-2026-02).', at: [26.4, -7.2], size: [1.8, 1, 1.5],
     shapes: [box(1.7, .14, 1.4), box(1.2, .16, .9, 0, .14, 0, 'dark'), box(1.7, .14, 1.4, 0, .3), box(1.2, .16, .9, 0, .44, 0, 'dark'), box(1.7, .14, 1.4, 0, .6), cyl(.3, .2, 8, .4, .74, .2, 'light')] },
   merkle: { zone: 'Z3', label: 'RFC 9162 SHA-384 Merkle', short: 'RFC 9162', path: 'services/ckodex-gate (GateFlightRecorder), client-core/rust/libdagger-domain (MerkleFlightRecorder)', note: 'Append-only log drawn as a four-leaf tree.', at: [31, -7.2], size: [2.4, 1.8, .8], shapes: merkleShape },
-  sbom: { zone: 'Z4', label: 'CycloneDX 1.7 + sbom-tools 0.4.0', short: 'CycloneDX 1.7', path: 'ci/ssdlc-pipeline, ci/ckx-verify/src/sbom_audit.rs', note: 'CycloneDX 1.7 with CBOM, audited by sbom-tools 0.4.0, drawn as a crate.', at: [35.6, -7.2], size: [2, 1.12, 1.6],
+  sbom: { zone: 'Z4', label: 'CycloneDX 1.7 + sbom-tools 0.5.0', short: 'CycloneDX 1.7', path: 'ci/ssdlc-pipeline, ci/ckx-verify/src/sbom_audit.rs', note: 'CycloneDX 1.7 with CBOM, audited by sbom-tools 0.5.0, drawn as a crate.', at: [35.6, -7.2], size: [2, 1.12, 1.6],
     shapes: [box(2, 1, 1.6), box(2.06, .2, 1.66, 0, .4, 0, 'dark'), box(1.2, .12, .8, 0, 1, 0, 'light')] },
   verify: { zone: 'Z4', label: 'ci/ckx-verify', path: 'ci/ckx-verify', note: 'Offline governance CLI drawn as an inspection frame.', at: [35.6, -2.9], size: [2, 1.6, 1.6],
     shapes: [box(2, .4, 1.6), box(.4, 1, 1.6, -.8, .4), box(.4, 1, 1.6, .8, .4), box(2, .2, 1.6, 0, 1.4), box(1, .5, .9, 0, .4, 0, 'light')] },
@@ -441,7 +447,7 @@ const EDGES = [
   { from: 'lb', to: 'gate', steps: [3], both: true },
   { from: 'scope', to: 'gate', steps: [3], both: true },
   { from: 'rules', to: 'gate', steps: [3] },
-  { from: 'lb', to: 'barrier', steps: [3], color: DENY },
+  { from: 'lb', to: 'barrier', steps: [3], color: DENY, isDeny: true },
   { from: 'lb', to: 'pool-rw', steps: [4] },
   { from: 'lb', to: 'pool-ro', steps: [4] },
   ...['pool-rw', 'pool-ro', 'pool-sandbox'].flatMap((p) => [{ from: 'shim', to: p, steps: [4], dashed: true }, { from: p, to: 'receipts', steps: [5] }]),
@@ -583,6 +589,8 @@ function buildLegend() {
     for (const part of Object.values(PARTS)) {
       if (part.zone !== zone || part.legend === false) continue;
       const row = el('div', 'row');
+      row.dataset.partZone = zone;
+      if (part.isDeny) row.dataset.partDeny = '1';
       row.style.setProperty('--z', partColor(part));
       row.append(el('i'), el('span', '', part.label), el('small', 'path', part.path), el('small', '', `[Simplified] ${part.note}`));
       host.append(row);
@@ -665,16 +673,27 @@ function applyTheme(name) {
   if (!THEME_PALETTES[name]) name = 'ledger';
   document.documentElement.setAttribute('data-theme', name);
   const p = THEME_PALETTES[name];
+  DENY = p.red;
   ZONES.Z0.color = p.violet;
   ZONES.Z1.color = p.ink;
   ZONES.Z2.color = p.ink;
   ZONES.Z3.color = p.tone;
   ZONES.Z4.color = p.tone;
+  for (const part of Object.values(PARTS)) {
+    if (part.isDeny) part.color = DENY;
+  }
+  for (const edge of EDGES) {
+    if (edge.isDeny) edge.color = DENY;
+  }
   document.querySelectorAll('[data-theme-set]').forEach((btn) => {
     btn.setAttribute('aria-pressed', String(btn.getAttribute('data-theme-set') === name));
   });
+  document.querySelectorAll('#legend-parts .row').forEach((row) => {
+    const color = row.dataset.partDeny ? DENY : ZONES[row.dataset.partZone]?.color;
+    if (color) row.style.setProperty('--z', color);
+  });
   renderChips(STEPS[current - 1]);
-  if (scene3d && scene3d.setClearColor) scene3d.setClearColor(p.canvas);
+  if (scene3d && scene3d.applyTheme) scene3d.applyTheme(p);
 }
 
 function bindUi() {
@@ -824,6 +843,7 @@ function createScene(THREE, OrbitControls, mergeGeometries) {
   const parts = {};
   const connectors = [];
   const fadables = [];
+  const recolorables = [];
   const memory = new Map();
   let placed = [];
   let tween = null, userMoved = false, cameraDirty = true, dirty = true, reduced = isReducedMotion(), lastTime = 0;
@@ -840,6 +860,15 @@ function createScene(THREE, OrbitControls, mergeGeometries) {
     for (let i = 0; i < count; i++) data.set([color.r, color.g, color.b], i * 3);
     geometry.setAttribute('color', new THREE.BufferAttribute(data, 3));
     return geometry;
+  }
+  function writeRange(attr, start, count, color) {
+    const arr = attr.array;
+    for (let i = start; i < start + count; i++) {
+      const idx = i * 3;
+      arr[idx] = color.r;
+      arr[idx + 1] = color.g;
+      arr[idx + 2] = color.b;
+    }
   }
   function primitive({ kind, dims, at, quat }) {
     const raw = kind === 'box' ? new THREE.BoxGeometry(...dims)
@@ -858,30 +887,46 @@ function createScene(THREE, OrbitControls, mergeGeometries) {
     fadables.push(item);
     return item;
   }
-  function buildMesh(shapes, hex, { outline = true, order = 1 } = {}) {
-    const tone = shades(hex);
-    const solids = [], lines = [];
+  function buildMesh(shapes, hexFn, { outline = true, order = 1 } = {}) {
+    const resolveHex = typeof hexFn === 'function' ? hexFn : () => hexFn;
+    const tone = shades(resolveHex());
+    const solids = [], lines = [], solidRanges = [];
+    let solidOffset = 0, lineCount = 0;
     for (const shape of shapes) {
       const geometry = primitive(shape);
-      if (outline) lines.push(paint(new THREE.EdgesGeometry(geometry, 25), tone.line));
-      if (shape.tone !== 'wire') solids.push(paint(geometry, tone[shape.tone] || tone.body));
+      if (outline) {
+        const edgeGeo = new THREE.EdgesGeometry(geometry, 25);
+        lineCount += edgeGeo.attributes.position.count;
+        lines.push(paint(edgeGeo, tone.line));
+      }
+      if (shape.tone !== 'wire') {
+        const key = tone[shape.tone] ? shape.tone : 'body';
+        const count = geometry.attributes.position.count;
+        solidRanges.push({ start: solidOffset, count, key });
+        solidOffset += count;
+        solids.push(paint(geometry, tone[key]));
+      }
     }
     const group = new THREE.Group();
     const materials = [];
+    let solidGeo = null, lineGeo = null;
     if (solids.length) {
+      solidGeo = mergeGeometries(solids);
       const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, transparent: true, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
-      const mesh = new THREE.Mesh(mergeGeometries(solids), material);
+      const mesh = new THREE.Mesh(solidGeo, material);
       mesh.renderOrder = order;
       group.add(mesh);
       materials.push(material);
     }
     if (lines.length) {
+      lineGeo = mergeGeometries(lines);
       const material = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true });
-      const mesh = new THREE.LineSegments(mergeGeometries(lines), material);
+      const mesh = new THREE.LineSegments(lineGeo, material);
       mesh.renderOrder = order + 1;
       group.add(mesh);
       materials.push(material);
     }
+    recolorables.push({ resolveHex, solidGeo, solidRanges, lineGeo, lineCount });
     return { group, materials };
   }
 
@@ -889,7 +934,7 @@ function createScene(THREE, OrbitControls, mergeGeometries) {
   function buildParts() {
     for (const [id, def] of Object.entries(PARTS)) {
       const steps = STEPS.flatMap((s, i) => (s.visible.includes(id) ? [i + 1] : []));
-      const { group, materials } = buildMesh(def.shapes, partColor(def), { order: 3 });
+      const { group, materials } = buildMesh(def.shapes, () => partColor(def), { order: 3 });
       group.position.set(def.at[0], 0, def.at[1]);
       group.rotation.y = def.yaw || 0;
       const [w, h, d] = def.size;
@@ -918,11 +963,11 @@ function createScene(THREE, OrbitControls, mergeGeometries) {
     STEPS.forEach((step, i) => {
       const b = new THREE.Box3().setFromPoints(step.visible.flatMap((id) => parts[id].corners)).expandByScalar(1.1);
       const slab = box(b.max.x - b.min.x, .1, b.max.z - b.min.z, (b.min.x + b.max.x) / 2, -.24, (b.min.z + b.max.z) / 2, 'dark');
-      const { group, materials } = buildMesh([slab], getThemePalette().line, { outline: false, order: 0 });
+      const { group, materials } = buildMesh([slab], () => getThemePalette().line, { outline: false, order: 0 });
       addFadable(group, materials, [i + 1]);
     });
     for (const [step, zone, x, z, w, d] of FLOORS) {
-      const { group, materials } = buildMesh([box(w, .1, d, x, -.12, z, 'dark')], ZONES[zone].color, { order: 1 });
+      const { group, materials } = buildMesh([box(w, .1, d, x, -.12, z, 'dark')], () => ZONES[zone].color, { order: 1 });
       addFadable(group, materials, [step]);
     }
   }
@@ -961,14 +1006,41 @@ function createScene(THREE, OrbitControls, mergeGeometries) {
     EDGES.forEach((edge, i) => {
       const ends = edgeEnds(edge);
       const p = getThemePalette();
-      const { group, materials } = buildMesh(edgeShapes(edge, ends), edge.color || p.tone, { outline: false, order: 3 });
+      const { group, materials } = buildMesh(edgeShapes(edge, ends), () => edge.color || getThemePalette().tone, { outline: false, order: 3 });
       const material = new THREE.MeshBasicMaterial({ color: edge.color || p.ink, transparent: true });
       const packet = new THREE.Mesh(new THREE.BoxGeometry(.24, .24, .24), material);
       packet.renderOrder = 4;
       group.add(packet);
       const fade = addFadable(group, [...materials, material], edge.steps);
-      connectors.push({ ...ends, packet, fade, phase: (i * .37) % 1 });
+      connectors.push({ ...ends, edge, packet, packetMaterial: material, fade, phase: (i * .37) % 1 });
     });
+  }
+  function applySceneTheme(p) {
+    renderer.setClearColor(p.canvas, 1);
+    for (const entry of recolorables) {
+      const tone = shades(entry.resolveHex());
+      if (entry.solidGeo) {
+        const attr = entry.solidGeo.attributes.color;
+        for (const r of entry.solidRanges) writeRange(attr, r.start, r.count, tone[r.key]);
+        attr.needsUpdate = true;
+      }
+      if (entry.lineGeo) {
+        const attr = entry.lineGeo.attributes.color;
+        writeRange(attr, 0, entry.lineCount, tone.line);
+        attr.needsUpdate = true;
+      }
+    }
+    for (const c of connectors) {
+      c.packetMaterial.color.set(c.edge.color || p.ink);
+    }
+    for (const part of Object.values(parts)) {
+      const color = partColor(part.def);
+      part.tag.style.setProperty('--z', color);
+      part.lines[1].setAttribute('stroke', color);
+      part.dot.setAttribute('fill', color);
+    }
+    dirty = true;
+    draw();
   }
 
   /* Camera: authored direction and field of view, solved distance and centering. */
@@ -1193,6 +1265,7 @@ function createScene(THREE, OrbitControls, mergeGeometries) {
 
   return {
     showStep, resetView, setReduced, resize,
+    applyTheme: applySceneTheme,
     setClearColor: (hex) => { renderer.setClearColor(hex, 1); dirty = true; draw(); },
     start: () => requestAnimationFrame((now) => { lastTime = now; frame(now); }),
     labelRects: () => placed.map(({ id, rect }) => ({

@@ -44,6 +44,8 @@ private final class LoopbackGraphQLServer: @unchecked Sendable {
         }
         var yes: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var acceptTimeout = timeval(tv_sec: 10, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &acceptTimeout, socklen_t(MemoryLayout<timeval>.size))
 
         var addr = sockaddr_in()
         #if canImport(Darwin)
@@ -86,6 +88,8 @@ private final class LoopbackGraphQLServer: @unchecked Sendable {
             for idx in 0..<expectedRequests {
                 let conn = accept(self.listenFD, nil, nil)
                 if conn < 0 { break }
+                var recvTimeout = timeval(tv_sec: 5, tv_usec: 0)
+                _ = setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &recvTimeout, socklen_t(MemoryLayout<timeval>.size))
                 var raw = Data()
                 var buf = [UInt8](repeating: 0, count: 8192)
                 let headerSep = Data("\r\n\r\n".utf8)
@@ -274,12 +278,13 @@ final class DaggerClientTests: XCTestCase {
             XCTAssertEqual(err.statusCode, DaggerStatusCode.cancelled.rawValue)
         }
 
-        // LIBDAGGER_1.1: Leased Scope parity
+        // LIBDAGGER_1.1: Leased Scope parity (with receipt JSON carried in DaggerError on non-OK)
         do {
             _ = try lib.bootScope(leaseId: "sw-q", scopeURN: "urn:ckx:scope:swift", lastShutdownCause: .quarantine)
             XCTFail("\(backend.rawValue): I9 quarantine boot must fail closed")
         } catch let err as DaggerError {
             XCTAssertEqual(err.statusCode, DaggerStatusCode.scopeQuarantined.rawValue)
+            XCTAssertTrue(err.receiptJSON?.contains("init_failed") ?? false, "\(backend.rawValue): expected init_failed receipt in error, got \(err)")
         }
 
         let (rootScope, bootReceipt) = try lib.bootScope(leaseId: "sw-root", scopeURN: "urn:ckx:scope:swift")
@@ -292,6 +297,13 @@ final class DaggerClientTests: XCTestCase {
         let scopeSt = try rootScope.status()
         XCTAssertEqual(scopeSt.firstCause, .deadline)
         XCTAssertEqual(scopeSt.effectiveCause, .quarantine)
+        do {
+            _ = try client.executeGraphQLScoped(scope: rootScope, query: "{swift_after_cancel}")
+            XCTFail("\(backend.rawValue): cancelled scope must fail closed")
+        } catch let err as DaggerError {
+            XCTAssertEqual(err.statusCode, DaggerStatusCode.cancelled.rawValue)
+            XCTAssertTrue(err.receiptJSON?.contains("cancelled_action") ?? false, "\(backend.rawValue): expected cancelled_action receipt in error, got \(err)")
+        }
         let obs = try rootScope.exportObservability()
         XCTAssertTrue(obs.contains("telemetry") && obs.contains("evidence"))
         let sdReceipt = try rootScope.shutdown()
@@ -299,6 +311,34 @@ final class DaggerClientTests: XCTestCase {
         let closedSt = try rootScope.status()
         XCTAssertEqual(closedSt.phase, .closed)
         XCTAssertEqual(closedSt.openChildren, 0)
+
+        // Negative tests: drainEvents bounds & evalAsync error/err_out preservation + closed client
+        for badMax in [0, -1] {
+            do {
+                _ = try client.drainEvents(maxEvents: badMax)
+                XCTFail("\(backend.rawValue): drainEvents(\(badMax)) must fail closed")
+            } catch let err as DaggerError {
+                XCTAssertEqual(err.statusCode, DaggerStatusCode.invalidArg.rawValue)
+            }
+        }
+        let deadClient = try lib.openClient(engineURI: "http://127.0.0.1:1/query")
+        do {
+            _ = try await deadClient.evalAsync("{unreachable}")
+            XCTFail("\(backend.rawValue): unreachable evalAsync must fail")
+        } catch let err as DaggerError {
+            XCTAssertEqual(err.statusCode, DaggerStatusCode.io.rawValue)
+            XCTAssertFalse(
+                err.description.contains("async eval failed (code="),
+                "\(backend.rawValue): expected err_out message preserved instead of generic fallback: \(err)"
+            )
+        }
+        deadClient.close()
+        do {
+            _ = try await deadClient.evalAsync("{after_close}")
+            XCTFail("\(backend.rawValue): evalAsync on closed client must fail")
+        } catch let err as DaggerError {
+            XCTAssertEqual(err.statusCode, DaggerStatusCode.invalidArg.rawValue)
+        }
 
         server.wait()
         let reqs = server.capturedRequests.values

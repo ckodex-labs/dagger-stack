@@ -126,6 +126,7 @@
 (assert (zone-allowed s d))
 (assert (or
   (>= (zone-rank d) (zone-rank s))
+  (and (= s Z0) (= d Z0))
   (and (= s Z2) (= d Z3))
   (and (= s Z3) (= d Z1))))
 (echo "PROVE_TRUST_ZONE_ACYCLIC_DAG:")
@@ -314,5 +315,77 @@
   (and (admit-close open_children s c a f r dl)
        (or (> open_children 0) (<= f 0) (> (+ s c a f r) dl)))))
 (echo "PROVE_LEASED_SCOPE_LIFECYCLE_I10_I12:")
+(check-sat)
+(pop)
+
+; ============================================================================
+; 11. Hash Allowlist & I9 Reset Evidence Gate Parity
+; ============================================================================
+(declare-datatypes ((HashAlg 0) (ResetActor 0))
+  (((Sha384) (Sha512) (HkdfSha384) (Sha256))
+   ((ActorHuman) (ActorSecops) (ActorBot))))
+
+(define-fun allowed-hash ((h HashAlg)) Bool
+  (or (= h Sha384) (= h Sha512) (= h HkdfSha384)))
+
+(define-fun valid-reset-evidence ((s Sig) (a ResetActor) (nonempty Bool) (urn_match Bool) (sha_len Int) (sha_hex Bool) (sig_len Int) (sig_hex Bool)) Bool
+  (and
+    (= s MlDsa87)
+    (or (= a ActorHuman) (= a ActorSecops))
+    nonempty
+    urn_match
+    (= sha_len 96)
+    sha_hex
+    (= sig_len 9254)
+    sig_hex))
+
+(push)
+(declare-const h HashAlg)
+(declare-const rs Sig)
+(declare-const ra ResetActor)
+(declare-const rne Bool)
+(declare-const rurn Bool)
+(declare-const rsha_len Int)
+(declare-const rsha_hex Bool)
+(declare-const rsig_len Int)
+(declare-const rsig_hex Bool)
+(assert (or
+  (and (allowed-hash h) (= h Sha256))
+  (and (valid-reset-evidence rs ra rne rurn rsha_len rsha_hex rsig_len rsig_hex)
+       (or (not (= rs MlDsa87))
+           (= ra ActorBot)
+           (not rne)
+           (not rurn)
+           (not (= rsha_len 96))
+           (not rsha_hex)
+           (not (= rsig_len 9254))
+           (not rsig_hex)))))
+(echo "PROVE_HASH_AND_RESET_EVIDENCE_GATES:")
+(check-sat)
+(pop)
+
+; ============================================================================
+; 12. Positive Non-Vacuity Witnesses Across Domains A-G
+; ============================================================================
+(push)
+(assert (not (and
+  (authorize-pool ProtectedRunner TierProtected PoolProtectedRw)
+  (authorize-pool PrRunner TierPr PoolIsolatedPrRo)
+  (admit-crypto Tls13 Aes256GcmSha384 MlKem1024 MlDsa87 false false)
+  (admit-crypto Tls13 Aes256GcmSha384 SecP384r1MlKem1024 EcdsaP384Sha384 true true)
+  (allowed-hash Sha384)
+  (valid-oci-transition Creating Created)
+  (valid-oci-transition Created Running)
+  (valid-oci-transition Running Stopped)
+  (zone-allowed Z3 Z2)
+  (state-conformant 0 true true true true false false)
+  (valid-secret true true 1024)
+  (admit-scope-derive PhaseServing false 0 1 false false 2000 5000 4 3 10)
+  (not (heartbeat-cancelled 3 false))
+  (admit-cancel-evidence true 500 40 EffEmitReceipt)
+  (admit-history-gate true (valid-reset-evidence MlDsa87 ActorHuman true true 96 true 9254 true))
+  (admit-ready true true true true)
+  (admit-close 0 300 200 200 200 100 1000))))
+(echo "PROVE_NON_VACUITY_WITNESSES:")
 (check-sat)
 (pop)

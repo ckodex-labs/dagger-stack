@@ -65,8 +65,11 @@ namespace Ckodex.Dagger
         public static GraphQlLiteral Bool(bool value) =>
             new(sb => sb.Append(value ? "true" : "false"));
 
-        public static GraphQlLiteral Enum(string enumName) =>
-            new(sb => sb.Append(enumName));
+        public static GraphQlLiteral Enum(string enumName)
+        {
+            SelectionChain.RequireValidName(enumName, nameof(enumName));
+            return new(sb => sb.Append(enumName));
+        }
 
         public static GraphQlLiteral FromList<T>(IReadOnlyList<T> items, Func<T, GraphQlLiteral> encode) =>
             new(sb =>
@@ -80,8 +83,13 @@ namespace Ckodex.Dagger
                 sb.Append(']');
             });
 
-        public static GraphQlLiteral InputObject(IReadOnlyList<(string Name, GraphQlLiteral Value)> fields) =>
-            new(sb =>
+        public static GraphQlLiteral InputObject(IReadOnlyList<(string Name, GraphQlLiteral Value)> fields)
+        {
+            for (int i = 0; i < fields.Count; i++)
+            {
+                SelectionChain.RequireValidName(fields[i].Name, nameof(fields));
+            }
+            return new(sb =>
             {
                 sb.Append('{');
                 for (int i = 0; i < fields.Count; i++)
@@ -93,6 +101,7 @@ namespace Ckodex.Dagger
                 }
                 sb.Append('}');
             });
+        }
 
         public void Format(StringBuilder sb) => _write(sb);
     }
@@ -127,8 +136,36 @@ namespace Ckodex.Dagger
             _steps = steps;
         }
 
+        internal static void RequireValidName(string name, string paramName)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                throw new ArgumentException("GraphQL name must not be empty.", paramName);
+            }
+            char first = name[0];
+            bool firstOk = (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_';
+            if (!firstOk)
+            {
+                throw new ArgumentException($"Invalid GraphQL name '{name}'.", paramName);
+            }
+            for (int i = 1; i < name.Length; i++)
+            {
+                char ch = name[i];
+                bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
+                if (!ok)
+                {
+                    throw new ArgumentException($"Invalid GraphQL name '{name}'.", paramName);
+                }
+            }
+        }
+
         public SelectionChain Push(string field, IReadOnlyList<(string Name, GraphQlLiteral Value)> args, string? subFields)
         {
+            RequireValidName(field, nameof(field));
+            for (int i = 0; i < args.Count; i++)
+            {
+                RequireValidName(args[i].Name, nameof(args));
+            }
             var next = new SelectionStep[_steps.Count + 1];
             for (int i = 0; i < _steps.Count; i++)
             {
@@ -184,7 +221,7 @@ namespace Ckodex.Dagger
             }
             catch (JsonException ex)
             {
-                throw new DaggerException(DaggerStatus.ErrIo, $"invalid GraphQL JSON response: {ex.Message}");
+                throw new DaggerException(DaggerStatus.ErrInvalidArg, $"invalid GraphQL JSON response: {ex.Message}");
             }
 
             JsonElement cur = doc.RootElement;
@@ -193,17 +230,24 @@ namespace Ckodex.Dagger
                 return cur;
             }
 
-            bool hasErrors = cur.TryGetProperty("errors", out JsonElement errProp) && errProp.ValueKind != JsonValueKind.Null;
-            bool hasData = cur.TryGetProperty("data", out JsonElement dataProp) && dataProp.ValueKind != JsonValueKind.Null;
-            if (hasErrors && !hasData)
+            if (cur.TryGetProperty("errors", out JsonElement errProp) && errProp.ValueKind != JsonValueKind.Null)
             {
-                doc.Dispose();
-                throw new DaggerException(DaggerStatus.ErrIo, $"GraphQL domain error: {rawJson}");
+                bool hasErr = errProp.ValueKind != JsonValueKind.Array || errProp.GetArrayLength() > 0;
+                if (hasErr)
+                {
+                    doc.Dispose();
+                    throw new DaggerException(DaggerStatus.ErrInvalidArg, $"GraphQL domain error: {rawJson}");
+                }
             }
 
-            if (hasData)
+            if (cur.TryGetProperty("data", out JsonElement dataProp) && dataProp.ValueKind != JsonValueKind.Null)
             {
                 cur = dataProp;
+            }
+            else
+            {
+                doc.Dispose();
+                throw new DaggerException(DaggerStatus.ErrInvalidArg, $"GraphQL response missing data field: {rawJson}");
             }
 
             while (cur.ValueKind == JsonValueKind.Object)
@@ -253,7 +297,7 @@ namespace Ckodex.Dagger
                 if (val.ValueKind == JsonValueKind.True) return true;
                 if (val.ValueKind == JsonValueKind.False) return false;
                 if (val.ValueKind == JsonValueKind.String && bool.TryParse(val.GetString(), out bool b)) return b;
-                throw new DaggerException(DaggerStatus.ErrIo, $"expected bool from GraphQL response: {raw}");
+                throw new DaggerException(DaggerStatus.ErrInvalidArg, $"expected bool from GraphQL response: {raw}");
             }
         }
 
@@ -265,7 +309,7 @@ namespace Ckodex.Dagger
             {
                 if (val.ValueKind == JsonValueKind.Number && val.TryGetInt64(out long n)) return n;
                 if (val.ValueKind == JsonValueKind.String && long.TryParse(val.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long p)) return p;
-                throw new DaggerException(DaggerStatus.ErrIo, $"expected int64 from GraphQL response: {raw}");
+                throw new DaggerException(DaggerStatus.ErrInvalidArg, $"expected int64 from GraphQL response: {raw}");
             }
         }
 
@@ -275,9 +319,9 @@ namespace Ckodex.Dagger
             JsonElement val = UnwrapLeaf(raw, out JsonDocument doc);
             using (doc)
             {
-                if (val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out double d)) return d;
-                if (val.ValueKind == JsonValueKind.String && double.TryParse(val.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double p)) return p;
-                throw new DaggerException(DaggerStatus.ErrIo, $"expected double from GraphQL response: {raw}");
+                if (val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out double d) && !double.IsNaN(d) && !double.IsInfinity(d)) return d;
+                if (val.ValueKind == JsonValueKind.String && double.TryParse(val.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double p) && !double.IsNaN(p) && !double.IsInfinity(p)) return p;
+                throw new DaggerException(DaggerStatus.ErrInvalidArg, $"expected finite double from GraphQL response: {raw}");
             }
         }
     }

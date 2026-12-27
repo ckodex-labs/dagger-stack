@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
   <title>CKODEX Dagger 1.0 — Air-Gapped WASM Verification Cockpit</title>
   <style>
     :root { color-scheme: dark; --bg: #0b1017; --card: #121a24; --line: #233246; --accent: #38bdf8; --ok: #22c55e; --bad: #ef4444; --fg: #e2e8f0; --muted: #94a3b8; }
@@ -71,6 +72,7 @@
         <button id="btn-verify-bundle">Verify ML-DSA-87 Signature</button>
       </div>
       <textarea id="bundle-json" placeholder="Paste verify_mldsa87_bundle JSON payload..."></textarea>
+      <textarea id="trusted-root-json" placeholder="Paste trusted-root.json with pinned trustedSigners (optional if embedded in bundle payload)..."></textarea>
       <pre id="verify-out">Waiting for bundle...</pre>
     </section>
 

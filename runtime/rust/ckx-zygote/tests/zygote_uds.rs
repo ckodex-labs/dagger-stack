@@ -59,9 +59,35 @@ fn base_dagger_spec_value() -> serde_json::Value {
     })
 }
 
+struct TempDirGuard(PathBuf);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn make_unique_temp_dir(tag: &str) -> TempDirGuard {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    // Keep Unix domain socket path well below macOS SUN_LEN (104 bytes).
+    let base = if std::env::temp_dir().as_os_str().len() <= 16 {
+        std::env::temp_dir()
+    } else {
+        PathBuf::from("/tmp")
+    };
+    let dir = base.join(format!("z-{tag}-{}-{nanos:x}-{seq}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    TempDirGuard(dir)
+}
+
 #[test]
 fn e2e_zygote_unix_socket_lifecycle_and_hardened_spec_cache() {
-    let sock = PathBuf::from(format!("/tmp/ckx-zygote-test-{}.sock", std::process::id()));
+    let dir = make_unique_temp_dir("e2e");
+    let sock = dir.0.join("s.sock");
     let caps = KernelCapabilities {
         openat2: true,
         clone3_into_cgroup: true,
@@ -105,10 +131,34 @@ fn e2e_zygote_unix_socket_lifecycle_and_hardened_spec_cache() {
     assert_eq!(op_bad_digest, 0xff);
     assert!(r_bad_digest.starts_with("ERR:"), "got {r_bad_digest}");
 
-    // 4. Wait & CleanupMounts -> 0 leaked mounts
+    // 4. Duplicate active container_id, invalid UTF-8, and bad CleanupMounts ID fail closed.
+    let (op_dup, r_dup) = call_zygote(&sock, ZygoteOp::SpawnContainer, req_a.as_bytes()).unwrap();
+    assert_eq!(op_dup, 0xff);
+    assert!(r_dup.contains("duplicate"), "got {r_dup}");
+
+    let (op_utf8, r_utf8) =
+        call_zygote(&sock, ZygoteOp::SpawnContainer, b"ctr-u|/cg/\xff|bad").unwrap();
+    assert_eq!(op_utf8, 0xff);
+    assert!(r_utf8.contains("UTF-8"), "got {r_utf8}");
+
+    let (op_bad_clean, r_bad_clean) =
+        call_zygote(&sock, ZygoteOp::CleanupMounts, b"../escape").unwrap();
+    assert_eq!(op_bad_clean, 0xff);
+    assert!(r_bad_clean.starts_with("ERR:"), "got {r_bad_clean}");
+
+    // 5. Wait, Wait-after-Kill (Stopped -> Stopped), & CleanupMounts -> 0 leaked mounts
     let (op3, r3) = call_zygote(&sock, ZygoteOp::WaitContainer, b"ctr-a").unwrap();
     assert_eq!(op3, ZygoteOp::WaitContainer as u8);
     assert_eq!(r3, "OK:STOPPED:0");
+
+    let (op_kill_b, r_kill_b) = call_zygote(&sock, ZygoteOp::KillContainer, b"ctr-b").unwrap();
+    assert_eq!(op_kill_b, ZygoteOp::KillContainer as u8);
+    assert_eq!(r_kill_b, "OK:STOPPED:0");
+
+    let (op_wait_after_kill, r_wak) =
+        call_zygote(&sock, ZygoteOp::WaitContainer, b"ctr-b").unwrap();
+    assert_eq!(op_wait_after_kill, 0xff);
+    assert!(r_wak.starts_with("ERR:"), "got {r_wak}");
 
     let (op4, r4) = call_zygote(&sock, ZygoteOp::CleanupMounts, b"ctr-a").unwrap();
     assert_eq!(op4, ZygoteOp::CleanupMounts as u8);

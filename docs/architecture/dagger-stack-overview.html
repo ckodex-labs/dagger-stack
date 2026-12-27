@@ -11,8 +11,8 @@
     --surface: #EFE8DC;
     --surface-2: #E8DFD0;
     --ink: #211B14;
-    --muted: #6E6457;
-    --tone: #6E6457;
+    --muted: #63594D;
+    --tone: #63594D;
     --line: #CFC5B4;
     --rust: #B4532A;
     --rust-fg: #FFFFFF;
@@ -499,7 +499,7 @@
   @media (max-width: 820px) {
     html, body { overflow-x: hidden; max-width: 100vw; }
     .wrap { padding: 0 16px; max-width: 100%; overflow-x: hidden; }
-    .stage, .zone-card, .table-wrap, pre { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .stage, .table-wrap, pre { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
     #zone-svg { min-width: 720px; }
     h1 { font-size: 1.75rem; line-height: 1.1; max-width: 100%; overflow-wrap: break-word; }
     .opening-copy { max-width: 100%; }
@@ -599,17 +599,17 @@
 
       <div class="controls-bar">
         <div class="tablist" role="tablist" aria-label="Highlight trust zone" id="zone-tabs">
-          <button class="tab" type="button" role="tab" aria-selected="true" data-zone="all">All zones</button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-zone="Z0">Z0 Specs</button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-zone="Z1">Z1 Runtime</button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-zone="Z2">Z2 Crypto</button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-zone="Z3">Z3 SDKs &amp; L7</button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-zone="Z4">Z4 Enclave</button>
+          <button class="tab" type="button" role="tab" id="zone-tab-all" aria-controls="zone-panel" aria-selected="true" data-zone="all">All zones</button>
+          <button class="tab" type="button" role="tab" id="zone-tab-Z0" aria-controls="zone-panel" aria-selected="false" data-zone="Z0">Z0 Specs</button>
+          <button class="tab" type="button" role="tab" id="zone-tab-Z1" aria-controls="zone-panel" aria-selected="false" data-zone="Z1">Z1 Runtime</button>
+          <button class="tab" type="button" role="tab" id="zone-tab-Z2" aria-controls="zone-panel" aria-selected="false" data-zone="Z2">Z2 Crypto</button>
+          <button class="tab" type="button" role="tab" id="zone-tab-Z3" aria-controls="zone-panel" aria-selected="false" data-zone="Z3">Z3 SDKs &amp; L7</button>
+          <button class="tab" type="button" role="tab" id="zone-tab-Z4" aria-controls="zone-panel" aria-selected="false" data-zone="Z4">Z4 Enclave</button>
         </div>
         <a class="figure-link" href="./visuals/01_trust_zone_cutaway.html">Open standalone cutaway SVG</a>
       </div>
 
-      <div class="stage">
+      <div class="stage" id="zone-panel" role="tabpanel" aria-labelledby="zone-tab-all">
         <svg id="zone-svg" viewBox="0 0 1120 390" role="img" aria-label="Interactive cross-section diagram of trust zones Z0 through Z4 and the LIBDAGGER_1.1 choke point.">
           <defs>
             <marker id="ov-arr-attested" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
@@ -630,7 +630,7 @@
             <text x="246" y="39" font-size="13" fill="var(--tone)" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" style="font-variant-ligatures:none">dagger.h</text>
             <text x="336" y="39" font-size="13" fill="var(--tone)">LIBDAGGER_1.1 (32 exports)</text>
             <line x1="564" y1="20" x2="564" y2="48" stroke="var(--line)" stroke-width="1"/>
-            <text x="582" y="39" font-size="13" fill="var(--ink)">Lean 4 37/37, Z3 10/10, OPA/Rego 19/19</text>
+            <text x="582" y="39" font-size="13" fill="var(--ink)">Lean 4 56/56, Z3 12/12, OPA/Rego 27/27</text>
             <text x="1096" y="39" text-anchor="end" font-size="13" fill="var(--violet)" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" style="font-variant-ligatures:none">specs/</text>
           </g>
 
@@ -727,14 +727,14 @@
 
       <div class="controls-bar">
         <div class="tablist" role="tablist" aria-label="Benchmark view" id="bench-tabs">
-          <button class="tab" type="button" role="tab" aria-selected="true" data-bench="roundtrip">Query roundtrip</button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-bench="fips">FIPS status throughput</button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-bench="wasm">WASM offline kernel</button>
+          <button class="tab" type="button" role="tab" id="bench-tab-roundtrip" aria-controls="bench-panel" aria-selected="true" data-bench="roundtrip">Query roundtrip</button>
+          <button class="tab" type="button" role="tab" id="bench-tab-fips" aria-controls="bench-panel" aria-selected="false" data-bench="fips">FIPS status throughput</button>
+          <button class="tab" type="button" role="tab" id="bench-tab-wasm" aria-controls="bench-panel" aria-selected="false" data-bench="wasm">WASM offline kernel</button>
         </div>
         <a class="figure-link" href="./visuals/02_sdk_benchmark_multiples.html">Open standalone small-multiples SVG</a>
       </div>
 
-      <div class="stage" style="background:var(--bg); padding:20px 24px 16px;">
+      <div class="stage" id="bench-panel" role="tabpanel" aria-labelledby="bench-tab-roundtrip" style="background:var(--bg); padding:20px 24px 16px;">
         <div class="legend-inline" id="bench-legend">
           <span><i class="swatch" style="background:var(--ink)"></i>rust-ffi</span>
           <span><i class="swatch" style="background:var(--tone)"></i>zig-cabi</span>
@@ -760,88 +760,88 @@
             <tr>
               <td>C# (.NET 11)</td>
               <td><code>rust-ffi</code></td>
-              <td class="num">0.834</td>
-              <td class="num">0.959</td>
-              <td class="num">2.166</td>
-              <td class="num">0.883</td>
-              <td class="num">8.26M</td>
+              <td class="num">0.875</td>
+              <td class="num">1.000</td>
+              <td class="num">2.459</td>
+              <td class="num">0.900</td>
+              <td class="num">8.19M</td>
             </tr>
             <tr>
               <td>C# (.NET 11)</td>
               <td><code>zig-cabi</code></td>
-              <td class="num">0.750</td>
-              <td class="num">0.917</td>
+              <td class="num">0.791</td>
+              <td class="num">0.834</td>
               <td class="num">1.750</td>
-              <td class="num">0.787</td>
-              <td class="num">12.10M</td>
+              <td class="num">0.800</td>
+              <td class="num">12.09M</td>
             </tr>
             <tr>
               <td>Rust SDK</td>
               <td><code>rust-ffi</code></td>
-              <td class="num">0.916</td>
-              <td class="num">0.958</td>
+              <td class="num">0.875</td>
+              <td class="num">0.917</td>
               <td class="num">0.959</td>
-              <td class="num">0.904</td>
-              <td class="num">5.13M</td>
+              <td class="num">0.884</td>
+              <td class="num">5.36M</td>
             </tr>
             <tr>
               <td>C11 harness</td>
               <td><code>rust-ffi</code></td>
-              <td class="num">1.000</td>
-              <td class="num">2.000</td>
-              <td class="num">2.000</td>
-              <td class="num">1.474</td>
-              <td class="num">2.10M</td>
+              <td class="num">4.000</td>
+              <td class="num">6.000</td>
+              <td class="num">45.000</td>
+              <td class="num">7.738</td>
+              <td class="num">14.71M</td>
             </tr>
             <tr>
               <td>C11 harness</td>
               <td><code>zig-cabi</code></td>
               <td class="num">1.000</td>
-              <td class="num">1.000</td>
-              <td class="num">1.000</td>
-              <td class="num">1.001</td>
-              <td class="num">9.71M</td>
+              <td class="num">2.000</td>
+              <td class="num">2.000</td>
+              <td class="num">1.206</td>
+              <td class="num">35.71M</td>
             </tr>
             <tr>
               <td>Go purego</td>
               <td><code>rust-ffi</code></td>
-              <td class="num">3.542</td>
-              <td class="num">4.334</td>
-              <td class="num">5.959</td>
-              <td class="num">3.582</td>
-              <td class="num">622k</td>
+              <td class="num">2.917</td>
+              <td class="num">3.500</td>
+              <td class="num">4.833</td>
+              <td class="num">3.008</td>
+              <td class="num">1.47M</td>
             </tr>
             <tr>
               <td>Go purego</td>
               <td><code>zig-cabi</code></td>
-              <td class="num">2.583</td>
-              <td class="num">3.166</td>
-              <td class="num">4.958</td>
-              <td class="num">2.707</td>
-              <td class="num">1.08M</td>
+              <td class="num">2.250</td>
+              <td class="num">2.917</td>
+              <td class="num">4.125</td>
+              <td class="num">2.355</td>
+              <td class="num">4.15M</td>
             </tr>
             <tr>
               <td>Python CFFI</td>
               <td><code>rust-ffi</code></td>
-              <td class="num">6.416</td>
-              <td class="num">6.750</td>
+              <td class="num">6.666</td>
+              <td class="num">7.000</td>
               <td class="num">8.292</td>
-              <td class="num">6.470</td>
-              <td class="num">1.39M</td>
+              <td class="num">6.687</td>
+              <td class="num">1.35M</td>
             </tr>
             <tr>
               <td>Python CFFI</td>
               <td><code>zig-cabi</code></td>
-              <td class="num">6.125</td>
-              <td class="num">6.500</td>
-              <td class="num">7.959</td>
-              <td class="num">6.205</td>
-              <td class="num">1.49M</td>
+              <td class="num">6.542</td>
+              <td class="num">8.125</td>
+              <td class="num">8.750</td>
+              <td class="num">6.861</td>
+              <td class="num">1.47M</td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p class="table-note">Source: <code>ci/bench/results/sdk-benchmarks.json</code>. Methodology: WARMUP=100, SAMPLES=1000 (<code>verify_mldsa87</code>: 200), debug C ABI libraries (<code>liblibdagger_ffi.dylib</code> 10.01 MB, <code>libdagger_zig.dylib</code> 2.64 MB), release WASM kernel (<code>dagger_browser_kernel.wasm</code> 2.03 MB). Compilers: <code>rustc 1.100.1</code>, <code>zig 0.17.1</code>, <code>go 1.27.5</code>, <code>.NET 11.0.101</code>, <code>Python 3.9.6</code>.</p>
+      <p class="table-note">Source: <code>ci/bench/results/sdk-benchmarks.json</code> (<code>ce69cfed</code>). Methodology: WARMUP=100, SAMPLES=1000 (<code>verify_mldsa87</code>: 200), debug C ABI libraries (<code>liblibdagger_ffi.dylib</code> 10.05 MB, <code>libdagger_zig.dylib</code> 2.64 MB), release WASM kernel (<code>dagger_browser_kernel.wasm</code> 2.03 MB). Compilers: <code>rustc 1.100.1</code>, <code>zig 0.17.1</code>, <code>go 1.27.5</code>, <code>.NET 11.0.101</code>, <code>Python 3.9.6</code>.</p>
     </div>
   </section>
 
@@ -853,16 +853,16 @@
 
       <div class="controls-bar">
         <div class="tablist" role="tablist" aria-label="Select evidence stage" id="evidence-tabs">
-          <button class="tab" type="button" role="tab" aria-selected="true" data-stage="0">Formal proofs</button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-stage="1">Signed receipts</button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-stage="2">SBOM and CBOM</button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-stage="3">OSCAL 1.2.3</button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-stage="4">Assessor bundle</button>
+          <button class="tab" type="button" role="tab" id="evidence-tab-0" aria-controls="evidence-panel" aria-selected="true" data-stage="0">Formal proofs</button>
+          <button class="tab" type="button" role="tab" id="evidence-tab-1" aria-controls="evidence-panel" aria-selected="false" data-stage="1">Signed receipts</button>
+          <button class="tab" type="button" role="tab" id="evidence-tab-2" aria-controls="evidence-panel" aria-selected="false" data-stage="2">SBOM and CBOM</button>
+          <button class="tab" type="button" role="tab" id="evidence-tab-3" aria-controls="evidence-panel" aria-selected="false" data-stage="3">OSCAL 1.2.3</button>
+          <button class="tab" type="button" role="tab" id="evidence-tab-4" aria-controls="evidence-panel" aria-selected="false" data-stage="4">Assessor bundle</button>
         </div>
         <a class="figure-link" href="./visuals/03_offline_evidence_chain.html">Open standalone evidence-chain SVG</a>
       </div>
 
-      <div class="stage">
+      <div class="stage" id="evidence-panel" role="tabpanel" aria-labelledby="evidence-tab-0">
         <svg id="evidence-svg" viewBox="0 0 1120 180" role="img" aria-label="Interactive five-stage offline evidence pipeline">
           <line x1="112" y1="34" x2="1008" y2="34" stroke="var(--line)" stroke-width="2"/>
 
@@ -871,9 +871,9 @@
             <line x1="112" y1="43" x2="112" y2="62" stroke="var(--violet)" stroke-width="1.2"/>
             <rect x="8" y="62" width="208" height="106" fill="var(--surface-2)" stroke="var(--violet)" stroke-width="1.6"/>
             <text x="24" y="88" font-size="14" font-weight="600" fill="var(--ink)">Z0 Formal proofs ◆</text>
-            <text x="24" y="112" font-size="13" fill="var(--ink)">9 pinned files</text>
-            <text x="24" y="132" font-size="13" fill="var(--tone)">Lean 4 37/37, Z3 10/10</text>
-            <text x="24" y="152" font-size="13" fill="var(--tone)">OPA/Rego 19/19 tests</text>
+            <text x="24" y="112" font-size="13" fill="var(--ink)">10 pinned files</text>
+            <text x="24" y="132" font-size="13" fill="var(--tone)">Lean 4 56/56, Z3 12/12</text>
+            <text x="24" y="152" font-size="13" fill="var(--tone)">OPA/Rego 27/27 tests</text>
           </g>
 
           <g class="evidence-node" data-stage-node="1" tabindex="0">
@@ -911,14 +911,14 @@
             <line x1="1008" y1="43" x2="1008" y2="62" stroke="var(--violet)" stroke-width="1.2"/>
             <rect x="904" y="62" width="208" height="106" fill="var(--surface)" stroke="var(--violet)" stroke-width="1.4"/>
             <text x="920" y="88" font-size="14" font-weight="600" fill="var(--ink)">Assessor bundle ◆</text>
-            <text x="920" y="112" font-size="13" fill="var(--ink)">19 files, 12/12 gates</text>
+            <text x="920" y="112" font-size="12.5" fill="var(--ink)">37 files, 13/13 gates</text>
             <text x="920" y="132" font-size="13" fill="var(--tone)">SHA384SUMS manifest</text>
             <text x="920" y="152" font-size="13" fill="var(--violet)">LOCAL_DEV_ATTESTATION</text>
           </g>
         </svg>
 
         <div class="detail-strip" aria-live="polite">
-          <p class="detail-main" id="evidence-detail-title"><strong>Z0 Formal proofs:</strong> <code>specs/formal/manifest.sha384.json</code> pins 9 frozen files covering 37/37 Lean 4 theorems, 10/10 Z3 unsat checks, and 19/19 OPA/Rego policy tests.</p>
+          <p class="detail-main" id="evidence-detail-title"><strong>Z0 Formal proofs:</strong> <code>specs/formal/manifest.sha384.json</code> pins 10 manifest-pinned specs (incl. <code>leased_scope.rego</code>) covering 56/56 Lean 4 theorems, 12/12 Z3 unsat checks, and 27/27 OPA/Rego policy tests.</p>
           <p class="detail-path" id="evidence-detail-cmd"><code>make verify</code></p>
         </div>
       </div>
@@ -1019,7 +1019,7 @@
         <div class="split-col-right">
           <h3>Exact FIPS 140-3 boundary</h3>
           <p class="plain-prose"><strong>CMVP #5314</strong> covers <code>AWS-LC FIPS v3</code> linked by <code>libdagger-ffi</code> only. Release builds fail closed if the power-on self-test fails.</p>
-          <p class="plain-prose"><code>ML-DSA-87</code> signing (<code>ml-dsa 0.1.3</code>) runs outside the CMVP #5314 boundary and is explicitly tracked under <code>POAM-2026-02</code> alongside <code>DER-2026-01</code> and <code>POAM-2026-03</code> below.</p>
+          <p class="plain-prose"><code>ML-DSA-87</code> signing (<code>ml-dsa 0.1.3</code>) runs outside the CMVP #5314 boundary and is explicitly tracked under <code>POAM-2026-01..05</code> below.</p>
         </div>
       </div>
 
@@ -1037,7 +1037,7 @@
           </thead>
           <tbody>
             <tr>
-              <td class="id-col"><code>DER-2026-01</code></td>
+              <td class="id-col"><code>POAM-2026-01</code><br><code>DER-2026-01</code></td>
               <td><code>TransitionalX509</code> X.509 and OIDC auth only</td>
               <td><code>ECDSA-P384-SHA384</code> / <code>RSA &gt;= 3072</code> roots, <code>ML-DSA-87</code> dual-signed receipts, <code>ML-KEM-1024</code> KEX</td>
               <td class="num">2027-12-31</td>
@@ -1056,6 +1056,20 @@
               <td>Primary TLS termination runs on <code>dagger-lb-rs</code> (<code>--features fips</code>); Zig fails closed if absent</td>
               <td class="num">2027-03-31</td>
               <td>Enclave image ships verified <code>openssl.cnf</code> FIPS provider</td>
+            </tr>
+            <tr>
+              <td class="id-col"><code>POAM-2026-04</code></td>
+              <td>Enclave registry-side <code>ML-DSA-87</code> image signature enforcement (<code>CM-14</code>)</td>
+              <td>Offline build/manifest attestation verification via <code>ckx-verify</code> and <code>OciLayoutStore</code></td>
+              <td class="num">2027-06-30</td>
+              <td>Live operator enclave registry admission gate deployed</td>
+            </tr>
+            <tr>
+              <td class="id-col"><code>POAM-2026-05</code></td>
+              <td>Bare-metal Linux re-qualification on Dagger <code>v1.0.0</code> GA</td>
+              <td>Historical RC1 proof ran on <code>v1.0.0-beta.32</code>; offline <code>v1.0.0</code> parity and <code>ckx-oci-contract</code> gates pass</td>
+              <td class="num">Pre-GA</td>
+              <td>Full bare-metal Linux Kata CLH + <code>ckx-dagger-shim</code> run on <code>v1.0.0</code> GA</td>
             </tr>
           </tbody>
         </table>
@@ -1137,7 +1151,7 @@
       path: '<code>specs/abi/dagger.h</code> · <code>client-core/</code> · <code>deploy/kata-cloud-hypervisor/</code>'
     },
     Z0: {
-      html: '<strong>Z0 Normative contracts:</strong> Frozen C11 ABI header (<code>LIBDAGGER_1.1</code>, 32 exports), 37/37 Lean 4 theorems, 10/10 Z3 unsat checks, and 19/19 OPA/Rego tests.',
+      html: '<strong>Z0 Normative contracts:</strong> Frozen C11 ABI header (<code>LIBDAGGER_1.1</code>, 32 exports), 56/56 Lean 4 theorems, 12/12 Z3 unsat checks, and 27/27 OPA/Rego tests.',
       path: '<code>specs/abi/dagger.h</code> · <code>specs/formal/manifest.sha384.json</code>'
     },
     Z1: {
@@ -1159,6 +1173,7 @@
   };
 
   var zoneTabs = document.getElementById('zone-tabs');
+  var zonePanel = document.getElementById('zone-panel');
   var zoneNodes = Array.from(document.querySelectorAll('[data-zone-node]'));
   var zoneTitleEl = document.getElementById('zone-detail-title');
   var zonePathEl = document.getElementById('zone-detail-path');
@@ -1168,6 +1183,7 @@
       var match = zone === 'all' || g.getAttribute('data-zone-node') === zone;
       g.classList.toggle('is-dimmed', !match);
     });
+    if (zonePanel) zonePanel.setAttribute('aria-labelledby', 'zone-tab-' + (ZONE_COPY[zone] ? zone : 'all'));
     var info = ZONE_COPY[zone] || ZONE_COPY.all;
     zoneTitleEl.innerHTML = info.html;
     zonePathEl.innerHTML = info.path;
@@ -1191,47 +1207,48 @@
   // Benchmark interactive SVG renderer
   var BENCH_DATA = {
     roundtrip: {
-      caption: 'Debug C ABI baseline (unoptimized). query_builder_roundtrip p50 bar with p99 whisker (µs, lower is faster). C# (.NET 11) and Rust SDK stay below 1 µs median across the C11 boundary.',
+      caption: 'Debug C ABI baseline (ce69cfed, unoptimized). query_builder_roundtrip p50 bar with p99 whisker (µs, lower is faster; C11 rust-ffi p99 45.00 µs clipped at axis max).',
       showLegend: true,
       max: 9,
       ticks: [0, 3, 6, 9],
       unit: 'µs',
       rows: [
-        { label: 'C# (.NET 11)', series: [{ c: 'var(--ink)', v: 0.834, p99: 2.166, t: '0.83 (p99 2.17)' }, { c: 'var(--tone)', v: 0.750, p99: 1.750, t: '0.75 (p99 1.75)' }] },
-        { label: 'Rust SDK', series: [{ c: 'var(--ink)', v: 0.916, p99: 0.959, t: '0.92 (p99 0.96)' }] },
-        { label: 'C11 harness', series: [{ c: 'var(--ink)', v: 1.000, p99: 2.000, t: '1.00 (p99 2.00)' }, { c: 'var(--tone)', v: 1.000, p99: 1.000, t: '1.00 (p99 1.00)' }] },
-        { label: 'Go purego', series: [{ c: 'var(--ink)', v: 3.542, p99: 5.959, t: '3.54 (p99 5.96)' }, { c: 'var(--tone)', v: 2.583, p99: 4.958, t: '2.58 (p99 4.96)' }] },
-        { label: 'Python CFFI', series: [{ c: 'var(--ink)', v: 6.416, p99: 8.292, t: '6.42 (p99 8.29)' }, { c: 'var(--tone)', v: 6.125, p99: 7.959, t: '6.13 (p99 7.96)' }] }
+        { label: 'C# (.NET 11)', series: [{ c: 'var(--ink)', v: 0.875, p99: 2.459, t: '0.88 (p99 2.46)' }, { c: 'var(--tone)', v: 0.791, p99: 1.750, t: '0.79 (p99 1.75)' }] },
+        { label: 'Rust SDK', series: [{ c: 'var(--ink)', v: 0.875, p99: 0.959, t: '0.88 (p99 0.96)' }] },
+        { label: 'C11 harness', series: [{ c: 'var(--ink)', v: 4.000, p99: 45.000, t: '4.00 (p99 45.00 →)' }, { c: 'var(--tone)', v: 1.000, p99: 2.000, t: '1.00 (p99 2.00)' }] },
+        { label: 'Go purego', series: [{ c: 'var(--ink)', v: 2.917, p99: 4.833, t: '2.92 (p99 4.83)' }, { c: 'var(--tone)', v: 2.250, p99: 4.125, t: '2.25 (p99 4.13)' }] },
+        { label: 'Python CFFI', series: [{ c: 'var(--ink)', v: 6.666, p99: 8.292, t: '6.67 (p99 8.29)' }, { c: 'var(--tone)', v: 6.542, p99: 8.750, t: '6.54 (p99 8.75)' }] }
       ]
     },
     fips: {
-      caption: 'Debug C ABI baseline (unoptimized). fips_status throughput (M ops/s, higher is faster). zig-cabi leads C11 harness by 4.62x and C# (.NET 11) by 1.46x.',
+      caption: 'Debug C ABI baseline (ce69cfed, unoptimized). fips_status throughput (M ops/s, higher is faster). zig-cabi leads C11 harness by 2.43x, Go purego by 2.82x, and C# by 1.48x.',
       showLegend: true,
-      max: 15,
-      ticks: [0, 5, 10, 15],
+      max: 40,
+      ticks: [0, 10, 20, 30, 40],
       unit: 'M/s',
       rows: [
-        { label: 'C# (.NET 11)', series: [{ c: 'var(--ink)', v: 8.26, t: '8.26M ops/s' }, { c: 'var(--tone)', v: 12.10, t: '12.10M ops/s (1.46x)' }] },
-        { label: 'C11 harness', series: [{ c: 'var(--ink)', v: 2.10, t: '2.10M ops/s' }, { c: 'var(--tone)', v: 9.71, t: '9.71M ops/s (4.62x)' }] },
-        { label: 'Rust SDK', series: [{ c: 'var(--ink)', v: 5.13, t: '5.13M ops/s' }] },
-        { label: 'Python CFFI', series: [{ c: 'var(--ink)', v: 1.39, t: '1.39M ops/s' }, { c: 'var(--tone)', v: 1.49, t: '1.49M ops/s (1.07x)' }] },
-        { label: 'Go purego', series: [{ c: 'var(--ink)', v: 0.62, t: '0.62M ops/s' }, { c: 'var(--tone)', v: 1.08, t: '1.08M ops/s (1.74x)' }] }
+        { label: 'C11 harness', series: [{ c: 'var(--ink)', v: 14.71, t: '14.71M ops/s' }, { c: 'var(--tone)', v: 35.71, t: '35.71M ops/s (2.43x)' }] },
+        { label: 'C# (.NET 11)', series: [{ c: 'var(--ink)', v: 8.19, t: '8.19M ops/s' }, { c: 'var(--tone)', v: 12.09, t: '12.09M ops/s (1.48x)' }] },
+        { label: 'Rust SDK', series: [{ c: 'var(--ink)', v: 5.36, t: '5.36M ops/s' }] },
+        { label: 'Go purego', series: [{ c: 'var(--ink)', v: 1.47, t: '1.47M ops/s' }, { c: 'var(--tone)', v: 4.15, t: '4.15M ops/s (2.82x)' }] },
+        { label: 'Python CFFI', series: [{ c: 'var(--ink)', v: 1.35, t: '1.35M ops/s' }, { c: 'var(--tone)', v: 1.47, t: '1.47M ops/s (1.09x)' }] }
       ]
     },
     wasm: {
-      caption: 'Standalone wasm32-unknown-unknown release kernel (2.03 MB) running offline with zero network access.',
+      caption: 'Standalone wasm32-unknown-unknown release kernel (2.03 MB, ce69cfed) running offline with zero network access.',
       showLegend: false,
       max: 360,
       ticks: [0, 120, 240, 360],
       unit: 'µs',
       rows: [
-        { label: 'verify_merkle', series: [{ c: 'var(--tone)', v: 6.33, t: '6.33 µs p50 (148.7k ops/s)' }] },
-        { label: 'eval_rego_fips', series: [{ c: 'var(--tone)', v: 67.25, t: '67.25 µs p50 (13.8k ops/s)' }] },
-        { label: 'verify_mldsa87', series: [{ c: 'var(--violet)', v: 320.29, t: '320.29 µs p50 (3.08k ops/s, n=200)' }] }
+        { label: 'verify_merkle', series: [{ c: 'var(--tone)', v: 6.75, t: '6.75 µs p50 (134.6k ops/s)' }] },
+        { label: 'eval_rego_fips', series: [{ c: 'var(--tone)', v: 72.00, t: '72.00 µs p50 (12.7k ops/s)' }] },
+        { label: 'verify_mldsa87', series: [{ c: 'var(--violet)', v: 341.67, t: '341.67 µs p50 (2.37k ops/s, n=200)' }] }
       ]
     }
   };
 
+  var benchPanel = document.getElementById('bench-panel');
   var benchSvg = document.getElementById('bench-svg');
   var benchLegend = document.getElementById('bench-legend');
   var benchCaption = document.getElementById('bench-caption');
@@ -1245,6 +1262,7 @@
 
   function renderBench(key) {
     var d = BENCH_DATA[key];
+    if (benchPanel) benchPanel.setAttribute('aria-labelledby', 'bench-tab-' + key);
     while (benchSvg.firstChild) benchSvg.removeChild(benchSvg.firstChild);
     benchLegend.style.visibility = d.showLegend ? 'visible' : 'hidden';
     benchCaption.textContent = d.caption;
@@ -1284,10 +1302,21 @@
         benchSvg.appendChild(svgEl('rect', { x: x0, y: y, width: w, height: barH, fill: s.c }));
         var labelX = x0 + w + 10;
         if (s.p99 && s.p99 > s.v) {
-          var wx = x0 + (s.p99 / d.max) * plotW;
+          var clipped = s.p99 > d.max;
+          var wx = x0 + (Math.min(s.p99, d.max) / d.max) * plotW;
           var ym = y + barH / 2;
-          benchSvg.appendChild(svgEl('line', { x1: x0 + w, y1: ym, x2: wx, y2: ym, stroke: s.c, 'stroke-width': 1.5 }));
-          benchSvg.appendChild(svgEl('line', { x1: wx, y1: ym - 4, x2: wx, y2: ym + 4, stroke: s.c, 'stroke-width': 1.5 }));
+          benchSvg.appendChild(svgEl('line', {
+            x1: x0 + w, y1: ym, x2: wx, y2: ym, stroke: s.c, 'stroke-width': 1.5,
+            'stroke-dasharray': clipped ? '5 3' : ''
+          }));
+          if (clipped) {
+            benchSvg.appendChild(svgEl('path', {
+              d: 'M' + (wx - 5) + ' ' + (ym - 4) + ' L' + wx + ' ' + ym + ' L' + (wx - 5) + ' ' + (ym + 4),
+              fill: 'none', stroke: s.c, 'stroke-width': 1.5
+            }));
+          } else {
+            benchSvg.appendChild(svgEl('line', { x1: wx, y1: ym - 4, x2: wx, y2: ym + 4, stroke: s.c, 'stroke-width': 1.5 }));
+          }
           labelX = wx + 10;
         }
         benchSvg.appendChild(svgEl('text', {
@@ -1305,7 +1334,7 @@
   // Evidence pipeline interactive selection
   var EVIDENCE_COPY = [
     {
-      html: '<strong>Z0 Formal proofs:</strong> <code>specs/formal/manifest.sha384.json</code> pins 9 frozen files covering 37/37 Lean 4 theorems, 10/10 Z3 unsat checks, and 19/19 OPA/Rego policy tests.',
+      html: '<strong>Z0 Formal proofs:</strong> <code>specs/formal/manifest.sha384.json</code> pins 10 manifest-pinned specs (incl. <code>leased_scope.rego</code>) covering 56/56 Lean 4 theorems, 12/12 Z3 unsat checks, and 27/27 OPA/Rego policy tests.',
       cmd: '<code>make verify</code>'
     },
     {
@@ -1313,7 +1342,7 @@
       cmd: '<code>ckx-verify slsa-verify</code>'
     },
     {
-      html: '<strong>Z4 SBOM and CBOM:</strong> <code>sbom-tools 0.4.0 --offline</code> validates CycloneDX 1.7 + CBOM against <code>cnsa2,pqc,cisa-2026,ntia,ssdf</code> (SDK 91.0/100, platform CBOM 90.1/100, <code>sbomqs</code> 9.2/10).',
+      html: '<strong>Z4 SBOM and CBOM:</strong> <code>sbom-tools 0.5.0 --offline</code> validates CycloneDX 1.7 + CBOM against <code>cnsa2,pqc,cisa-2026,ntia,ssdf</code> (SDK 91.0/100, platform CBOM 90.1/100, <code>sbomqs</code> 9.2/10).',
       cmd: '<code>make sbom-audit</code>'
     },
     {
@@ -1321,17 +1350,19 @@
       cmd: '<code>ckx-verify oscal-check</code>'
     },
     {
-      html: '<strong>Assessor bundle:</strong> <code>artifacts/scrutiny-bundle/</code> packages 19 files across 12/12 passing gates with <code>SHA384SUMS</code> and the offline <code>wasm32</code> verification cockpit.',
+      html: '<strong>Assessor bundle:</strong> <code>artifacts/scrutiny-bundle/</code> packages 37 files (25 non-OCI + <code>oci-layout/</code>) across 13/13 passing gates with <code>SHA384SUMS</code> and the offline <code>wasm32</code> verification cockpit.',
       cmd: '<code>make scrutiny-bundle</code>'
     }
   ];
 
   var evTabs = document.getElementById('evidence-tabs');
+  var evPanel = document.getElementById('evidence-panel');
   var evNodes = Array.from(document.querySelectorAll('[data-stage-node]'));
   var evTitleEl = document.getElementById('evidence-detail-title');
   var evCmdEl = document.getElementById('evidence-detail-cmd');
 
   function applyStage(idx) {
+    if (evPanel) evPanel.setAttribute('aria-labelledby', 'evidence-tab-' + idx);
     evNodes.forEach(function (g) {
       var nodeIdx = g.getAttribute('data-stage-node');
       var active = nodeIdx === String(idx);

@@ -8,7 +8,7 @@
 //! `EBUSY` -> `MNT_DETACH` unmount accounting. OS-level namespace/cgroup
 //! `execve` and `SO_PEERCRED` enforcement run in the Linux deployment shim.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -71,7 +71,15 @@ impl fmt::Display for ZygoteError {
     }
 }
 
-impl std::error::Error for ZygoteError {}
+impl std::error::Error for ZygoteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Libcontainer(err) => Some(err),
+            Self::InvalidJson(err) => Some(err),
+            Self::InvalidEnvelope(_) | Self::InvalidStateTransition { .. } => None,
+        }
+    }
+}
 
 impl From<LibcontainerAdapterError> for ZygoteError {
     fn from(err: LibcontainerAdapterError) -> Self {
@@ -131,6 +139,11 @@ pub fn verify_uid_map_not_host_root(uid_map_contents: &str) -> Result<(), Zygote
         if parts.next().is_some() || length == 0 {
             return Err(ZygoteError::InvalidEnvelope(
                 "malformed uid_map trailing tokens or zero range".to_owned(),
+            ));
+        }
+        if _inside.checked_add(length).is_none() || outside.checked_add(length).is_none() {
+            return Err(ZygoteError::InvalidEnvelope(
+                "uid_map range overflows u32".to_owned(),
             ));
         }
         if outside == 0 {
@@ -198,14 +211,18 @@ impl ContainerInstance {
         }
     }
 
-    /// Advances the OCI lifecycle FSM (`Creating -> Created -> Running -> Stopped`), rejecting skips.
+    /// Advances the OCI lifecycle FSM (`Creating -> Created -> Running -> Stopped`, plus
+    /// `Creating/Created -> Stopped` abort/kill), rejecting skips and `Stopped -> Stopped`.
+    /// Because both `WaitContainer` and `KillContainer` transition to `Stopped`, calling
+    /// `WaitContainer` after `KillContainer` fails closed with `InvalidStateTransition`
+    /// (reap-once semantics).
     pub fn transition(&mut self, next: ContainerState) -> Result<(), ZygoteError> {
         let valid = matches!(
             (self.state, next),
             (ContainerState::Creating, ContainerState::Created)
                 | (ContainerState::Created, ContainerState::Running)
                 | (
-                    ContainerState::Created | ContainerState::Running,
+                    ContainerState::Creating | ContainerState::Created | ContainerState::Running,
                     ContainerState::Stopped
                 )
         );
@@ -221,6 +238,10 @@ impl ContainerInstance {
 }
 
 /// Framed `CKXZ` v1 UDS operation codes.
+///
+/// Note on `WaitContainer` vs `KillContainer`: both transition an active container to
+/// `ContainerState::Stopped`. Calling `WaitContainer` after `KillContainer` returns
+/// `ERR:invalid OCI state transition: Stopped -> Stopped` (reap-once semantics).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ZygoteOp {
@@ -262,9 +283,13 @@ impl SpawnEnvelope {
         if self.cgroup_v2_path.is_empty()
             || !self.cgroup_v2_path.starts_with('/')
             || self.cgroup_v2_path.contains("..")
+            || self
+                .cgroup_v2_path
+                .bytes()
+                .any(|b| b.is_ascii_control() || b == b'|')
         {
             return Err(ZygoteError::InvalidEnvelope(
-                "cgroup_v2_path must be a clean absolute path".to_owned(),
+                "cgroup_v2_path must be a clean absolute path without control chars".to_owned(),
             ));
         }
         if self.seccomp_policy_sha384.len() != 96
@@ -376,10 +401,12 @@ pub fn harden_and_admit_dagger_spec_json(spec_json: &str) -> Result<Spec, Zygote
     Ok(hardened)
 }
 
-/// Cache of compiled hardened OCI specs and cBPF seccomp bytecode indexed by SHA-384 digest.
+/// Bounded LRU cache of compiled hardened OCI specs and cBPF seccomp bytecode indexed by
+/// SHA-384 digest.
 #[derive(Debug, Default)]
 pub struct HardenedSpecCache {
     specs: HashMap<String, (Spec, Vec<SeccompBpfInsn>)>,
+    order: VecDeque<String>,
     pub hits: usize,
     pub misses: usize,
 }
@@ -403,42 +430,73 @@ fn current_rootless_uid_gid() -> Option<(u32, u32)> {
 }
 
 impl HardenedSpecCache {
+    /// Number of cached specs currently held.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.specs.len()
+    }
+
+    /// Returns `true` when no compiled specs are cached.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.specs.is_empty()
+    }
+
+    /// Evicts the least-recently-used entry from the cache, returning its key if any.
+    pub fn evict_lru(&mut self) -> Option<String> {
+        while let Some(oldest) = self.order.pop_front() {
+            if self.specs.remove(&oldest).is_some() {
+                return Some(oldest);
+            }
+        }
+        if let Some(arbitrary) = self.specs.keys().next().cloned() {
+            self.specs.remove(&arbitrary);
+            return Some(arbitrary);
+        }
+        None
+    }
+
     /// Returns a cached compiled hardened OCI [`Spec`] or compiles and validates a fresh one
-    /// via canonical `ckx_container::oci` + pure-Rust cBPF seccomp compilation.
+    /// via canonical `ckx_oci_contract::oci` + pure-Rust cBPF seccomp compilation.
+    /// When the cache reaches [`MAX_CACHED_SPECS`], the least-recently-used entry is evicted.
     pub fn get_or_compile(
         &mut self,
         policy_sha384: &str,
         container_id: &str,
     ) -> Result<&Spec, ZygoteError> {
-        use std::collections::hash_map::Entry;
-        let at_capacity = self.specs.len() >= MAX_CACHED_SPECS;
-        match self.specs.entry(policy_sha384.to_owned()) {
-            Entry::Occupied(occ) => {
-                self.hits += 1;
-                Ok(&occ.into_mut().0)
-            }
-            Entry::Vacant(vac) => {
-                if at_capacity {
-                    return Err(ZygoteError::InvalidEnvelope(
-                        "spec cache capacity reached".to_owned(),
-                    ));
-                }
-                self.misses += 1;
-                let args = vec!["/bin/sh".to_owned(), "-c".to_owned(), "true".to_owned()];
-                #[cfg(target_os = "linux")]
-                let cfg = if let Some((uid, gid)) = current_rootless_uid_gid() {
-                    HardenedContainerConfig::minimal_rootless_sandbox(container_id, args, uid, gid)
-                } else {
-                    HardenedContainerConfig::minimal_sandbox(container_id, args)
-                };
-                #[cfg(not(target_os = "linux"))]
-                let cfg = HardenedContainerConfig::minimal_sandbox(container_id, args);
-                let spec = compile_hardened_oci_spec(&cfg)?;
-                let cbpf =
-                    validate_and_compile_oci_spec(&spec, OciAdmissionProfile::HardenedSandbox)?;
-                Ok(&vac.insert((spec, cbpf)).0)
+        if self.specs.contains_key(policy_sha384) {
+            self.hits += 1;
+            self.order.retain(|k| k != policy_sha384);
+            self.order.push_back(policy_sha384.to_owned());
+            return self
+                .specs
+                .get(policy_sha384)
+                .map(|(spec, _)| spec)
+                .ok_or_else(|| {
+                    ZygoteError::InvalidEnvelope("spec cache entry missing".to_owned())
+                });
+        }
+        self.misses += 1;
+        let args = vec!["/bin/sh".to_owned(), "-c".to_owned(), "true".to_owned()];
+        #[cfg(target_os = "linux")]
+        let cfg = if let Some((uid, gid)) = current_rootless_uid_gid() {
+            HardenedContainerConfig::minimal_rootless_sandbox(container_id, args, uid, gid)
+        } else {
+            HardenedContainerConfig::minimal_sandbox(container_id, args)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let cfg = HardenedContainerConfig::minimal_sandbox(container_id, args);
+        let spec = compile_hardened_oci_spec(&cfg)?;
+        let cbpf = validate_and_compile_oci_spec(&spec, OciAdmissionProfile::HardenedSandbox)?;
+        while self.specs.len() >= MAX_CACHED_SPECS {
+            if self.evict_lru().is_none() {
+                break;
             }
         }
+        let key = policy_sha384.to_owned();
+        self.order.push_back(key.clone());
+        let entry = self.specs.entry(key).or_insert((spec, cbpf));
+        Ok(&entry.0)
     }
 }
 
@@ -450,11 +508,13 @@ pub fn write_frame<W: Write>(w: &mut W, op: u8, payload: &[u8]) -> std::io::Resu
             "CKXZ payload exceeds MAX_FRAME_BYTES",
         ));
     }
+    let payload_len = u32::try_from(payload.len())
+        .map_err(|_| std::io::Error::new(ErrorKind::InvalidInput, "CKXZ payload exceeds u32"))?;
     let mut hdr = [0u8; 11];
     hdr[0..4].copy_from_slice(&ZYGOTE_FRAME_MAGIC);
     hdr[4..6].copy_from_slice(&ZYGOTE_PROTOCOL_VERSION.to_be_bytes());
     hdr[6] = op;
-    hdr[7..11].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+    hdr[7..11].copy_from_slice(&payload_len.to_be_bytes());
     w.write_all(&hdr)?;
     w.write_all(payload)?;
     w.flush()
@@ -477,7 +537,8 @@ pub fn read_frame<R: Read>(r: &mut R) -> std::io::Result<(u8, Vec<u8>)> {
             "unsupported CKXZ version",
         ));
     }
-    let len = u32::from_be_bytes([hdr[7], hdr[8], hdr[9], hdr[10]]) as usize;
+    let len = usize::try_from(u32::from_be_bytes([hdr[7], hdr[8], hdr[9], hdr[10]]))
+        .map_err(|_| std::io::Error::new(ErrorKind::InvalidData, "CKXZ frame length overflow"))?;
     if len > MAX_FRAME_BYTES {
         return Err(std::io::Error::new(
             ErrorKind::InvalidData,
@@ -487,6 +548,28 @@ pub fn read_frame<R: Read>(r: &mut R) -> std::io::Result<(u8, Vec<u8>)> {
     let mut payload = vec![0u8; len];
     r.read_exact(&mut payload)?;
     Ok((hdr[6], payload))
+}
+
+const UNIX_ENFILE: i32 = 23;
+const UNIX_EMFILE: i32 = 24;
+const MAX_ACCEPT_TRANSIENT_RETRIES: u32 = 32;
+
+fn is_transient_accept_error(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        ErrorKind::Interrupted | ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset
+    ) || matches!(err.raw_os_error(), Some(UNIX_EMFILE) | Some(UNIX_ENFILE))
+}
+
+fn cleanup_stage_dir(dir: &Path) {
+    if let Err(e) = std::fs::remove_dir_all(dir)
+        && e.kind() != ErrorKind::NotFound
+    {
+        eprintln!(
+            "ckx-zygote: failed cleaning stage dir '{}': {e}",
+            dir.display()
+        );
+    }
 }
 
 struct ZygoteEngineState {
@@ -521,21 +604,16 @@ impl ZygoteServer {
 
         let path = sock_path.as_ref().to_path_buf();
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let stage_dir = parent.join(format!(
-            ".ckx-zygote-stage-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
+        static STAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stage_seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stage_dir = parent.join(format!(".z-{}-{stage_seq}", std::process::id()));
         std::fs::create_dir(&stage_dir)?;
         std::fs::set_permissions(&stage_dir, std::fs::Permissions::from_mode(0o700))?;
-        let stage_sock = stage_dir.join("bind.sock");
+        let stage_sock = stage_dir.join("b.sock");
         let listener = match UnixListener::bind(&stage_sock) {
             Ok(l) => l,
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&stage_dir);
+                cleanup_stage_dir(&stage_dir);
                 return Err(e);
             }
         };
@@ -543,16 +621,29 @@ impl ZygoteServer {
             std::fs::set_permissions(&stage_sock, std::fs::Permissions::from_mode(0o600))
         {
             drop(listener);
-            let _ = std::fs::remove_dir_all(&stage_dir);
+            cleanup_stage_dir(&stage_dir);
             return Err(e);
         }
-        let _ = std::fs::remove_file(&path);
+        if let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != ErrorKind::NotFound
+        {
+            drop(listener);
+            cleanup_stage_dir(&stage_dir);
+            return Err(e);
+        }
         if let Err(e) = std::fs::rename(&stage_sock, &path) {
             drop(listener);
-            let _ = std::fs::remove_dir_all(&stage_dir);
+            cleanup_stage_dir(&stage_dir);
             return Err(e);
         }
-        let _ = std::fs::remove_dir(&stage_dir);
+        if let Err(e) = std::fs::remove_dir(&stage_dir)
+            && e.kind() != ErrorKind::NotFound
+        {
+            eprintln!(
+                "ckx-zygote: failed removing empty stage dir '{}': {e}",
+                stage_dir.display()
+            );
+        }
         listener.set_nonblocking(true)?;
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -565,18 +656,46 @@ impl ZygoteServer {
         let state_bg = Arc::clone(&state);
 
         let handle = thread::spawn(move || {
+            let mut transient_failures: u32 = 0;
             while !stop_bg.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                        let _ = handle_uds_client(&mut stream, &state_bg);
+                        transient_failures = 0;
+                        if let Err(e) = stream.set_nonblocking(false) {
+                            eprintln!("ckx-zygote: failed clearing nonblocking flag: {e}");
+                            continue;
+                        }
+                        if let Err(e) = stream.set_read_timeout(Some(Duration::from_secs(5))) {
+                            eprintln!("ckx-zygote: failed setting read timeout: {e}");
+                            continue;
+                        }
+                        if let Err(e) = stream.set_write_timeout(Some(Duration::from_secs(5))) {
+                            eprintln!("ckx-zygote: failed setting write timeout: {e}");
+                            continue;
+                        }
+                        if let Err(e) = handle_uds_client(&mut stream, &state_bg) {
+                            eprintln!("ckx-zygote: client handler error: {e}");
+                        }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
                     }
-                    Err(_) => break,
+                    Err(e) if is_transient_accept_error(&e) => {
+                        transient_failures = transient_failures.saturating_add(1);
+                        if transient_failures > MAX_ACCEPT_TRANSIENT_RETRIES {
+                            eprintln!(
+                                "ckx-zygote: accept exceeded transient retry budget ({MAX_ACCEPT_TRANSIENT_RETRIES}): {e}"
+                            );
+                            break;
+                        }
+                        let shift = transient_failures.saturating_sub(1).min(5);
+                        let backoff_ms = (5u64.saturating_mul(1u64 << shift)).min(100);
+                        thread::sleep(Duration::from_millis(backoff_ms));
+                    }
+                    Err(e) => {
+                        eprintln!("ckx-zygote: fatal listener accept error: {e}");
+                        break;
+                    }
                 }
             }
         });
@@ -590,32 +709,51 @@ impl ZygoteServer {
     }
 
     /// Returns `(hits, misses)` for compiled hardened OCI specs keyed by SHA-384 policy digest.
+    /// Fails closed by returning `(0, 0)` if the internal state mutex is poisoned.
     #[must_use]
     pub fn spec_cache_stats(&self) -> (usize, usize) {
-        let st = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok(st) = self.state.lock() else {
+            eprintln!("ckx-zygote: spec_cache_stats state mutex poisoned");
+            return (0, 0);
+        };
         (st.spec_cache.hits, st.spec_cache.misses)
+    }
+
+    fn stop_and_cleanup(&mut self) -> Result<(), String> {
+        self.stop.store(true, Ordering::SeqCst);
+        let mut join_err = None;
+        if let Some(h) = self.handle.take()
+            && h.join().is_err()
+        {
+            join_err = Some("listener thread panicked during shutdown".to_owned());
+        }
+        if let Err(e) = std::fs::remove_file(&self.sock_path)
+            && e.kind() != ErrorKind::NotFound
+        {
+            eprintln!(
+                "ckx-zygote: failed removing socket '{}': {e}",
+                self.sock_path.display()
+            );
+        }
+        if let Some(msg) = join_err {
+            return Err(msg);
+        }
+        Ok(())
     }
 
     /// Gracefully stops the listener thread and removes the UDS socket file.
     pub fn shutdown(mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if let Err(e) = self.stop_and_cleanup() {
+            eprintln!("ckx-zygote: shutdown error: {e}");
         }
-        let _ = std::fs::remove_file(&self.sock_path);
     }
 }
 
 impl Drop for ZygoteServer {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if let Err(e) = self.stop_and_cleanup() {
+            eprintln!("ckx-zygote: drop cleanup error: {e}");
         }
-        let _ = std::fs::remove_file(&self.sock_path);
     }
 }
 
@@ -627,11 +765,14 @@ fn handle_uds_client(
     let Some(op) = ZygoteOp::from_u8(op_byte) else {
         return write_frame(stream, 0xff, b"ERR:unknown op");
     };
-    let body = String::from_utf8_lossy(&payload);
+    let Ok(body) = std::str::from_utf8(&payload) else {
+        return write_frame(stream, 0xff, b"ERR:invalid UTF-8 payload");
+    };
 
-    let mut st = state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Ok(mut st) = state.lock() else {
+        let _ = write_frame(stream, 0xff, b"ERR:internal state lock poisoned");
+        return Err(std::io::Error::other("zygote state mutex poisoned"));
+    };
     match op {
         ZygoteOp::ProbeCapabilities => {
             let resp = format!(
@@ -653,6 +794,11 @@ fn handle_uds_client(
             };
             if let Err(e) = env.validate(&st.caps) {
                 return write_frame(stream, 0xff, format!("ERR:{e}").as_bytes());
+            }
+            if let Some(existing) = st.containers.get(parts[0])
+                && existing.state != ContainerState::Stopped
+            {
+                return write_frame(stream, 0xff, b"ERR:duplicate active container_id");
             }
             let syscall_rules_count = match st.spec_cache.get_or_compile(parts[2], parts[0]) {
                 Ok(spec) => spec
@@ -682,6 +828,8 @@ fn handle_uds_client(
             let resp = format!("OK:RUNNING:seccomp_rules={syscall_rules_count}");
             write_frame(stream, op_byte, resp.as_bytes())
         }
+        // Both WaitContainer and KillContainer transition an active instance to Stopped.
+        // Calling WaitContainer after KillContainer fails closed with Stopped -> Stopped.
         ZygoteOp::WaitContainer | ZygoteOp::KillContainer => {
             let cid = body.trim();
             if let Err(e) = validate_oci_container_id(cid) {
@@ -696,6 +844,10 @@ fn handle_uds_client(
             write_frame(stream, op_byte, b"OK:STOPPED:0")
         }
         ZygoteOp::CleanupMounts => {
+            let cid = body.trim();
+            if let Err(e) = validate_oci_container_id(cid) {
+                return write_frame(stream, 0xff, format!("ERR:{e}").as_bytes());
+            }
             let stats = teardown_mounts(4, true, |idx, attempt| {
                 if idx == 0 && attempt < 3 {
                     UnmountAttempt::Busy
@@ -762,6 +914,7 @@ mod tests {
         assert!(verify_uid_map_not_host_root("0 0 4294967295\n").is_err());
         assert!(verify_uid_map_not_host_root("").is_err());
         assert!(verify_uid_map_not_host_root("0 100000 0").is_err());
+        assert!(verify_uid_map_not_host_root("0 4294967295 10").is_err());
         assert!(verify_uid_map_not_host_root("not a valid uid map").is_err());
 
         assert!(verify_peer_uid_policy(1000, &[]).is_ok());
@@ -836,6 +989,31 @@ mod tests {
         assert!(compile_oci_seccomp_cbpf(&unknown_syscall).is_err());
     }
 
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_unique_temp_dir(tag: &str) -> TempDirGuard {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        // Keep Unix domain socket path well below macOS SUN_LEN (104 bytes).
+        let base = if std::env::temp_dir().as_os_str().len() <= 16 {
+            std::env::temp_dir()
+        } else {
+            PathBuf::from("/tmp")
+        };
+        let dir = base.join(format!("z-{tag}-{}-{nanos:x}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDirGuard(dir)
+    }
+
     #[test]
     fn uds_socket_is_owner_only_0600() {
         use std::os::unix::fs::PermissionsExt;
@@ -849,8 +1027,8 @@ mod tests {
             pidfd_get_info: true,
             fsopen_proc: true,
         };
-        let sock =
-            std::env::temp_dir().join(format!("ckx-zygote-perm-test-{}.sock", std::process::id()));
+        let dir = make_unique_temp_dir("perm");
+        let sock = dir.0.join("s.sock");
         let srv = ZygoteServer::start(&sock, caps).unwrap();
         let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
@@ -858,7 +1036,7 @@ mod tests {
     }
 
     #[test]
-    fn spec_cache_enforces_upper_bound() {
+    fn spec_cache_enforces_upper_bound_with_lru_eviction() {
         assert_eq!(MAX_CACHED_SPECS, 256);
         let mut cache = HardenedSpecCache::default();
         let spec_json = serde_json::json!({
@@ -874,12 +1052,46 @@ mod tests {
         .to_string();
         let dummy_spec: Spec = serde_json::from_str(&spec_json).unwrap();
         for i in 0..MAX_CACHED_SPECS {
-            cache
-                .specs
-                .insert(format!("key-{i:04}"), (dummy_spec.clone(), Vec::new()));
+            let key = format!("key-{i:04}");
+            cache.order.push_back(key.clone());
+            cache.specs.insert(key, (dummy_spec.clone(), Vec::new()));
         }
-        let err = cache.get_or_compile("overflow-key", "step-overflow");
-        assert!(matches!(err, Err(ZygoteError::InvalidEnvelope(_))));
+        assert_eq!(cache.len(), MAX_CACHED_SPECS);
+        let added = cache.get_or_compile("overflow-key", "step-overflow");
+        assert!(added.is_ok());
+        assert_eq!(cache.len(), MAX_CACHED_SPECS);
+        assert!(!cache.specs.contains_key("key-0000"));
+        assert!(cache.specs.contains_key("overflow-key"));
+    }
+
+    #[test]
+    fn fsm_allows_creating_to_stopped_and_validates_error_source_and_controls() {
+        use std::error::Error;
+
+        let mut inst = ContainerInstance::new("c1", "/sys/fs/cgroup/c1");
+        assert!(inst.transition(ContainerState::Stopped).is_ok());
+        assert!(inst.transition(ContainerState::Stopped).is_err());
+
+        let err =
+            ZygoteError::Libcontainer(LibcontainerAdapterError::InvalidOciSpec("bad".to_owned()));
+        assert!(err.source().is_some());
+
+        let caps = KernelCapabilities {
+            openat2: true,
+            clone3_into_cgroup: true,
+            open_tree_namespace: true,
+            fsmount_namespace: true,
+            close_range: true,
+            pidfd_get_info: true,
+            fsopen_proc: true,
+        };
+        let ctrl_env = SpawnEnvelope {
+            container_id: "step-01".to_owned(),
+            cgroup_v2_path: "/sys/fs/cgroup/bad\nline".to_owned(),
+            seccomp_policy_sha384: "a".repeat(96),
+            fd_count: 5,
+        };
+        assert!(ctrl_env.validate(&caps).is_err());
     }
 
     #[test]

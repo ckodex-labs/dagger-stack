@@ -2,7 +2,8 @@
 //! Bounded HTTP/1.1 GraphQL wire codecs and transports for `http://127.0.0.1`
 //! (`dagger api with-session`) and `unix://` domain sockets.
 
-use std::io::{Read, Write};
+use std::fmt::Write as _;
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -13,8 +14,84 @@ use std::time::Duration;
 
 use libdagger_domain::DomainError;
 
+/// Hard upper bound on HTTP response header blocks (64 KiB).
+pub const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+
 /// Hard upper bound on HTTP response payloads (64 MiB).
 pub const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Returns `true` when `s` contains CR, LF, or NUL bytes.
+#[must_use]
+pub(crate) fn has_crlf_or_nul(s: &str) -> bool {
+    s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+}
+
+/// Parses an HTTP `Content-Length` header value strictly as ASCII digits only.
+pub(crate) fn parse_content_length_digits(raw: &str) -> Result<usize, DomainError> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(DomainError::Io(format!(
+            "invalid Content-Length header '{raw}'"
+        )));
+    }
+    raw.parse::<usize>()
+        .map_err(|_| DomainError::Io(format!("invalid Content-Length header '{raw}'")))
+}
+
+/// Splits an IPv4, hostname, or bracketed IPv6 authority into `(host, port)`.
+/// Rejects empty values, CR/LF/NUL, embedded `@` userinfo, and invalid ports.
+pub(crate) fn split_host_and_port(
+    authority: &str,
+    default_port: u16,
+) -> Result<(String, u16), DomainError> {
+    if authority.is_empty() || has_crlf_or_nul(authority) {
+        return Err(DomainError::InvalidArgument(
+            "authority is empty or contains control characters".to_string(),
+        ));
+    }
+    if authority.contains('@') {
+        return Err(DomainError::CryptoPolicyViolation(
+            "embedded credentials in URL authority are forbidden".to_string(),
+        ));
+    }
+    if authority.starts_with('[') {
+        let Some(end) = authority.find(']') else {
+            return Err(DomainError::InvalidArgument(
+                "unterminated IPv6 literal in URL authority".to_string(),
+            ));
+        };
+        let host = authority[..=end].to_string();
+        if host.len() <= 2 {
+            return Err(DomainError::InvalidArgument(
+                "empty IPv6 literal in URL authority".to_string(),
+            ));
+        }
+        let rest = &authority[end + 1..];
+        let port = if rest.is_empty() {
+            default_port
+        } else if let Some(p) = rest.strip_prefix(':') {
+            p.parse::<u16>()
+                .map_err(|_| DomainError::InvalidArgument(format!("invalid port '{p}'")))?
+        } else {
+            return Err(DomainError::InvalidArgument(
+                "malformed IPv6 authority".to_string(),
+            ));
+        };
+        return Ok((host, port));
+    }
+    if let Some((h, p)) = authority.rsplit_once(':') {
+        if h.is_empty() || h.contains(':') {
+            return Err(DomainError::InvalidArgument(format!(
+                "invalid host in authority '{authority}'"
+            )));
+        }
+        let port = p
+            .parse::<u16>()
+            .map_err(|_| DomainError::InvalidArgument(format!("invalid port '{p}'")))?;
+        Ok((h.to_string(), port))
+    } else {
+        Ok((authority.to_string(), default_port))
+    }
+}
 
 /// Default read/write timeout for long-running Dagger DAG executions (1 hour).
 pub const DEFAULT_SESSION_TIMEOUT_SECS: u64 = 3600;
@@ -123,7 +200,7 @@ pub struct WireScopeHeaders {
 }
 
 fn header_safe(s: &str) -> bool {
-    !s.is_empty() && !s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+    !s.is_empty() && !has_crlf_or_nul(s)
 }
 
 /// Formats an HTTP/1.1 GraphQL `POST` wire request with optional `WireScopeHeaders`.
@@ -181,6 +258,11 @@ pub fn execute_http1_graphql_scoped<S: Read + Write>(
     scope_headers: &WireScopeHeaders,
     cancel_flag: Option<&Arc<AtomicBool>>,
 ) -> Result<String, DomainError> {
+    if has_crlf_or_nul(host_header) || has_crlf_or_nul(path) || has_crlf_or_nul(session_token) {
+        return Err(DomainError::InvalidArgument(
+            "HTTP request metadata contains CRLF or NUL".to_string(),
+        ));
+    }
     if scope_headers.deadline_remaining_ms == 0 {
         return Err(DomainError::Cancelled);
     }
@@ -211,6 +293,9 @@ fn json_escape_string(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(&mut out, "\\u{:04x}", u32::from(c));
+            }
             c => out.push(c),
         }
     }
@@ -220,6 +305,13 @@ fn json_escape_string(s: &str) -> String {
 
 /// Decodes an RFC 9112 `Transfer-Encoding: chunked` body.
 pub fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>, DomainError> {
+    decode_chunked_body_bounded(raw, MAX_HTTP_RESPONSE_BYTES)
+}
+
+pub(crate) fn decode_chunked_body_bounded(
+    raw: &[u8],
+    max_bytes: usize,
+) -> Result<Vec<u8>, DomainError> {
     let mut out = Vec::new();
     let mut pos = 0usize;
 
@@ -247,12 +339,17 @@ pub fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>, DomainError> {
                 "truncated HTTP chunked body: missing terminating CRLF after 0-chunk".to_string(),
             ));
         }
-        if out.len().saturating_add(chunk_len) > MAX_HTTP_RESPONSE_BYTES {
+        if out.len().saturating_add(chunk_len) > max_bytes {
             return Err(DomainError::Io(
-                "chunked HTTP response exceeds MAX_HTTP_RESPONSE_BYTES".to_string(),
+                "chunked HTTP response exceeds maximum allowed bytes".to_string(),
             ));
         }
-        if pos.saturating_add(chunk_len + 2) > raw.len() {
+        let Some(chunk_end) = pos.checked_add(chunk_len).and_then(|v| v.checked_add(2)) else {
+            return Err(DomainError::Io(
+                "chunked HTTP chunk length overflow".to_string(),
+            ));
+        };
+        if chunk_end > raw.len() {
             return Err(DomainError::Io(
                 "truncated HTTP chunked body before trailing CRLF".to_string(),
             ));
@@ -274,6 +371,35 @@ pub(crate) fn send_and_read_http1_response<S: Read + Write>(
     raw_request: &[u8],
     cancel_flag: Option<&Arc<AtomicBool>>,
 ) -> Result<(u16, String), DomainError> {
+    send_and_read_http1_response_bounded(stream, raw_request, cancel_flag, MAX_HTTP_RESPONSE_BYTES)
+}
+
+/// Rejects any bare `\r` (not immediately followed by `\n`) or bare `\n` (not immediately
+/// preceded by `\r`) in an HTTP/1.x header block before splitting on CRLF.
+pub(crate) fn reject_bare_cr_or_lf(head: &[u8]) -> Result<(), DomainError> {
+    for (i, &b) in head.iter().enumerate() {
+        if b == b'\r' && head.get(i + 1) != Some(&b'\n') {
+            return Err(DomainError::Io(
+                "HTTP response headers contain bare CR".to_string(),
+            ));
+        }
+        if b == b'\n' && (i == 0 || head[i - 1] != b'\r') {
+            return Err(DomainError::Io(
+                "HTTP response headers contain bare LF".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Sends an HTTP/1.1 request with strict RFC 9112 framing, cancellation checks, `EINTR`
+/// retries, and an explicit body byte limit.
+pub(crate) fn send_and_read_http1_response_bounded<S: Read + Write>(
+    stream: &mut S,
+    raw_request: &[u8],
+    cancel_flag: Option<&Arc<AtomicBool>>,
+    max_body_bytes: usize,
+) -> Result<(u16, String), DomainError> {
     if let Some(flag) = cancel_flag
         && flag.load(Ordering::SeqCst)
     {
@@ -287,24 +413,38 @@ pub(crate) fn send_and_read_http1_response<S: Read + Write>(
         .flush()
         .map_err(|e| DomainError::Io(format!("HTTP flush failed: {e}")))?;
 
+    let max_total = max_body_bytes.saturating_add(MAX_HTTP_HEADER_BYTES);
     let mut raw_resp = Vec::new();
     let mut buf = [0u8; 8192];
+    let mut saw_header_end = false;
     loop {
+        if let Some(flag) = cancel_flag
+            && flag.load(Ordering::SeqCst)
+        {
+            return Err(DomainError::Cancelled);
+        }
         match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                if raw_resp.len().saturating_add(n) > MAX_HTTP_RESPONSE_BYTES {
+                if raw_resp.len().saturating_add(n) > max_total {
                     return Err(DomainError::Io(
-                        "HTTP response exceeded MAX_HTTP_RESPONSE_BYTES".to_string(),
+                        "HTTP response exceeded maximum allowed bytes".to_string(),
                     ));
                 }
                 raw_resp.extend_from_slice(&buf[..n]);
+                if !saw_header_end {
+                    if raw_resp.windows(4).any(|w| w == b"\r\n\r\n") {
+                        saw_header_end = true;
+                    } else if raw_resp.len() > MAX_HTTP_HEADER_BYTES {
+                        return Err(DomainError::Io(
+                            "HTTP response headers exceeded MAX_HTTP_HEADER_BYTES".to_string(),
+                        ));
+                    }
+                }
             }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             // TLS servers frequently close cleanly after sending JSON body without close_notify on short streams
-            Err(e)
-                if e.kind() == std::io::ErrorKind::UnexpectedEof
-                    && raw_resp.windows(4).any(|w| w == b"\r\n\r\n") =>
-            {
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof && saw_header_end => {
                 break;
             }
             Err(e) => {
@@ -322,34 +462,87 @@ pub(crate) fn send_and_read_http1_response<S: Read + Write>(
     let Some(header_end) = raw_resp.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err(DomainError::Io("malformed HTTP response".to_string()));
     };
+    if header_end > MAX_HTTP_HEADER_BYTES {
+        return Err(DomainError::Io(
+            "HTTP response headers exceeded MAX_HTTP_HEADER_BYTES".to_string(),
+        ));
+    }
+    reject_bare_cr_or_lf(&raw_resp[..header_end])?;
     let head = std::str::from_utf8(&raw_resp[..header_end])
         .map_err(|e| DomainError::Io(format!("invalid UTF-8 HTTP response headers: {e}")))?;
     let raw_body = &raw_resp[header_end + 4..];
 
-    let status_line = head.lines().next().unwrap_or("");
-    let status_code: u16 = status_line
+    let mut lines = head.split("\r\n");
+    let status_line = lines
+        .next()
+        .ok_or_else(|| DomainError::Io("empty HTTP response status line".to_string()))?;
+    if !(status_line.starts_with("HTTP/1.1 ") || status_line.starts_with("HTTP/1.0 ")) {
+        return Err(DomainError::Io(format!(
+            "unsupported or invalid HTTP version in status line '{status_line}'"
+        )));
+    }
+    let status_code = status_line
         .split_whitespace()
         .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
+        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<u16>().ok())
+        .filter(|c| (100..600).contains(c))
+        .ok_or_else(|| DomainError::Io(format!("invalid HTTP status line '{status_line}'")))?;
 
     let mut is_chunked = false;
+    let mut transfer_encoding_seen = false;
     let mut content_length: Option<usize> = None;
-    for line in head.lines().skip(1) {
-        if let Some((name, val)) = line.split_once(':') {
-            let lower = name.trim().to_ascii_lowercase();
-            let v = val.trim();
-            if lower == "transfer-encoding" && v.to_ascii_lowercase().contains("chunked") {
-                is_chunked = true;
-            } else if lower == "content-length" {
-                content_length = v.parse::<usize>().ok();
-            }
+    for line in lines {
+        if line.is_empty() {
+            continue;
         }
+        let Some((name, val)) = line.split_once(':') else {
+            return Err(DomainError::Io(format!(
+                "malformed HTTP header line '{line}'"
+            )));
+        };
+        let lower = name.trim().to_ascii_lowercase();
+        let v = val.trim();
+        if lower == "transfer-encoding" {
+            if transfer_encoding_seen {
+                return Err(DomainError::Io(
+                    "duplicate Transfer-Encoding headers".to_string(),
+                ));
+            }
+            transfer_encoding_seen = true;
+            if v.eq_ignore_ascii_case("chunked") {
+                is_chunked = true;
+            } else {
+                return Err(DomainError::Io(format!(
+                    "unsupported Transfer-Encoding '{v}'"
+                )));
+            }
+        } else if lower == "content-length" {
+            let parsed = parse_content_length_digits(v)?;
+            if let Some(prev) = content_length
+                && prev != parsed
+            {
+                return Err(DomainError::Io(
+                    "conflicting duplicate Content-Length headers".to_string(),
+                ));
+            }
+            content_length = Some(parsed);
+        }
+    }
+    if transfer_encoding_seen && content_length.is_some() {
+        return Err(DomainError::Io(
+            "ambiguous HTTP response with both Transfer-Encoding and Content-Length".to_string(),
+        ));
     }
 
     let decoded_body = if is_chunked {
-        decode_chunked_body(raw_body)?
+        decode_chunked_body_bounded(raw_body, max_body_bytes)?
     } else if let Some(len) = content_length {
+        if len > max_body_bytes {
+            return Err(DomainError::Io(
+                "HTTP Content-Length exceeds maximum allowed bytes".to_string(),
+            ));
+        }
         if raw_body.len() < len {
             return Err(DomainError::Io(format!(
                 "truncated HTTP body: expected {len} bytes, got {}",
@@ -358,6 +551,11 @@ pub(crate) fn send_and_read_http1_response<S: Read + Write>(
         }
         raw_body[..len].to_vec()
     } else {
+        if raw_body.len() > max_body_bytes {
+            return Err(DomainError::Io(
+                "HTTP response body exceeds maximum allowed bytes".to_string(),
+            ));
+        }
         raw_body.to_vec()
     };
 
@@ -384,7 +582,7 @@ pub fn format_http1_graphql_request(
         format!("Authorization: Basic {auth_b64}\r\n")
     };
     let trace_hdr = match traceparent {
-        Some(tp) if !tp.trim().is_empty() && !tp.contains('\r') && !tp.contains('\n') => {
+        Some(tp) if header_safe(tp.trim()) => {
             format!("traceparent: {}\r\n", tp.trim())
         }
         _ => String::new(),
@@ -405,6 +603,11 @@ pub fn execute_http1_graphql<S: Read + Write>(
     graphql_query: &str,
     cancel_flag: Option<&Arc<AtomicBool>>,
 ) -> Result<String, DomainError> {
+    if has_crlf_or_nul(host_header) || has_crlf_or_nul(path) || has_crlf_or_nul(session_token) {
+        return Err(DomainError::InvalidArgument(
+            "HTTP request metadata contains CRLF or NUL".to_string(),
+        ));
+    }
     let tp = std::env::var("TRACEPARENT").ok();
     let req = format_http1_graphql_request(
         host_header,
@@ -434,6 +637,12 @@ pub struct LoopbackSessionClient {
 
 impl LoopbackSessionClient {
     pub fn from_http_uri(uri: &str, session_token: impl Into<String>) -> Result<Self, DomainError> {
+        let token = session_token.into();
+        if has_crlf_or_nul(uri) || has_crlf_or_nul(&token) {
+            return Err(DomainError::InvalidArgument(
+                "HTTP URI or session token contains CRLF or NUL".to_string(),
+            ));
+        }
         let rest = uri.strip_prefix("http://").ok_or_else(|| {
             DomainError::InvalidArgument(format!("expected http:// URI, got {uri}"))
         })?;
@@ -441,19 +650,26 @@ impl LoopbackSessionClient {
             Some(idx) => (&rest[..idx], &rest[idx..]),
             None => (rest, "/query"),
         };
-        if !(host_port.starts_with("127.0.0.1:") || host_port.starts_with("localhost:")) {
+        let (host, port) = split_host_and_port(host_port, 0)?;
+        if port == 0 {
+            return Err(DomainError::InvalidArgument(format!(
+                "loopback http:// URI requires explicit non-zero port, got {host_port}"
+            )));
+        }
+        let norm_host = host.trim_start_matches('[').trim_end_matches(']');
+        if !(norm_host == "127.0.0.1" || norm_host == "localhost" || norm_host == "::1") {
             return Err(DomainError::CryptoPolicyViolation(format!(
                 "plaintext http:// allowed only on loopback session, got {host_port}"
             )));
         }
         Ok(Self {
-            host_port: host_port.to_string(),
+            host_port: format!("{host}:{port}"),
             path: if path.is_empty() {
                 "/query".to_string()
             } else {
                 path.to_string()
             },
-            session_token: session_token.into(),
+            session_token: token,
             timeout: resolve_session_timeout(),
         })
     }
@@ -536,6 +752,12 @@ pub struct UnixSessionClient {
 
 impl UnixSessionClient {
     pub fn from_unix_uri(uri: &str, session_token: impl Into<String>) -> Result<Self, DomainError> {
+        let token = session_token.into();
+        if has_crlf_or_nul(uri) || has_crlf_or_nul(&token) {
+            return Err(DomainError::InvalidArgument(
+                "unix:// URI or session token contains CRLF or NUL".to_string(),
+            ));
+        }
         let sock_raw = uri.strip_prefix("unix://").ok_or_else(|| {
             DomainError::InvalidArgument(format!("expected unix:// URI, got {uri}"))
         })?;
@@ -548,7 +770,7 @@ impl UnixSessionClient {
         Ok(Self {
             socket_path: PathBuf::from(sock_path),
             path: "/query".to_string(),
-            session_token: session_token.into(),
+            session_token: token,
             timeout: resolve_session_timeout(),
         })
     }
@@ -693,6 +915,38 @@ mod tests {
         assert!(!injected.contains("X-Evil"));
     }
 
+    fn drain_http_request<S: Read>(stream: &mut S) -> String {
+        let mut req_buf = Vec::new();
+        let mut tmp = [0u8; 2048];
+        let header_end = loop {
+            let n = match stream.read(&mut tmp) {
+                Ok(n) => n,
+                Err(_) => return String::from_utf8_lossy(&req_buf).to_string(),
+            };
+            if n == 0 {
+                return String::from_utf8_lossy(&req_buf).to_string();
+            }
+            req_buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let head = String::from_utf8_lossy(&req_buf[..header_end]).to_string();
+        let cl = head
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+            .and_then(|l| l.split_once(':'))
+            .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        while req_buf.len().saturating_sub(header_end) < cl {
+            match stream.read(&mut tmp) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => req_buf.extend_from_slice(&tmp[..n]),
+            }
+        }
+        String::from_utf8_lossy(&req_buf).to_string()
+    }
+
     #[test]
     fn loopback_session_client_roundtrip_chunked_and_cancellation() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -700,16 +954,7 @@ mod tests {
 
         let handle = thread::spawn(move || {
             let (mut sock, _) = listener.accept().unwrap();
-            let mut req_buf = Vec::new();
-            let mut tmp = [0u8; 2048];
-            while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                let n = sock.read(&mut tmp).unwrap();
-                if n == 0 {
-                    break;
-                }
-                req_buf.extend_from_slice(&tmp[..n]);
-            }
-            let req = String::from_utf8_lossy(&req_buf).to_string();
+            let req = drain_http_request(&mut sock);
             assert!(req.contains("POST /query HTTP/1.1"), "got req={req:?}");
             assert!(req.contains("Authorization: Basic dG9rZW4tMTIzOg=="));
             let chunk_body = "1d\r\n{\"data\":{\"version\":\"v1.0.0\"}}\r\n0\r\n\r\n";
@@ -717,6 +962,10 @@ mod tests {
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{chunk_body}"
             );
             sock.write_all(resp.as_bytes()).unwrap();
+            let _ = sock.flush();
+            let _ = sock.shutdown(std::net::Shutdown::Write);
+            let mut drain = [0u8; 256];
+            let _ = sock.read(&mut drain);
         });
 
         let client =
@@ -738,6 +987,134 @@ mod tests {
             LoopbackSessionClient::from_http_uri("http://10.0.0.9:8080/query", "tok"),
             Err(DomainError::CryptoPolicyViolation(_))
         ));
+        assert!(
+            LoopbackSessionClient::from_http_uri("http://127.0.0.1:8080/q\r\n", "tok").is_err()
+        );
+        assert!(LoopbackSessionClient::from_http_uri("http://127.0.0.1:8080/q", "tok\0").is_err());
+        assert!(json_escape_string("a\x01b").contains("\\u0001"));
+    }
+
+    #[test]
+    fn http1_framing_rejects_smuggling_and_duplicate_content_length() {
+        let cases = [
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nabc",
+            "HTTP/1.1 200 OK\r\nContent-Length: bad\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: +2\r\n\r\nok",
+            "HTTP/2 200 OK\r\nContent-Length: 2\r\n\r\nok",
+            "EVIL/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n",
+        ];
+        for raw in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let payload = raw.to_string();
+            let h = thread::spawn(move || {
+                let (mut sock, _) = listener.accept().unwrap();
+                let _ = drain_http_request(&mut sock);
+                let _ = sock.write_all(payload.as_bytes());
+                let _ = sock.flush();
+                let _ = sock.shutdown(std::net::Shutdown::Write);
+                let mut drain = [0u8; 64];
+                let _ = sock.read(&mut drain);
+            });
+            let mut cli = TcpStream::connect(addr).unwrap();
+            assert!(
+                send_and_read_http1_response(&mut cli, b"GET / HTTP/1.1\r\n\r\n", None).is_err(),
+                "expected framing error for {raw:?}"
+            );
+            drop(cli);
+            h.join().unwrap();
+        }
+
+        // HTTP/1.0 response with digits-only Content-Length is accepted.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let h = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let _ = drain_http_request(&mut sock);
+            let _ = sock.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            let _ = sock.flush();
+            let _ = sock.shutdown(std::net::Shutdown::Write);
+            let mut drain = [0u8; 64];
+            let _ = sock.read(&mut drain);
+        });
+        let mut cli = TcpStream::connect(addr).unwrap();
+        let (code, body) =
+            send_and_read_http1_response(&mut cli, b"GET / HTTP/1.1\r\n\r\n", None).unwrap();
+        assert_eq!(code, 200);
+        assert_eq!(body, "ok");
+        drop(cli);
+        h.join().unwrap();
+
+        // Scoped GraphQL rejects CRLF/NUL metadata before writing to stream.
+        let hdrs = WireScopeHeaders {
+            traceparent: String::new(),
+            lease_id: "l1".to_string(),
+            deadline_remaining_ms: 1000,
+            lease_token_b64: None,
+        };
+        let mut buf = std::io::Cursor::new(Vec::<u8>::new());
+        for (h_in, p_in, tok_in) in [
+            ("127.0.0.1\r\nX: 1", "/query", "tok"),
+            ("127.0.0.1", "/query\nX: 1", "tok"),
+            ("127.0.0.1", "/query", "tok\0"),
+        ] {
+            assert!(matches!(
+                execute_http1_graphql_scoped(&mut buf, h_in, p_in, tok_in, "{v}", &hdrs, None),
+                Err(DomainError::InvalidArgument(_))
+            ));
+        }
+        assert!(buf.into_inner().is_empty());
+    }
+
+    #[test]
+    fn reject_bare_cr_or_lf_and_bad_http_status_version() {
+        assert!(reject_bare_cr_or_lf(b"HTTP/1.1 200 OK\r\nContent-Length: 0").is_ok());
+        assert!(reject_bare_cr_or_lf(b"HTTP/1.1 200 OK\nContent-Length: 0").is_err());
+        assert!(reject_bare_cr_or_lf(b"HTTP/1.1 200 OK\rContent-Length: 0").is_err());
+        assert!(reject_bare_cr_or_lf(b"\nHTTP/1.1 200 OK").is_err());
+        assert!(reject_bare_cr_or_lf(b"HTTP/1.1 200 OK\r").is_err());
+
+        struct MockStream {
+            resp: Vec<u8>,
+            pos: usize,
+        }
+        impl Read for MockStream {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.pos >= self.resp.len() {
+                    return Ok(0);
+                }
+                let n = std::cmp::min(buf.len(), self.resp.len() - self.pos);
+                buf[..n].copy_from_slice(&self.resp[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+        impl Write for MockStream {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        for bad in [
+            b"HTTP/1.1 200 OK\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\rContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/2.0 200 OK\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 20 OK\r\nContent-Length: 0\r\n\r\n".as_slice(),
+        ] {
+            let mut s = MockStream {
+                resp: bad.to_vec(),
+                pos: 0,
+            };
+            assert!(
+                send_and_read_http1_response_bounded(&mut s, b"GET / HTTP/1.1\r\n\r\n", None, 1024)
+                    .is_err()
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -753,9 +1130,7 @@ mod tests {
 
         let handle = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 2048];
-            let n = stream.read(&mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]);
+            let req = drain_http_request(&mut stream);
             assert!(req.contains("POST /query HTTP/1.1"));
             assert!(req.contains("Host: dagger.local"));
             let body = r#"{"data":{"uds":"unix-ok"}}"#;
@@ -765,6 +1140,10 @@ mod tests {
                 body
             );
             stream.write_all(resp.as_bytes()).unwrap();
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let mut drain = [0u8; 256];
+            let _ = stream.read(&mut drain);
         });
 
         let client = UnixSessionClient::from_unix_uri(

@@ -153,6 +153,7 @@ dependencies = [
  "libdagger-domain",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

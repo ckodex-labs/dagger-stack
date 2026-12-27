@@ -7,12 +7,11 @@
 // becomes a plain Zig struct.
 
 const std = @import("std");
-const qb = @import("querybuilder.zig");
-const gql = @import("core/graphql_client.zig");
-const errs = @import("errors.zig");
+const sdk = @import("sdk_core.zig");
+const qb = sdk.querybuilder;
 
 const Selection = qb.Selection;
-const GraphQLClient = gql.GraphQLClient;
+const GraphQLClient = sdk.GraphQLClient;
 
 // ─────────────────────────── opaque ID scalars ──────────────────────────────
 
@@ -477,12 +476,7 @@ pub const Agent = struct {
 
     pub fn state(self: Agent) !AgentState {
         const cur = try self.selection.select(self.arena, "state");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(AgentState, self.allocator, cur, self.gql);
     }
 
     pub fn @"error"(self: Agent) ![]u8 {
@@ -517,7 +511,7 @@ pub const Agent = struct {
             cur = try cur.argStr(self.arena, "replyTo", replyTo_val);
         }
         if (content) |content_val| {
-            const content_lit = try qb.serializeStringList(self.arena, content_val);
+            const content_lit = try qb.serializeInputList(self.arena, content_val);
             cur = try cur.arg(self.arena, "content", .{ .eager = content_lit });
         }
         return executeScalarString(self.allocator, cur, self.gql);
@@ -592,12 +586,7 @@ pub const AgentMessage = struct {
 
     pub fn delivery(self: AgentMessage) !AgentMessageDelivery {
         const cur = try self.selection.select(self.arena, "delivery");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(AgentMessageDelivery, self.allocator, cur, self.gql);
     }
 
     pub fn ref(self: AgentMessage) ![]u8 {
@@ -629,7 +618,7 @@ pub const Artifact = struct {
 
     pub fn arguments(self: Artifact) ![]FunctionArg {
         const cur = try self.selection.select(self.arena, "arguments");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(FunctionArg, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn description(self: Artifact) ![]u8 {
@@ -680,7 +669,7 @@ pub const Artifact = struct {
             const all_str = if (all_val) "true" else "false";
             cur = try cur.arg(self.arena, "all", .{ .eager = all_str });
         }
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(ArtifactDimensionKey, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn directives(self: Artifact) ![][]u8 {
@@ -713,12 +702,7 @@ pub const ArtifactDimension = struct {
 
     pub fn kind(self: ArtifactDimension) !ArtifactDimensionKind {
         const cur = try self.selection.select(self.arena, "kind");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(ArtifactDimensionKind, self.allocator, cur, self.gql);
     }
 
     pub fn collectionType(self: ArtifactDimension) ![]u8 {
@@ -829,27 +813,27 @@ pub const Artifacts = struct {
 
     pub fn asExpertise(self: Artifacts) ![]Expertise {
         const cur = try self.selection.select(self.arena, "asExpertise");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Expertise, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn asGenerators(self: Artifacts) ![]Generator {
         const cur = try self.selection.select(self.arena, "asGenerators");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Generator, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn asChecks(self: Artifacts) ![]Check {
         const cur = try self.selection.select(self.arena, "asChecks");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Check, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn asChangesets(self: Artifacts) ![]Changeset {
         const cur = try self.selection.select(self.arena, "asChangesets");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Changeset, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn asServices(self: Artifacts) ![]Service {
         const cur = try self.selection.select(self.arena, "asServices");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Service, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn pathDefinitions(self: Artifacts, absolute: ?bool, typeAssertion: ?bool, dimension: ?[]const u8) ![]ArtifactPath {
@@ -865,22 +849,22 @@ pub const Artifacts = struct {
         if (dimension) |dimension_val| {
             cur = try cur.argStr(self.arena, "dimension", dimension_val);
         }
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(ArtifactPath, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn dimensionDefinitions(self: Artifacts) ![]ArtifactDimension {
         const cur = try self.selection.select(self.arena, "dimensionDefinitions");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(ArtifactDimension, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn modules(self: Artifacts) ![]Module {
         const cur = try self.selection.select(self.arena, "modules");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Module, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn types(self: Artifacts) ![]TypeDef {
         const cur = try self.selection.select(self.arena, "types");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(TypeDef, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn filterDirectives(self: Artifacts, directives: []const []const u8, exclude: ?bool) !Artifacts {
@@ -1039,12 +1023,12 @@ pub const Artifacts = struct {
     pub fn dimensionItems(self: Artifacts, dimension: []const u8) ![]Artifact {
         var cur = try self.selection.select(self.arena, "dimensionItems");
         cur = try cur.argStr(self.arena, "dimension", dimension);
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Artifact, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn items(self: Artifacts) ![]Artifact {
         const cur = try self.selection.select(self.arena, "items");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Artifact, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn one(self: Artifacts) !Artifact {
@@ -1157,7 +1141,7 @@ pub const Changeset = struct {
 
     pub fn diffStats(self: Changeset) ![]DiffStat {
         const cur = try self.selection.select(self.arena, "diffStats");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(DiffStat, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn withChangeset(self: Changeset, changes: []const u8, onConflict: ?ChangesetMergeConflict) !Changeset {
@@ -1365,7 +1349,7 @@ pub const Command = struct {
 
     pub fn env(self: Command) ![]EnvVariable {
         const cur = try self.selection.select(self.arena, "env");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(EnvVariable, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn workdir(self: Command) ![]u8 {
@@ -1542,7 +1526,7 @@ pub const Container = struct {
 
     pub fn envVariables(self: Container) ![]EnvVariable {
         const cur = try self.selection.select(self.arena, "envVariables");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(EnvVariable, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn envVariable(self: Container, name: []const u8) ![]u8 {
@@ -1655,7 +1639,7 @@ pub const Container = struct {
 
     pub fn labels(self: Container) ![]Label {
         const cur = try self.selection.select(self.arena, "labels");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Label, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn withoutLabel(self: Container, name: []const u8) !Container {
@@ -2571,7 +2555,7 @@ pub const Container = struct {
 
     pub fn exposedPorts(self: Container) ![]Port {
         const cur = try self.selection.select(self.arena, "exposedPorts");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Port, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn withServiceBinding(self: Container, alias: []const u8, service: []const u8) !Container {
@@ -2766,7 +2750,7 @@ pub const Container = struct {
             cur = try cur.arg(self.arena, "random", .{ .eager = random_str });
         }
         if (ports) |ports_val| {
-            const ports_lit = try qb.serializeStringList(self.arena, ports_val);
+            const ports_lit = try qb.serializeInputList(self.arena, ports_val);
             cur = try cur.arg(self.arena, "ports", .{ .eager = ports_lit });
         }
         if (args) |args_val| {
@@ -2824,7 +2808,7 @@ pub const CurrentModule = struct {
 
     pub fn dependencies(self: CurrentModule) ![]Module {
         const cur = try self.selection.select(self.arena, "dependencies");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Module, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn generatedContextDirectory(self: CurrentModule) !Directory {
@@ -2935,12 +2919,7 @@ pub const DiffStat = struct {
 
     pub fn kind(self: DiffStat) !DiffStatKind {
         const cur = try self.selection.select(self.arena, "kind");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(DiffStatKind, self.allocator, cur, self.gql);
     }
 
     pub fn addedLines(self: DiffStat) !i64 {
@@ -3032,7 +3011,7 @@ pub const Directory = struct {
             const limit_str = try std.fmt.allocPrint(self.arena, "{d}", .{limit_val});
             cur = try cur.arg(self.arena, "limit", .{ .eager = limit_str });
         }
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(SearchResult, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn digest(self: Directory) ![]u8 {
@@ -3308,7 +3287,7 @@ pub const Directory = struct {
             cur = try cur.argStr(self.arena, "platform", platform_val);
         }
         if (buildArgs) |buildArgs_val| {
-            const buildArgs_lit = try qb.serializeStringList(self.arena, buildArgs_val);
+            const buildArgs_lit = try qb.serializeInputList(self.arena, buildArgs_val);
             cur = try cur.arg(self.arena, "buildArgs", .{ .eager = buildArgs_lit });
         }
         if (target) |target_val| {
@@ -3667,7 +3646,7 @@ pub const EngineCacheEntrySet = struct {
 
     pub fn entries(self: EngineCacheEntrySet) ![]EngineCacheEntry {
         const cur = try self.selection.select(self.arena, "entries");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(EngineCacheEntry, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn entryCount(self: EngineCacheEntrySet) !i64 {
@@ -3694,12 +3673,12 @@ pub const EnumTypeDef = struct {
 
     pub fn values(self: EnumTypeDef) ![]EnumValueTypeDef {
         const cur = try self.selection.select(self.arena, "values");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(EnumValueTypeDef, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn members(self: EnumTypeDef) ![]EnumValueTypeDef {
         const cur = try self.selection.select(self.arena, "members");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(EnumValueTypeDef, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn name(self: EnumTypeDef) ![]u8 {
@@ -3787,7 +3766,7 @@ pub const EnvFile = struct {
             const raw_str = if (raw_val) "true" else "false";
             cur = try cur.arg(self.arena, "raw", .{ .eager = raw_str });
         }
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(EnvVariable, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn withVariable(self: EnvFile, name: []const u8, value: []const u8) !EnvFile {
@@ -3903,7 +3882,7 @@ pub const Error = struct {
 
     pub fn values(self: Error) ![]ErrorValue {
         const cur = try self.selection.select(self.arena, "values");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(ErrorValue, self.allocator, self.arena, cur, self.gql);
     }
 };
 
@@ -4157,7 +4136,7 @@ pub const File = struct {
             const globs_lit = try qb.serializeStringList(self.arena, globs_val);
             cur = try cur.arg(self.arena, "globs", .{ .eager = globs_lit });
         }
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(SearchResult, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn withReplaced(self: File, search_: []const u8, replacement: []const u8, all: ?bool, firstFrom: ?i64) !File {
@@ -4433,7 +4412,7 @@ pub const Function = struct {
 
     pub fn args(self: Function) ![]FunctionArg {
         const cur = try self.selection.select(self.arena, "args");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(FunctionArg, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn returnType(self: Function) !TypeDef {
@@ -4554,7 +4533,7 @@ pub const FunctionCall = struct {
 
     pub fn inputArgs(self: FunctionCall) ![]FunctionCallArgValue {
         const cur = try self.selection.select(self.arena, "inputArgs");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(FunctionCallArgValue, self.allocator, self.arena, cur, self.gql);
     }
 };
 
@@ -4726,7 +4705,7 @@ pub const GitBundle = struct {
 
     pub fn refs(self: GitBundle) ![]GitBundleRef {
         const cur = try self.selection.select(self.arena, "refs");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(GitBundleRef, self.allocator, self.arena, cur, self.gql);
     }
 };
 
@@ -4920,12 +4899,7 @@ pub const GitPushResult = struct {
 
     pub fn disposition(self: GitPushResult) !GitPushDisposition {
         const cur = try self.selection.select(self.arena, "disposition");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(GitPushDisposition, self.allocator, cur, self.gql);
     }
 };
 
@@ -5044,7 +5018,7 @@ pub const GitRef = struct {
         if (base) |base_val| {
             cur = try cur.argStr(self.arena, "base", base_val);
         }
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(GitCommit, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn withCommit(self: GitRef, changes: []const u8, message: []const u8, date: []const u8, authorName: []const u8, authorEmail: []const u8, committerName: ?[]const u8, committerEmail: ?[]const u8, committerDate: ?[]const u8, allowEmpty: ?bool, signoff: ?bool) !GitRef {
@@ -5292,7 +5266,7 @@ pub const GitRepository = struct {
 
     pub fn remotes(self: GitRepository) ![]GitRemote {
         const cur = try self.selection.select(self.arena, "remotes");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(GitRemote, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn remote(self: GitRepository, name: []const u8) !GitRemote {
@@ -5497,7 +5471,7 @@ pub const Host = struct {
             cur = try cur.arg(self.arena, "native", .{ .eager = native_str });
         }
         if (ports) |ports_val| {
-            const ports_lit = try qb.serializeStringList(self.arena, ports_val);
+            const ports_lit = try qb.serializeInputList(self.arena, ports_val);
             cur = try cur.arg(self.arena, "ports", .{ .eager = ports_lit });
         }
         return .{
@@ -5510,7 +5484,7 @@ pub const Host = struct {
 
     pub fn service(self: Host, ports: []const PortForward, host: ?[]const u8) !Service {
         var cur = try self.selection.select(self.arena, "service");
-        const ports_lit = try qb.serializeStringList(self.arena, ports);
+        const ports_lit = try qb.serializeInputList(self.arena, ports);
         cur = try cur.arg(self.arena, "ports", .{ .eager = ports_lit });
         if (host) |host_val| {
             cur = try cur.argStr(self.arena, "host", host_val);
@@ -5564,7 +5538,7 @@ pub const Identifier = struct {
 
     pub fn words(self: Identifier) ![]IdentifierWord {
         const cur = try self.selection.select(self.arena, "words");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(IdentifierWord, self.allocator, self.arena, cur, self.gql);
     }
 };
 
@@ -5601,12 +5575,7 @@ pub const IdentifierWord = struct {
 
     pub fn kind(self: IdentifierWord) !IdentifierWordKind {
         const cur = try self.selection.select(self.arena, "kind");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(IdentifierWordKind, self.allocator, cur, self.gql);
     }
 };
 
@@ -5623,7 +5592,7 @@ pub const InputTypeDef = struct {
 
     pub fn fields(self: InputTypeDef) ![]FieldTypeDef {
         const cur = try self.selection.select(self.arena, "fields");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(FieldTypeDef, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn name(self: InputTypeDef) ![]u8 {
@@ -5645,7 +5614,7 @@ pub const InterfaceTypeDef = struct {
 
     pub fn functions(self: InterfaceTypeDef) ![]Function {
         const cur = try self.selection.select(self.arena, "functions");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Function, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn name(self: InterfaceTypeDef) ![]u8 {
@@ -5760,7 +5729,7 @@ pub const JSONValue = struct {
 
     pub fn asArray(self: JSONValue) ![]JSONValue {
         const cur = try self.selection.select(self.arena, "asArray");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(JSONValue, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn fields(self: JSONValue) ![][]u8 {
@@ -5807,7 +5776,7 @@ pub const LLM = struct {
 
     pub fn expertise(self: LLM) ![]Expertise {
         const cur = try self.selection.select(self.arena, "expertise");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Expertise, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn compose(self: LLM, expertise_: []const []const u8) !LLM {
@@ -5839,7 +5808,7 @@ pub const LLM = struct {
 
     pub fn messages(self: LLM) ![]LLMMessage {
         const cur = try self.selection.select(self.arena, "messages");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(LLMMessage, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn transcript(self: LLM) ![]u8 {
@@ -5986,7 +5955,7 @@ pub const LLM = struct {
 
     pub fn withContent(self: LLM, content: []const LLMContentBlockInput, origin: ?LLMMessageOriginInput) !LLM {
         var cur = try self.selection.select(self.arena, "withContent");
-        const content_lit = try qb.serializeStringList(self.arena, content);
+        const content_lit = try qb.serializeInputList(self.arena, content);
         cur = try cur.arg(self.arena, "content", .{ .eager = content_lit });
         if (origin) |origin_val| {
             var origin_buf = std.ArrayList(u8).initCapacity(self.arena, 128) catch return error.OutOfMemory;
@@ -6060,7 +6029,7 @@ pub const LLM = struct {
 
     pub fn withResponse(self: LLM, content: []const LLMContentBlockInput, inputTokens: ?i64, outputTokens: ?i64, cachedTokenReads: ?i64, cachedTokenWrites: ?i64, totalTokens: ?i64) !LLM {
         var cur = try self.selection.select(self.arena, "withResponse");
-        const content_lit = try qb.serializeStringList(self.arena, content);
+        const content_lit = try qb.serializeInputList(self.arena, content);
         cur = try cur.arg(self.arena, "content", .{ .eager = content_lit });
         if (inputTokens) |inputTokens_val| {
             const inputTokens_str = try std.fmt.allocPrint(self.arena, "{d}", .{inputTokens_val});
@@ -6097,7 +6066,7 @@ pub const LLM = struct {
         const errored_str = if (errored) "true" else "false";
         cur = try cur.arg(self.arena, "errored", .{ .eager = errored_str });
         if (blocks) |blocks_val| {
-            const blocks_lit = try qb.serializeStringList(self.arena, blocks_val);
+            const blocks_lit = try qb.serializeInputList(self.arena, blocks_val);
             cur = try cur.arg(self.arena, "blocks", .{ .eager = blocks_lit });
         }
         return .{
@@ -6162,7 +6131,7 @@ pub const LLM = struct {
 
     pub fn skills(self: LLM) ![]LLMSkill {
         const cur = try self.selection.select(self.arena, "skills");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(LLMSkill, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn sync(self: LLM) ![]u8 {
@@ -6326,7 +6295,7 @@ pub const LLMContent = struct {
 
     pub fn blocks(self: LLMContent) ![]LLMContentBlock {
         const cur = try self.selection.select(self.arena, "blocks");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(LLMContentBlock, self.allocator, self.arena, cur, self.gql);
     }
 };
 
@@ -6343,12 +6312,7 @@ pub const LLMContentBlock = struct {
 
     pub fn kind(self: LLMContentBlock) !LLMContentBlockKind {
         const cur = try self.selection.select(self.arena, "kind");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(LLMContentBlockKind, self.allocator, cur, self.gql);
     }
 
     pub fn text(self: LLMContentBlock) ![]u8 {
@@ -6388,7 +6352,7 @@ pub const LLMContentBlock = struct {
 
     pub fn content(self: LLMContentBlock) ![]LLMContentBlock {
         const cur = try self.selection.select(self.arena, "content");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(LLMContentBlock, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn signature(self: LLMContentBlock) ![]u8 {
@@ -6420,17 +6384,12 @@ pub const LLMMessage = struct {
 
     pub fn role(self: LLMMessage) !LLMMessageRole {
         const cur = try self.selection.select(self.arena, "role");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(LLMMessageRole, self.allocator, cur, self.gql);
     }
 
     pub fn content(self: LLMMessage) ![]LLMContentBlock {
         const cur = try self.selection.select(self.arena, "content");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(LLMContentBlock, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn tokenUsage(self: LLMMessage) !LLMTokenUsage {
@@ -6457,12 +6416,7 @@ pub const LLMMessageOrigin = struct {
 
     pub fn kind(self: LLMMessageOrigin) !LLMMessageOriginKind {
         const cur = try self.selection.select(self.arena, "kind");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(LLMMessageOriginKind, self.allocator, cur, self.gql);
     }
 
     pub fn agentName(self: LLMMessageOrigin) ![]u8 {
@@ -6612,7 +6566,7 @@ pub const Module = struct {
 
     pub fn dependencies(self: Module) ![]Module {
         const cur = try self.selection.select(self.arena, "dependencies");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Module, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn introspectionSchemaJson(self: Module) !File {
@@ -6744,17 +6698,17 @@ pub const Module = struct {
 
     pub fn objects(self: Module) ![]TypeDef {
         const cur = try self.selection.select(self.arena, "objects");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(TypeDef, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn interfaces(self: Module) ![]TypeDef {
         const cur = try self.selection.select(self.arena, "interfaces");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(TypeDef, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn enums(self: Module) ![]TypeDef {
         const cur = try self.selection.select(self.arena, "enums");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(TypeDef, self.allocator, self.arena, cur, self.gql);
     }
 };
 
@@ -7246,7 +7200,7 @@ pub const ModuleSource = struct {
 
     pub fn dependencies(self: ModuleSource) ![]ModuleSource {
         const cur = try self.selection.select(self.arena, "dependencies");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(ModuleSource, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn blueprint(self: ModuleSource) !ModuleSource {
@@ -7261,7 +7215,7 @@ pub const ModuleSource = struct {
 
     pub fn toolchains(self: ModuleSource) ![]ModuleSource {
         const cur = try self.selection.select(self.arena, "toolchains");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(ModuleSource, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn userDefaults(self: ModuleSource) !EnvFile {
@@ -7276,7 +7230,7 @@ pub const ModuleSource = struct {
 
     pub fn configClients(self: ModuleSource) ![]ModuleConfigClient {
         const cur = try self.selection.select(self.arena, "configClients");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(ModuleConfigClient, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn sourceRootSubpath(self: ModuleSource) ![]u8 {
@@ -7296,12 +7250,7 @@ pub const ModuleSource = struct {
 
     pub fn kind(self: ModuleSource) !ModuleSourceKind {
         const cur = try self.selection.select(self.arena, "kind");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(ModuleSourceKind, self.allocator, cur, self.gql);
     }
 
     pub fn naming(self: ModuleSource) !ModuleNaming {
@@ -7357,7 +7306,7 @@ pub const Naming = struct {
 
     pub fn dictionary(self: Naming) ![]NamingTerm {
         const cur = try self.selection.select(self.arena, "dictionary");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(NamingTerm, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn module(self: Naming, name: []const u8, originalName: ?[]const u8) !ModuleNaming {
@@ -7452,12 +7401,12 @@ pub const ObjectTypeDef = struct {
 
     pub fn fields(self: ObjectTypeDef) ![]FieldTypeDef {
         const cur = try self.selection.select(self.arena, "fields");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(FieldTypeDef, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn functions(self: ObjectTypeDef) ![]Function {
         const cur = try self.selection.select(self.arena, "functions");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Function, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn constructor(self: ObjectTypeDef) !Function {
@@ -7489,12 +7438,7 @@ pub const Port = struct {
 
     pub fn protocol(self: Port) !NetworkProtocol {
         const cur = try self.selection.select(self.arena, "protocol");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(NetworkProtocol, self.allocator, cur, self.gql);
     }
 
     pub fn description(self: Port) ![]u8 {
@@ -7879,7 +7823,7 @@ pub const Query = struct {
             const hideCore_str = if (hideCore_val) "true" else "false";
             cur = try cur.arg(self.arena, "hideCore", .{ .eager = hideCore_str });
         }
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(TypeDef, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn currentFunctionCall(self: Query) !FunctionCall {
@@ -8157,7 +8101,7 @@ pub const SearchResult = struct {
 
     pub fn submatches(self: SearchResult) ![]SearchSubmatch {
         const cur = try self.selection.select(self.arena, "submatches");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(SearchSubmatch, self.allocator, self.arena, cur, self.gql);
     }
 };
 
@@ -8253,7 +8197,7 @@ pub const Service = struct {
             const declared_str = if (declared_val) "true" else "false";
             cur = try cur.arg(self.arena, "declared", .{ .eager = declared_str });
         }
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(Port, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn endpoint(self: Service, port: ?i64, scheme: ?[]const u8) ![]u8 {
@@ -8276,7 +8220,7 @@ pub const Service = struct {
     pub fn up(self: Service, ports_: ?[]const PortForward, random: ?bool) !void {
         var cur = try self.selection.select(self.arena, "up");
         if (ports_) |ports__val| {
-            const ports_lit = try qb.serializeStringList(self.arena, ports__val);
+            const ports_lit = try qb.serializeInputList(self.arena, ports__val);
             cur = try cur.arg(self.arena, "ports", .{ .eager = ports_lit });
         }
         if (random) |random_val| {
@@ -8686,12 +8630,7 @@ pub const Stat = struct {
 
     pub fn fileType(self: Stat) !FileType {
         const cur = try self.selection.select(self.arena, "fileType");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(FileType, self.allocator, cur, self.gql);
     }
 
     pub fn permissions(self: Stat) !i64 {
@@ -8805,12 +8744,7 @@ pub const TypeDef = struct {
 
     pub fn kind(self: TypeDef) !TypeDefKind {
         const cur = try self.selection.select(self.arena, "kind");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(TypeDefKind, self.allocator, cur, self.gql);
     }
 
     pub fn optional(self: TypeDef) !bool {
@@ -9136,7 +9070,7 @@ pub const Workspace = struct {
             const maxCommits_str = try std.fmt.allocPrint(self.arena, "{d}", .{maxCommits_val});
             cur = try cur.arg(self.arena, "maxCommits", .{ .eager = maxCommits_str });
         }
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(WorkspaceCommitPick, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn withCommitsFrom(self: Workspace, source: []const u8, commits: ?[]const []const u8, maxCommits: ?i64) !Workspace {
@@ -9327,7 +9261,7 @@ pub const Workspace = struct {
             const limit_str = try std.fmt.allocPrint(self.arena, "{d}", .{limit_val});
             cur = try cur.arg(self.arena, "limit", .{ .eager = limit_str });
         }
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(SearchResult, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn findUp(self: Workspace, name: []const u8, from: ?[]const u8) ![]u8 {
@@ -9823,7 +9757,7 @@ pub const Workspace = struct {
 
     pub fn sdks(self: Workspace) ![]WorkspaceSDK {
         const cur = try self.selection.select(self.arena, "sdks");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(WorkspaceSDK, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn sdk(self: Workspace, name: []const u8) !WorkspaceSDK {
@@ -9890,7 +9824,7 @@ pub const Workspace = struct {
 
     pub fn modules(self: Workspace) ![]WorkspaceModule {
         const cur = try self.selection.select(self.arena, "modules");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(WorkspaceModule, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn module(self: Workspace, name: []const u8) !WorkspaceModule {
@@ -9977,22 +9911,12 @@ pub const WorkspaceCommitPick = struct {
 
     pub fn status(self: WorkspaceCommitPick) !WorkspaceCommitPickStatus {
         const cur = try self.selection.select(self.arena, "status");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(WorkspaceCommitPickStatus, self.allocator, cur, self.gql);
     }
 
     pub fn reason(self: WorkspaceCommitPick) !WorkspaceCommitPickReason {
         const cur = try self.selection.select(self.arena, "reason");
-        return .{
-            .allocator = self.allocator,
-            .arena = self.arena,
-            .selection = cur,
-            .gql = self.gql,
-        };
+        return executeEnum(WorkspaceCommitPickReason, self.allocator, cur, self.gql);
     }
 
     pub fn conflictPaths(self: WorkspaceCommitPick) ![][]u8 {
@@ -10066,7 +9990,7 @@ pub const WorkspaceMigration = struct {
 
     pub fn steps(self: WorkspaceMigration) ![]WorkspaceMigrationStep {
         const cur = try self.selection.select(self.arena, "steps");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(WorkspaceMigrationStep, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn moduleCandidates(self: WorkspaceMigration) ![][]u8 {
@@ -10135,7 +10059,7 @@ pub const WorkspaceModule = struct {
 
     pub fn settings(self: WorkspaceModule) ![]WorkspaceModuleSetting {
         const cur = try self.selection.select(self.arena, "settings");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(WorkspaceModuleSetting, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn functions(self: WorkspaceModule) ![][]u8 {
@@ -10251,16 +10175,27 @@ pub const WorkspaceSDK = struct {
 
     pub fn modules(self: WorkspaceSDK) ![]WorkspaceModule {
         const cur = try self.selection.select(self.arena, "modules");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(WorkspaceModule, self.allocator, self.arena, cur, self.gql);
     }
 
     pub fn clients(self: WorkspaceSDK) ![]WorkspaceModule {
         const cur = try self.selection.select(self.arena, "clients");
-        return executeScalarStringList(self.allocator, cur, self.gql);
+        return executeObjectList(WorkspaceModule, self.allocator, self.arena, cur, self.gql);
     }
 };
 
 // ─────────────────────────── execute helpers ────────────────────────────────
+
+fn executeEnum(
+    comptime E: type,
+    allocator: std.mem.Allocator,
+    sel: *const Selection,
+    client: *GraphQLClient,
+) !E {
+    const s = try executeScalarString(allocator, sel, client);
+    defer allocator.free(s);
+    return std.meta.stringToEnum(E, s) orelse error.InvalidEnvelope;
+}
 
 fn executeScalarString(
     allocator: std.mem.Allocator,
@@ -10521,4 +10456,43 @@ fn walkToArrayLeaf(v: std.json.Value) ?std.json.Array {
         },
         else => null,
     };
+}
+
+test "gen compiles cleanly with sdk_core and returns valid enums" {
+    const Mock = struct {
+        fn call(_: *anyopaque, allocator: std.mem.Allocator, _: []const u8) anyerror![]u8 {
+            return allocator.dupe(u8, "{\"data\":{\"agent\":{\"state\":\"RUNNING\"}}}");
+        }
+    };
+    var dummy: u8 = 0;
+    var gql_client: GraphQLClient = .{
+        .ctx = @ptrCast(&dummy),
+        .query_fn = Mock.call,
+        .allocator = std.testing.allocator,
+    };
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const q: Query = .{
+        .allocator = std.testing.allocator,
+        .arena = arena_state.allocator(),
+        .selection = &Selection.root,
+        .gql = &gql_client,
+    };
+    const ag: Agent = .{
+        .allocator = std.testing.allocator,
+        .arena = arena_state.allocator(),
+        .selection = &Selection.root,
+        .gql = &gql_client,
+    };
+    try std.testing.expectEqual(AgentState.RUNNING, try ag.state());
+    _ = q;
+    inline for (comptime std.meta.declarations(@This())) |decl_name| {
+        const val = @field(@This(), decl_name);
+        if (@TypeOf(val) == type) {
+            switch (@typeInfo(val)) {
+                .@"struct" => std.testing.refAllDecls(val),
+                else => {},
+            }
+        }
+    }
 }

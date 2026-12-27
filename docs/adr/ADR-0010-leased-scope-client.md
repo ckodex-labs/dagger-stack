@@ -83,9 +83,9 @@ Consumers can tap in via:
 
 ### Formal Verification (Track B — Completed)
 
-- **Lean 4.36.0 Domain G (`specs/formal/lean/DaggerParity/{Spec,Proofs,AxiomAudit}.lean`):** Added pure definitions for `ScopePhase`, `CancelCause`, `causeSeverity`, `escalateCause`, `ScopeEffect`, `evidenceAllowsEffect`, `carveBudget`, `admitDerive`, `heartbeatCancelled`, `admitCancelEvidence`, `admitBootHistoryGate`, `admitReady`, and `admitClose`, plus 13 new theorems covering I1–I12 (37/37 total, 0 `sorry`, 0 forbidden axioms; only `propext`, `Classical.choice`, and `Quot.sound`).
-- **Z3 5.5.0 SMT-LIB2 (`specs/formal/smt/dagger_parity.smt2`):** Added 3 independent `unsat` obligations (`PROVE_LEASED_SCOPE_DERIVE_I1_I4`, `PROVE_LEASED_SCOPE_CANCEL_EVIDENCE_I5_I9`, `PROVE_LEASED_SCOPE_LIFECYCLE_I10_I12`) for 10/10 total `unsat`.
-- **Verifier & Manifest (`ci/ckx-verify/src/formal.rs`, `specs/formal/manifest.sha384.json`):** Updated `EXPECTED_LEAN_THEOREMS = 37`, `EXPECTED_Z3_OBLIGATIONS` (10 entries), and dynamic `z3={}/{}` reporting, and re-froze `specs/formal/manifest.sha384.json` (only `Spec.lean` and `dagger_parity.smt2` digests updated; the other 7 pinned hashes remain identical).
+- **Lean 4.36.0 Domain G (`specs/formal/lean/DaggerParity/{Spec,Proofs,AxiomAudit}.lean`):** Added pure definitions for `ScopePhase`, `CancelCause`, `causeSeverity`, `escalateCause`, `ScopeEffect`, `evidenceAllowsEffect`, `carveBudget`, `admitDerive`, `heartbeatCancelled`, `admitCancelEvidence`, `admitBootHistoryGate`, `admitReady`, and `admitClose`, plus 13 new theorems covering I1–I12 (historical 2026-12-22 milestone: 37 theorems; current suite: **56/56** total, 0 `sorry`, 0 forbidden axioms; only `propext`, `Classical.choice`, and `Quot.sound`).
+- **Z3 5.5.0 SMT-LIB2 (`specs/formal/smt/dagger_parity.smt2`):** Added 3 independent `unsat` obligations (`PROVE_LEASED_SCOPE_DERIVE_I1_I4`, `PROVE_LEASED_SCOPE_CANCEL_EVIDENCE_I5_I9`, `PROVE_LEASED_SCOPE_LIFECYCLE_I10_I12`) for a historical 2026-12-22 milestone of 10 `unsat` obligations (current suite: **12/12** `unsat`).
+- **Verifier & Manifest (`ci/ckx-verify/src/formal.rs`, `specs/formal/manifest.sha384.json`):** Updated `EXPECTED_LEAN_THEOREMS = 37`, `EXPECTED_Z3_OBLIGATIONS` (10 entries) at the 2026-12-22 snapshot (now `56` theorems and `12` obligations), and dynamic `z3={}/{}` reporting, and re-froze `specs/formal/manifest.sha384.json` (only `Spec.lean` and `dagger_parity.smt2` digests updated; the other 7 pinned hashes remain identical).
 
 ### C11 ABI & Polyglot Parity (Track C — Completed)
 
@@ -98,6 +98,11 @@ Consumers can tap in via:
 ### Full-Stack Convergence (Track D — Completed)
 
 - **Zone Z0 Protobuf v1 (`specs/proto/ckx/scope/v1/scope.proto`, `specs/proto/ckx/trace/v1/trace.proto`):** Added `ScopeGovernanceService`, §12 lease/receipt/observability messages, and additive `LeasedScopeSpanMetadata` on `TraceSpanRecord` (field 15) plus `cancelled_span_count` / `quarantined` on `TraceRunSnapshot` (fields 8–9). `buf lint` passes cleanly.
-- **Zone Z0 OPA / Regorus Policy (`specs/policy/leased_scope.rego`, `specs/policy/policy_test.rego`):** Added portable `rego.v1` invariant policy enforcing I1–I12 (historical 2026-12-22 `18/18` OPA tests pass; OPA suite is now `19/19` default-deny tests) while leaving the 3 frozen policies untouched.
+- **Zone Z0 OPA / Regorus Policy (`specs/policy/leased_scope.rego`, `specs/policy/policy_test.rego`):** Added portable `rego.v1` invariant policy enforcing I1–I12 (historical 2026-12-22 `18/18` OPA tests pass; current OPA suite is **27/27** default-deny tests) while leaving the 3 frozen policies untouched.
 - **Browser WASM Kernel & Studio Cockpit (`sdks/wasm-browser/`):** Embedded `leased_scope.rego` inside Microsoft `regorus 0.15.0` (`wasm32-unknown-unknown`) and added `inspect_leased_scope_trace` (Four Truth Channels breakdown, Merkle anchor count, Quarantine decoherence state vector) plus UI presets/button in `cockpit.mjs`.
 - **L7 Load Balancers & Gate Route Enforcement (`ckodex-gate`, `dagger-lb-rs`, `dagger-lb-zig`):** Added optional `scope_lease_id` enforcement to `POST /v1/authorize-route` (`SAFE_HOLD` + `DECOHERENT` on Quarantine), fail-closed `408 Request Timeout` on expired/malformed `x-ckx-lease-deadline-ms`, deadline-clamped upstream timeouts, and end-to-end forwarding of `traceparent` + `x-ckx-lease-*` headers.
+
+### Update Note (`v1.0.0-rc.2`)
+
+- **Manifest Pin Expansion:** References above to 9 pinned Zone `Z0` files reflect the historical 2026-12-22 snapshot; `specs/formal/manifest.sha384.json` now pins **10** files (including `specs/policy/leased_scope.rego`).
+- **Formal & Policy Count Sync:** References above to 37 Lean theorems, 10 Z3 obligations, and 18 OPA tests reflect the historical 2026-12-22 snapshot; current verified totals in `ci/ckx-verify/src/formal.rs` and `specs/policy/policy_test.rego` are **56/56** Lean 4 theorems, **12/12** Z3 `unsat` obligations, and **27/27** OPA/Rego default-deny tests.

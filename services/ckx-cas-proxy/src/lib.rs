@@ -12,13 +12,13 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use libdagger_adapters::{Cnsa2TlsAcceptor, RotatingSvidSource, decode_chunked_body};
+use libdagger_adapters::{Cnsa2TlsAcceptor, RotatingSvidSource};
 use libdagger_domain::sha384_hex;
 use serde::{Deserialize, Serialize};
 
@@ -26,8 +26,12 @@ const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_GATE_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_METADATA_ENTRIES: usize = 16_384;
+const MAX_CHUNK_HEADER_BYTES: usize = 4 * 1024;
+const MAX_TRAILER_BYTES: usize = 16 * 1024;
 const GATE_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+const ERROR_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Default upstream HTTP/1.1 read/write timeout for large OCI layer transfers (1 hour).
 pub const DEFAULT_UPSTREAM_TIMEOUT: Duration = Duration::from_secs(3600);
@@ -264,17 +268,19 @@ impl CkxCasProxyServer {
         let handle = thread::spawn(move || {
             while !stop_bg.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((stream, _)) => {
+                    Ok((mut stream, _)) => {
                         let Some(_guard) = InflightGuard::try_acquire(&inflight, max_inflight)
                         else {
-                            let mut s = stream;
-                            let _ = s.set_nonblocking(false);
-                            let _ = write_json(
-                                &mut s,
-                                "503 Service Unavailable",
-                                r#"{"error":"cas proxy concurrency ceiling reached"}"#,
-                                &[],
-                            );
+                            if stream.set_nonblocking(false).is_ok()
+                                && stream.set_write_timeout(Some(ERROR_WRITE_TIMEOUT)).is_ok()
+                            {
+                                let body = serde_json::json!({
+                                    "error": "cas proxy concurrency ceiling reached"
+                                })
+                                .to_string();
+                                let _ =
+                                    write_json(&mut stream, "503 Service Unavailable", &body, &[]);
+                            }
                             continue;
                         };
                         let st = Arc::clone(&state);
@@ -285,22 +291,35 @@ impl CkxCasProxyServer {
                         };
                         thread::spawn(move || {
                             let _g = _guard;
-                            let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
-                            let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+                            if let Err(err) = stream.set_nonblocking(false) {
+                                eprintln!("ckx-cas-proxy: failed to set blocking mode: {err}");
+                                return;
+                            }
+                            if let Err(err) = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)) {
+                                eprintln!("ckx-cas-proxy: failed to set read timeout: {err}");
+                                return;
+                            }
+                            if let Err(err) = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT)) {
+                                eprintln!("ckx-cas-proxy: failed to set write timeout: {err}");
+                                return;
+                            }
                             match acc_opt {
                                 None => {
-                                    let _ = handle_connection(&mut { stream }, None, &st);
+                                    let _ = handle_connection(&mut stream, None, &st);
                                 }
                                 Some(acc) => match acc.accept(stream) {
                                     Ok(mut tls_stream) => {
                                         let peer_spiffe =
                                             tls_stream.peer_spiffe_id().map(str::to_string);
                                         let Some(spiffe) = peer_spiffe else {
+                                            let body = serde_json::json!({
+                                                "error": "missing SPIFFE URI SAN in peer certificate"
+                                            })
+                                            .to_string();
                                             let _ = write_json(
                                                 &mut tls_stream,
                                                 "403 Forbidden",
-                                                r#"{"error":"missing SPIFFE URI SAN in peer certificate"}"#,
+                                                &body,
                                                 &[],
                                             );
                                             return;
@@ -318,7 +337,21 @@ impl CkxCasProxyServer {
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
                     }
-                    Err(_) => break,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::Interrupted
+                                | ErrorKind::ConnectionAborted
+                                | ErrorKind::ConnectionReset
+                                | ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => {
+                        eprintln!("ckx-cas-proxy: fatal accept error: {e}");
+                        break;
+                    }
                 }
             }
         });
@@ -335,20 +368,23 @@ impl CkxCasProxyServer {
         self.addr
     }
 
-    pub fn shutdown(mut self) {
+    fn stop_and_join(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if let Some(h) = self.handle.take()
+            && h.join().is_err()
+        {
+            eprintln!("ckx-cas-proxy: listener thread panicked during shutdown");
         }
+    }
+
+    pub fn shutdown(mut self) {
+        self.stop_and_join();
     }
 }
 
 impl Drop for CkxCasProxyServer {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
+        self.stop_and_join();
     }
 }
 
@@ -367,6 +403,107 @@ fn has_crlf_or_nul(s: &str) -> bool {
     s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
 }
 
+fn has_ctl_except_tab(s: &str) -> bool {
+    s.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+}
+
+fn has_any_ctl(s: &str) -> bool {
+    s.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+fn is_valid_http_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+fn is_security_header(name_low: &str) -> bool {
+    matches!(
+        name_low,
+        "x-spiffe-id"
+            | "x-ckodex-policy-epoch"
+            | "x-ckodex-trust-epoch"
+            | "x-ckx-lease-token"
+            | "traceparent"
+            | "x-ckodex-capsule-sha384"
+            | "x-ckodex-input-sha384"
+            | "x-ckodex-runtime-sha384"
+    )
+}
+
+fn is_valid_sha256_digest(s: &str) -> bool {
+    let Some(hex_part) = s.strip_prefix("sha256:") else {
+        return false;
+    };
+    hex_part.len() == 64
+        && hex_part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_percent_strict(input: &str) -> Result<Vec<u8>, &'static str> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err("truncated percent-encoding");
+            }
+            let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) else {
+                return Err("invalid percent-encoding");
+            };
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+fn is_valid_media_type(s: &str) -> bool {
+    let Some((top, sub)) = s.split_once('/') else {
+        return false;
+    };
+    if sub.contains('/') || top.is_empty() || sub.is_empty() || s.contains("..") {
+        return false;
+    }
+    let ok_part = |p: &str| {
+        p.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'_' | b'-'))
+    };
+    ok_part(top) && ok_part(sub)
+}
+
 fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
@@ -376,11 +513,116 @@ fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a st
 
 fn normalize_object_path(target: &str) -> Result<String, &'static str> {
     let path = target.split('?').next().unwrap_or(target);
-    if !path.starts_with('/') || path.contains("..") || path.contains('\\') || has_crlf_or_nul(path)
-    {
+    if !path.starts_with('/') || path.contains("..") || path.contains('\\') || has_any_ctl(path) {
         return Err("invalid or unsafe request path");
     }
+    let decoded_bytes = decode_percent_strict(path)?;
+    let decoded =
+        std::str::from_utf8(&decoded_bytes).map_err(|_| "invalid UTF-8 in request path")?;
+    if decoded.contains('\\') || has_any_ctl(decoded) || decoded.contains("..") {
+        return Err("encoded traversal or control character rejected in path");
+    }
+    // Reject any percent-encoded separator (/, \), dot-traversal, or double-encoding of those.
+    let bytes = path.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) else {
+                return Err("invalid percent-encoding");
+            };
+            let b = (hi << 4) | lo;
+            if b < 0x20 || b == 0x7f || b == b'/' || b == b'\\' || b == b'.' {
+                return Err("encoded separator, dot, or control byte rejected in path");
+            }
+            if b == b'%' {
+                return Err("double percent-encoding rejected in path");
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    for seg in path.split('/') {
+        if seg == "." || seg == ".." {
+            return Err("dot path segment rejected");
+        }
+        if seg.starts_with("sha256:") && !is_valid_sha256_digest(seg) {
+            return Err("invalid sha256 digest in path");
+        }
+    }
     Ok(path.to_string())
+}
+
+fn validate_query_params(target: &str) -> Result<(), &'static str> {
+    let Some((_, query)) = target.split_once('?') else {
+        return Ok(());
+    };
+    if query.contains('\\') || has_any_ctl(query) {
+        return Err("unsafe character in query string");
+    }
+    let mut seen_digest = false;
+    let mut seen_key = false;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_k, raw_v) = match pair.split_once('=') {
+            Some((k, v)) => (k, v),
+            None => (pair, ""),
+        };
+        let dec_k_bytes = decode_percent_strict(raw_k)?;
+        let dec_k = std::str::from_utf8(&dec_k_bytes).map_err(|_| "invalid UTF-8 in query key")?;
+        if has_any_ctl(dec_k) || dec_k.contains('\\') || dec_k.contains('/') || dec_k.contains("..")
+        {
+            return Err("unsafe query parameter name");
+        }
+        if raw_v.contains('%') && dec_k != "artifactType" {
+            let v_bytes = raw_v.as_bytes();
+            let mut i = 0;
+            while i < v_bytes.len() {
+                if v_bytes[i] == b'%' {
+                    let (Some(hi), Some(lo)) = (hex_val(v_bytes[i + 1]), hex_val(v_bytes[i + 2]))
+                    else {
+                        return Err("invalid percent-encoding in query value");
+                    };
+                    let b = (hi << 4) | lo;
+                    if b < 0x20 || b == 0x7f || b == b'/' || b == b'\\' || b == b'%' {
+                        return Err("encoded separator or control byte rejected in query value");
+                    }
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        let dec_v_bytes = decode_percent_strict(raw_v)?;
+        let dec_v =
+            std::str::from_utf8(&dec_v_bytes).map_err(|_| "invalid UTF-8 in query value")?;
+        if has_any_ctl(dec_v) || dec_v.contains('\\') || dec_v.contains("..") {
+            return Err("encoded traversal or control character rejected in query value");
+        }
+        if dec_k == "digest" {
+            if seen_digest {
+                return Err("duplicate digest query parameter");
+            }
+            seen_digest = true;
+            if raw_v.contains('%') || !is_valid_sha256_digest(raw_v) {
+                return Err("digest query parameter must be sha256:<64 lowercase hex>");
+            }
+        } else if dec_k == "key" {
+            if seen_key {
+                return Err("duplicate key query parameter");
+            }
+            seen_key = true;
+            if raw_v.contains('%') {
+                return Err("percent-encoding rejected in key query parameter");
+            }
+            let _ = normalize_object_path(raw_v)?;
+        } else if dec_k == "artifactType" && !is_valid_media_type(dec_v) {
+            return Err("invalid artifactType media type");
+        }
+    }
+    Ok(())
 }
 
 fn extract_query_param(target: &str, name: &str) -> Option<String> {
@@ -414,6 +656,146 @@ fn default_digest_for(label: &str) -> String {
     sha384_hex(label.as_bytes())
 }
 
+enum ChunkParse {
+    Complete(Vec<u8>),
+    Incomplete,
+    Malformed(&'static str),
+}
+
+fn parse_chunked_incremental(raw: &[u8], max_bytes: usize) -> ChunkParse {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+
+    loop {
+        let Some(rel_crlf) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
+            if raw[pos..].len() > MAX_CHUNK_HEADER_BYTES {
+                return ChunkParse::Malformed("chunk size line exceeds bound");
+            }
+            if raw[pos..]
+                .iter()
+                .any(|&b| b == b'\n' || b == b'\r' || b == 0)
+            {
+                return ChunkParse::Malformed("invalid CR/LF/NUL in chunk size line");
+            }
+            return ChunkParse::Incomplete;
+        };
+        if rel_crlf > MAX_CHUNK_HEADER_BYTES {
+            return ChunkParse::Malformed("chunk size line exceeds bound");
+        }
+        let Ok(size_line) = std::str::from_utf8(&raw[pos..pos + rel_crlf]) else {
+            return ChunkParse::Malformed("invalid UTF-8 in chunk size line");
+        };
+        let hex_len = size_line.split(';').next().unwrap_or("");
+        if hex_len.is_empty() || !hex_len.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return ChunkParse::Malformed("non-hex chunk size");
+        }
+        let Ok(chunk_len) = usize::from_str_radix(hex_len, 16) else {
+            return ChunkParse::Malformed("chunk size overflow");
+        };
+        pos += rel_crlf + 2;
+
+        if chunk_len == 0 {
+            let tail = &raw[pos..];
+            if tail.len() < 2 {
+                return ChunkParse::Incomplete;
+            }
+            if tail.starts_with(b"\r\n") {
+                if tail.len() > 2 {
+                    return ChunkParse::Malformed("unexpected trailing bytes after chunked body");
+                }
+                return ChunkParse::Complete(out);
+            }
+            if tail.len() > MAX_TRAILER_BYTES {
+                return ChunkParse::Malformed("chunked trailers exceed bound");
+            }
+            let Some(end_idx) = tail.windows(4).position(|w| w == b"\r\n\r\n") else {
+                if tail.windows(2).any(|w| w == b"\n\n") {
+                    return ChunkParse::Malformed("bare LF in chunked trailers");
+                }
+                return ChunkParse::Incomplete;
+            };
+            if end_idx + 4 != tail.len() {
+                return ChunkParse::Malformed("unexpected trailing bytes after chunked trailers");
+            }
+            let Ok(trailer_str) = std::str::from_utf8(&tail[..end_idx]) else {
+                return ChunkParse::Malformed("invalid UTF-8 in chunked trailers");
+            };
+            for line in trailer_str.split("\r\n") {
+                let Some((k, v)) = line.split_once(':') else {
+                    return ChunkParse::Malformed("malformed chunked trailer line");
+                };
+                if !is_valid_http_token(k.trim()) || has_ctl_except_tab(v) {
+                    return ChunkParse::Malformed("invalid chunked trailer header");
+                }
+            }
+            return ChunkParse::Complete(out);
+        }
+
+        if out.len().saturating_add(chunk_len) > max_bytes {
+            return ChunkParse::Malformed("decoded chunked body exceeds limit");
+        }
+        let Some(chunk_end) = pos.checked_add(chunk_len).and_then(|v| v.checked_add(2)) else {
+            return ChunkParse::Malformed("chunk length overflow");
+        };
+        if chunk_end > raw.len() {
+            return ChunkParse::Incomplete;
+        }
+        out.extend_from_slice(&raw[pos..pos + chunk_len]);
+        pos += chunk_len;
+        if &raw[pos..pos + 2] != b"\r\n" {
+            return ChunkParse::Malformed("missing CRLF after chunk payload");
+        }
+        pos += 2;
+    }
+}
+
+fn parse_http_status_line(status_line: &str) -> Result<(u16, String), &'static str> {
+    if has_any_ctl(status_line) {
+        return Err("control character in HTTP status line");
+    }
+    let mut parts = status_line.splitn(3, ' ');
+    let proto = parts.next().ok_or("missing HTTP protocol")?;
+    if proto != "HTTP/1.1" && proto != "HTTP/1.0" {
+        return Err("unsupported HTTP protocol version");
+    }
+    let code_str = parts.next().ok_or("missing HTTP status code")?;
+    if code_str.len() != 3 || !code_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("invalid HTTP status code token");
+    }
+    let code = code_str
+        .parse::<u16>()
+        .map_err(|_| "invalid HTTP status code")?;
+    if !(100..=599).contains(&code) {
+        return Err("HTTP status code out of range");
+    }
+    let reason = parts.next().unwrap_or("");
+    let formatted = if reason.is_empty() {
+        code.to_string()
+    } else {
+        format!("{code} {reason}")
+    };
+    Ok((code, formatted))
+}
+
+fn connect_with_timeout(addr: &str, timeout: Duration) -> Result<TcpStream, String> {
+    let mut last_err = None;
+    let addrs = addr
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {addr}: {e}"))?;
+    for sock_addr in addrs {
+        match TcpStream::connect_timeout(&sock_addr, timeout) {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(format!(
+        "connect {addr}: {}",
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "no resolved addresses".to_string())
+    ))
+}
+
 fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, (&'static str, &'static str)> {
     let mut raw = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -444,7 +826,10 @@ fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, (&'static s
     let req_line = lines
         .next()
         .ok_or(("400 Bad Request", "missing request line"))?;
-    let mut parts = req_line.split_whitespace();
+    if has_any_ctl(req_line) {
+        return Err(("400 Bad Request", "control character in request line"));
+    }
+    let mut parts = req_line.split(' ');
     let method = parts
         .next()
         .ok_or(("400 Bad Request", "missing HTTP method"))?
@@ -453,11 +838,21 @@ fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, (&'static s
         .next()
         .ok_or(("400 Bad Request", "missing request target"))?
         .to_string();
-    if has_crlf_or_nul(&method) || has_crlf_or_nul(&target) {
-        return Err(("400 Bad Request", "CRLF injection rejected"));
+    let version = parts
+        .next()
+        .ok_or(("400 Bad Request", "missing HTTP version"))?;
+    if parts.next().is_some() {
+        return Err(("400 Bad Request", "extra tokens in request line"));
+    }
+    if version != "HTTP/1.1" && version != "HTTP/1.0" {
+        return Err(("400 Bad Request", "unsupported HTTP version"));
+    }
+    if !is_valid_http_token(&method) || target.is_empty() || has_crlf_or_nul(&target) {
+        return Err(("400 Bad Request", "invalid request line"));
     }
 
     let mut headers = Vec::new();
+    let mut seen_sec_headers = std::collections::BTreeSet::new();
     let mut content_len: Option<usize> = None;
     let mut has_te = false;
     for line in lines {
@@ -469,21 +864,35 @@ fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, (&'static s
         };
         let key = k.trim();
         let val = v.trim();
-        if key.is_empty() || has_crlf_or_nul(key) || has_crlf_or_nul(val) {
+        if !is_valid_http_token(key) || has_ctl_except_tab(val) {
             return Err(("400 Bad Request", "invalid HTTP header"));
         }
-        if key.eq_ignore_ascii_case("transfer-encoding") {
+        let low = key.to_ascii_lowercase();
+        if is_security_header(&low) && !seen_sec_headers.insert(low.clone()) {
+            return Err(("400 Bad Request", "duplicate security header rejected"));
+        }
+        if low == "transfer-encoding" {
+            if has_te {
+                return Err(("400 Bad Request", "duplicate Transfer-Encoding header"));
+            }
+            if !val.eq_ignore_ascii_case("chunked") {
+                return Err((
+                    "400 Bad Request",
+                    "unsupported Transfer-Encoding; only exact chunked is accepted",
+                ));
+            }
             has_te = true;
         }
-        if key.eq_ignore_ascii_case("content-length") {
+        if low == "content-length" {
+            if content_len.is_some() {
+                return Err(("400 Bad Request", "duplicate content-length"));
+            }
+            if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(("400 Bad Request", "invalid content-length"));
+            }
             let parsed = val
                 .parse::<usize>()
                 .map_err(|_| ("400 Bad Request", "invalid content-length"))?;
-            if let Some(prev) = content_len
-                && prev != parsed
-            {
-                return Err(("400 Bad Request", "conflicting duplicate content-length"));
-            }
             if parsed > MAX_BODY_BYTES {
                 return Err(("413 Payload Too Large", "body exceeds 64 MiB limit"));
             }
@@ -501,28 +910,29 @@ fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, (&'static s
 
     let mut body = raw[header_end..].to_vec();
     if has_te {
-        // Parse structurally with decode_chunked_body so embedded `0\r\n\r\n` inside a binary
-        // chunk payload never terminates framing early.
         body = loop {
-            match decode_chunked_body(&body) {
-                Ok(decoded) => break decoded,
-                Err(_) => {
+            match parse_chunked_incremental(&body, MAX_BODY_BYTES) {
+                ChunkParse::Complete(decoded) => break decoded,
+                ChunkParse::Malformed("decoded chunked body exceeds limit") => {
+                    return Err(("413 Payload Too Large", "decoded body exceeds 64 MiB"));
+                }
+                ChunkParse::Malformed(msg) => {
+                    return Err(("400 Bad Request", msg));
+                }
+                ChunkParse::Incomplete => {
                     let n = stream
                         .read(&mut chunk)
                         .map_err(|_| ("400 Bad Request", "chunked body read error"))?;
                     if n == 0 {
-                        return Err(("400 Bad Request", "invalid chunked request body"));
+                        return Err(("400 Bad Request", "incomplete chunked request body"));
                     }
-                    if body.len() + n > MAX_BODY_BYTES + 1024 * 1024 {
+                    if body.len().saturating_add(n) > MAX_BODY_BYTES + 1024 * 1024 {
                         return Err(("413 Payload Too Large", "chunked body exceeds limit"));
                     }
                     body.extend_from_slice(&chunk[..n]);
                 }
             }
         };
-        if body.len() > MAX_BODY_BYTES {
-            return Err(("413 Payload Too Large", "decoded body exceeds 64 MiB"));
-        }
     } else {
         let want = content_len.unwrap_or(0);
         while body.len() < want {
@@ -534,7 +944,7 @@ fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, (&'static s
             }
             body.extend_from_slice(&chunk[..n]);
             if body.len() > want + 1024 * 1024 {
-                break;
+                return Err(("400 Bad Request", "request body exceeded Content-Length"));
             }
         }
         body.truncate(want);
@@ -613,9 +1023,156 @@ fn write_forwarded_response<W: Write>(
     stream.flush()
 }
 
+fn read_http_response_framed<R: Read>(
+    stream: &mut R,
+    is_head: bool,
+    max_body_bytes: usize,
+) -> Result<HttpResponse, String> {
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let header_end;
+    loop {
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|e| format!("response read head: {e}"))?;
+        if n == 0 {
+            return Err("unexpected EOF before response headers".to_string());
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+        if raw.len() > MAX_HEADER_BYTES {
+            return Err("response headers exceeded 64 KiB".to_string());
+        }
+    }
+
+    let head_str =
+        std::str::from_utf8(&raw[..header_end - 4]).map_err(|e| format!("bad head utf8: {e}"))?;
+    let mut lines = head_str.split("\r\n");
+    let first = lines.next().ok_or("missing response status line")?;
+    let (status_code, status_line) = parse_http_status_line(first)?;
+
+    let mut headers = Vec::new();
+    let mut content_len: Option<usize> = None;
+    let mut is_chunked = false;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            return Err("malformed response header line".to_string());
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if !is_valid_http_token(key) || has_ctl_except_tab(val) {
+            return Err("invalid response header".to_string());
+        }
+        if key.eq_ignore_ascii_case("content-length") {
+            if content_len.is_some() {
+                return Err("duplicate response content-length".to_string());
+            }
+            if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("invalid response content-length".to_string());
+            }
+            let parsed = val
+                .parse::<usize>()
+                .map_err(|_| "invalid response content-length".to_string())?;
+            content_len = Some(parsed);
+        } else if key.eq_ignore_ascii_case("transfer-encoding") {
+            if is_chunked {
+                return Err("duplicate response transfer-encoding".to_string());
+            }
+            if !val.eq_ignore_ascii_case("chunked") {
+                return Err("unsupported response transfer-encoding".to_string());
+            }
+            is_chunked = true;
+        }
+        headers.push((key.to_string(), val.to_string()));
+    }
+
+    if is_chunked && content_len.is_some() {
+        return Err("ambiguous response Transfer-Encoding with Content-Length".to_string());
+    }
+
+    if is_head || matches!(status_code, 204 | 304) || (100..200).contains(&status_code) {
+        return Ok(HttpResponse {
+            status_code,
+            status_line,
+            headers,
+            body: Vec::new(),
+        });
+    }
+
+    let mut body = raw[header_end..].to_vec();
+    if is_chunked {
+        body = loop {
+            match parse_chunked_incremental(&body, max_body_bytes) {
+                ChunkParse::Complete(decoded) => break decoded,
+                ChunkParse::Malformed(msg) => {
+                    return Err(format!("chunked response decode error: {msg}"));
+                }
+                ChunkParse::Incomplete => {
+                    let n = stream
+                        .read(&mut chunk)
+                        .map_err(|e| format!("response read chunk: {e}"))?;
+                    if n == 0 {
+                        return Err("incomplete chunked response body".to_string());
+                    }
+                    if body.len().saturating_add(n) > max_body_bytes + 1024 * 1024 {
+                        return Err("chunked response exceeded maximum bound".to_string());
+                    }
+                    body.extend_from_slice(&chunk[..n]);
+                }
+            }
+        };
+    } else if let Some(want) = content_len {
+        if want > max_body_bytes {
+            return Err("response content-length exceeded maximum bound".to_string());
+        }
+        while body.len() < want {
+            let n = stream
+                .read(&mut chunk)
+                .map_err(|e| format!("response read body: {e}"))?;
+            if n == 0 {
+                return Err(format!(
+                    "premature EOF: received {} of {want} bytes",
+                    body.len()
+                ));
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body.truncate(want);
+    } else {
+        loop {
+            let n = stream
+                .read(&mut chunk)
+                .map_err(|e| format!("response read eof body: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            if body.len().saturating_add(n) > max_body_bytes {
+                return Err("response body exceeded maximum bound".to_string());
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    Ok(HttpResponse {
+        status_code,
+        status_line,
+        headers,
+        body,
+    })
+}
+
 fn consult_gate(gate_addr: &str, req: &GateCasRequest) -> Result<GateCasResponse, String> {
+    if has_any_ctl(gate_addr) || gate_addr.trim().is_empty() {
+        return Err("invalid gate address".to_string());
+    }
     let body = serde_json::to_vec(req).map_err(|e| format!("serialize gate req: {e}"))?;
-    let mut stream = TcpStream::connect(gate_addr).map_err(|e| format!("gate connect: {e}"))?;
+    let mut stream = connect_with_timeout(gate_addr, GATE_TIMEOUT)?;
     stream
         .set_read_timeout(Some(GATE_TIMEOUT))
         .map_err(|e| e.to_string())?;
@@ -634,29 +1191,11 @@ fn consult_gate(gate_addr: &str, req: &GateCasRequest) -> Result<GateCasResponse
         .map_err(|e| format!("gate write body: {e}"))?;
     stream.flush().map_err(|e| format!("gate flush: {e}"))?;
 
-    let mut resp_buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        let n = stream
-            .read(&mut chunk)
-            .map_err(|e| format!("gate read: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        if resp_buf.len() + n > MAX_GATE_RESPONSE_BYTES {
-            return Err("gate response exceeded 1 MiB bound".to_string());
-        }
-        resp_buf.extend_from_slice(&chunk[..n]);
+    let resp = read_http_response_framed(&mut stream, false, MAX_GATE_RESPONSE_BYTES)?;
+    if resp.status_code != 200 && resp.status_code != 403 {
+        return Err(format!("unexpected gate status '{}'", resp.status_line));
     }
-    let Some(pos) = resp_buf.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return Err("malformed gate HTTP response".to_string());
-    };
-    let head = std::str::from_utf8(&resp_buf[..pos]).map_err(|e| e.to_string())?;
-    let status_line = head.lines().next().unwrap_or("");
-    if !status_line.contains("200") && !status_line.contains("403") {
-        return Err(format!("unexpected gate status '{status_line}'"));
-    }
-    serde_json::from_slice(&resp_buf[pos + 4..]).map_err(|e| format!("gate json parse: {e}"))
+    serde_json::from_slice(&resp.body).map_err(|e| format!("gate json parse: {e}"))
 }
 
 fn forward_to_upstream(
@@ -664,8 +1203,13 @@ fn forward_to_upstream(
     req: &HttpRequest,
     timeout: Duration,
 ) -> Result<HttpResponse, String> {
-    let mut stream =
-        TcpStream::connect(upstream_addr).map_err(|e| format!("upstream connect: {e}"))?;
+    if has_any_ctl(upstream_addr) || upstream_addr.trim().is_empty() {
+        return Err("invalid upstream address".to_string());
+    }
+    if !is_valid_http_token(&req.method) || has_any_ctl(&req.target) {
+        return Err("invalid request line for upstream forward".to_string());
+    }
+    let mut stream = connect_with_timeout(upstream_addr, CONNECT_TIMEOUT.min(timeout))?;
     stream
         .set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
@@ -689,8 +1233,8 @@ fn forward_to_upstream(
     ];
     for (k, v) in &req.headers {
         if forward_headers.iter().any(|h| k.eq_ignore_ascii_case(h))
-            && !has_crlf_or_nul(k)
-            && !has_crlf_or_nul(v)
+            && is_valid_http_token(k)
+            && !has_ctl_except_tab(v)
         {
             raw_head.push_str(&format!("{k}: {v}\r\n"));
         }
@@ -710,124 +1254,7 @@ fn forward_to_upstream(
     }
     stream.flush().map_err(|e| format!("upstream flush: {e}"))?;
 
-    let mut raw = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let header_end;
-    loop {
-        let n = stream
-            .read(&mut chunk)
-            .map_err(|e| format!("upstream read head: {e}"))?;
-        if n == 0 {
-            return Err("unexpected EOF from upstream before headers".to_string());
-        }
-        raw.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-        if raw.len() > MAX_HEADER_BYTES {
-            return Err("upstream response headers exceeded 64 KiB".to_string());
-        }
-    }
-
-    let head_str =
-        std::str::from_utf8(&raw[..header_end - 4]).map_err(|e| format!("bad head utf8: {e}"))?;
-    let mut lines = head_str.split("\r\n");
-    let first = lines.next().ok_or("missing upstream status line")?;
-    let mut parts = first.splitn(3, ' ');
-    let _proto = parts.next();
-    let status_code = parts
-        .next()
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or("invalid upstream status code")?;
-    let reason = parts.next().unwrap_or("");
-    let status_line = if reason.is_empty() {
-        status_code.to_string()
-    } else {
-        format!("{status_code} {reason}")
-    };
-
-    let mut headers = Vec::new();
-    let mut content_len: Option<usize> = None;
-    let mut is_chunked = false;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim();
-            let val = v.trim();
-            if key.eq_ignore_ascii_case("content-length") {
-                content_len = val.parse::<usize>().ok();
-            } else if key.eq_ignore_ascii_case("transfer-encoding")
-                && val.to_ascii_lowercase().contains("chunked")
-            {
-                is_chunked = true;
-            }
-            headers.push((key.to_string(), val.to_string()));
-        }
-    }
-
-    let is_head = req.method == "HEAD";
-    if is_head || matches!(status_code, 204 | 304) || (100..200).contains(&status_code) {
-        return Ok(HttpResponse {
-            status_code,
-            status_line,
-            headers,
-            body: Vec::new(),
-        });
-    }
-
-    let mut body = raw[header_end..].to_vec();
-    if is_chunked {
-        loop {
-            if body.len() > MAX_BODY_BYTES + 1024 * 1024 {
-                return Err("upstream chunked body exceeded 64 MiB".to_string());
-            }
-            let n = stream
-                .read(&mut chunk)
-                .map_err(|e| format!("upstream read chunk: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            body.extend_from_slice(&chunk[..n]);
-        }
-        body = decode_chunked_body(&body).map_err(|e| format!("upstream chunk decode: {e}"))?;
-    } else if let Some(want) = content_len {
-        if want > MAX_BODY_BYTES {
-            return Err("upstream content-length exceeded 64 MiB".to_string());
-        }
-        while body.len() < want {
-            let n = stream
-                .read(&mut chunk)
-                .map_err(|e| format!("upstream read body: {e}"))?;
-            if n == 0 {
-                return Err(format!(
-                    "upstream premature EOF: received {} of {want} bytes",
-                    body.len()
-                ));
-            }
-            body.extend_from_slice(&chunk[..n]);
-        }
-        body.truncate(want);
-    } else {
-        loop {
-            let n = stream
-                .read(&mut chunk)
-                .map_err(|e| format!("upstream read eof body: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            if body.len() + n > MAX_BODY_BYTES {
-                return Err("upstream body exceeded 64 MiB".to_string());
-            }
-            body.extend_from_slice(&chunk[..n]);
-        }
-    }
-
-    Ok(HttpResponse {
-        status_code,
-        status_line,
-        headers,
-        body,
-    })
+    read_http_response_framed(&mut stream, req.method == "HEAD", MAX_BODY_BYTES)
 }
 
 fn canonical_stored_key_for_write(path: &str, target: &str) -> String {
@@ -847,21 +1274,22 @@ fn handle_connection<S: Read + Write>(
     let req = match read_http_request(stream) {
         Ok(r) => r,
         Err((status, msg)) => {
-            return write_json(stream, status, &format!("{{\"error\":\"{msg}\"}}"), &[]);
+            let body = serde_json::json!({ "error": msg }).to_string();
+            return write_json(stream, status, &body, &[]);
         }
     };
 
     let path = match normalize_object_path(&req.target) {
         Ok(p) => p,
         Err(msg) => {
-            return write_json(
-                stream,
-                "400 Bad Request",
-                &format!("{{\"error\":\"{msg}\"}}"),
-                &[],
-            );
+            let body = serde_json::json!({ "error": msg }).to_string();
+            return write_json(stream, "400 Bad Request", &body, &[]);
         }
     };
+    if let Err(msg) = validate_query_params(&req.target) {
+        let body = serde_json::json!({ "error": msg }).to_string();
+        return write_json(stream, "400 Bad Request", &body, &[]);
+    }
 
     if req.method == "GET" && path == "/healthz" {
         let tracked = state
@@ -869,18 +1297,20 @@ fn handle_connection<S: Read + Write>(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len();
-        let body = format!(
-            "{{\"status\":\"ok\",\"service\":\"ckx-cas-proxy\",\"active_policy_epoch\":\"{}\",\"allowed_reads\":{},\"allowed_writes\":{},\"denied_requests\":{},\"quarantined_poisoning_attempts\":{},\"tracked_entries\":{}}}",
-            state.config.active_policy_epoch,
-            state.counters.allowed_reads.load(Ordering::Relaxed),
-            state.counters.allowed_writes.load(Ordering::Relaxed),
-            state.counters.denied_requests.load(Ordering::Relaxed),
-            state
+        let body = serde_json::json!({
+            "status": "ok",
+            "service": "ckx-cas-proxy",
+            "active_policy_epoch": state.config.active_policy_epoch,
+            "allowed_reads": state.counters.allowed_reads.load(Ordering::Relaxed),
+            "allowed_writes": state.counters.allowed_writes.load(Ordering::Relaxed),
+            "denied_requests": state.counters.denied_requests.load(Ordering::Relaxed),
+            "quarantined_poisoning_attempts": state
                 .counters
                 .quarantined_poisoning_attempts
                 .load(Ordering::Relaxed),
-            tracked,
-        );
+            "tracked_entries": tracked,
+        })
+        .to_string();
         return write_json(stream, "200 OK", &body, &[]);
     }
 
@@ -896,10 +1326,14 @@ fn handle_connection<S: Read + Write>(
                 .counters
                 .quarantined_poisoning_attempts
                 .fetch_add(1, Ordering::Relaxed);
+            let body = serde_json::json!({
+                "error": "X-Spiffe-Id header does not match verified mTLS X.509-SVID"
+            })
+            .to_string();
             return write_json(
                 stream,
                 "403 Forbidden",
-                r#"{"error":"X-Spiffe-Id header does not match verified mTLS X.509-SVID"}"#,
+                &body,
                 &[("X-Ckodex-Cas-Mode", "QUARANTINED")],
             );
         }
@@ -910,71 +1344,11 @@ fn handle_connection<S: Read + Write>(
                 .counters
                 .denied_requests
                 .fetch_add(1, Ordering::Relaxed);
-            return write_json(
-                stream,
-                "403 Forbidden",
-                r#"{"error":"missing caller SPIFFE identity"}"#,
-                &[],
-            );
+            let body = serde_json::json!({ "error": "missing caller SPIFFE identity" }).to_string();
+            return write_json(stream, "403 Forbidden", &body, &[]);
         }
     };
     let caller_tier = derive_tier_from_spiffe(&caller_spiffe);
-
-    if req.method == "POST" && path == "/admin/invalidate" {
-        if caller_tier != "protected-rw" {
-            state
-                .counters
-                .denied_requests
-                .fetch_add(1, Ordering::Relaxed);
-            state
-                .counters
-                .quarantined_poisoning_attempts
-                .fetch_add(1, Ordering::Relaxed);
-            return write_json(
-                stream,
-                "403 Forbidden",
-                r#"{"error":"only protected-rw may invalidate CAS entries"}"#,
-                &[("X-Ckodex-Cas-Mode", "QUARANTINED")],
-            );
-        }
-        let Some(key) = extract_query_param(&req.target, "key") else {
-            return write_json(
-                stream,
-                "400 Bad Request",
-                r#"{"error":"missing key query parameter"}"#,
-                &[],
-            );
-        };
-        let found = state
-            .store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .invalidate(&key, "operator invalidation");
-        let resp_body = format!("{{\"invalidated\":{found},\"key\":\"{key}\"}}");
-        return write_json(stream, "200 OK", &resp_body, &[]);
-    }
-
-    if !path.starts_with("/v2/") && path != "/v2" {
-        return write_json(
-            stream,
-            "404 Not Found",
-            r#"{"error":"only OCI 1.1 /v2/ CAS routes are served"}"#,
-            &[],
-        );
-    }
-
-    let cas_mode = match req.method.as_str() {
-        "GET" | "HEAD" => "read-only",
-        "PUT" | "POST" | "PATCH" | "DELETE" => "read-write",
-        _ => {
-            return write_json(
-                stream,
-                "405 Method Not Allowed",
-                r#"{"error":"unsupported HTTP method"}"#,
-                &[],
-            );
-        }
-    };
 
     let now = now_unix_s();
     let policy_epoch = find_header(&req.headers, "x-ckodex-policy-epoch")
@@ -992,6 +1366,129 @@ fn handle_connection<S: Read + Write>(
     let runtime_sha = find_header(&req.headers, "x-ckodex-runtime-sha384")
         .map(str::to_string)
         .unwrap_or_else(|| default_digest_for("ckodex-default-runtime"));
+
+    if req.method == "POST" && path == "/admin/invalidate" {
+        if caller_tier != "protected-rw" {
+            state
+                .counters
+                .denied_requests
+                .fetch_add(1, Ordering::Relaxed);
+            state
+                .counters
+                .quarantined_poisoning_attempts
+                .fetch_add(1, Ordering::Relaxed);
+            let body = serde_json::json!({
+                "error": "only protected-rw may invalidate CAS entries"
+            })
+            .to_string();
+            return write_json(
+                stream,
+                "403 Forbidden",
+                &body,
+                &[("X-Ckodex-Cas-Mode", "QUARANTINED")],
+            );
+        }
+        let Some(raw_key) = extract_query_param(&req.target, "key") else {
+            let body = serde_json::json!({ "error": "missing key query parameter" }).to_string();
+            return write_json(stream, "400 Bad Request", &body, &[]);
+        };
+        let key = match normalize_object_path(&raw_key) {
+            Ok(k) if k.starts_with("/v2/") => k,
+            _ => {
+                let body = serde_json::json!({ "error": "invalid invalidation key" }).to_string();
+                return write_json(stream, "400 Bad Request", &body, &[]);
+            }
+        };
+        let gate_req = GateCasRequest {
+            caller_spiffe_id: caller_spiffe,
+            caller_tier: caller_tier.to_string(),
+            mode: "read-write".to_string(),
+            object_key: key.clone(),
+            target_capsule_sha384: capsule_sha,
+            input_commitments_sha384: input_sha,
+            runtime_sha384: runtime_sha,
+            current_policy_epoch: policy_epoch,
+            current_trust_epoch: trust_epoch,
+            now_unix_s: now,
+            entry: None,
+        };
+        let gate_resp = match consult_gate(&state.config.gate_addr, &gate_req) {
+            Ok(r) => r,
+            Err(err) => {
+                state
+                    .counters
+                    .denied_requests
+                    .fetch_add(1, Ordering::Relaxed);
+                let msg = serde_json::json!({
+                    "error": "ckodex-gate unavailable (fail-closed)",
+                    "detail": err,
+                })
+                .to_string();
+                return write_json(stream, "503 Service Unavailable", &msg, &[]);
+            }
+        };
+        if !gate_resp.allowed {
+            state
+                .counters
+                .denied_requests
+                .fetch_add(1, Ordering::Relaxed);
+            if gate_resp.poisoning_attempt {
+                state
+                    .counters
+                    .quarantined_poisoning_attempts
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            let body = serde_json::json!({
+                "error": "CAS invalidation denied by ckodex-gate",
+                "mode": gate_resp.mode,
+                "poisoning_attempt": gate_resp.poisoning_attempt,
+                "denial_reasons": gate_resp.denial_reasons,
+                "merkle_root_sha384": gate_resp.merkle_root_sha384,
+            })
+            .to_string();
+            return write_json(
+                stream,
+                "403 Forbidden",
+                &body,
+                &[
+                    ("X-Ckodex-Cas-Mode", &gate_resp.mode),
+                    ("X-Ckodex-Gate-Receipt-Root", &gate_resp.merkle_root_sha384),
+                ],
+            );
+        }
+        let found = state
+            .store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .invalidate(&key, "operator invalidation");
+        let resp_body = serde_json::json!({
+            "invalidated": found,
+            "key": key,
+            "merkle_root_sha384": gate_resp.merkle_root_sha384,
+        })
+        .to_string();
+        return write_json(
+            stream,
+            "200 OK",
+            &resp_body,
+            &[("X-Ckodex-Gate-Receipt-Root", &gate_resp.merkle_root_sha384)],
+        );
+    }
+
+    if !path.starts_with("/v2/") && path != "/v2" {
+        let body =
+            serde_json::json!({ "error": "only OCI 1.1 /v2/ CAS routes are served" }).to_string();
+        return write_json(stream, "404 Not Found", &body, &[]);
+    }
+
+    let cas_mode = match req.method.as_str() {
+        "GET" | "HEAD" => "read-only",
+        "PUT" | "POST" | "PATCH" | "DELETE" => "read-write",
+        _ => {
+            let body = serde_json::json!({ "error": "unsupported HTTP method" }).to_string();
+            return write_json(stream, "405 Method Not Allowed", &body, &[]);
+        }
+    };
 
     let entry_for_gate = if cas_mode == "read-only" {
         let lookup_key = if let Some((repo_prefix, digest_part)) = path.split_once("/referrers/") {
@@ -1091,7 +1588,30 @@ fn handle_connection<S: Read + Write>(
             .fetch_add(1, Ordering::Relaxed);
         if (200..300).contains(&upstream_resp.status_code) {
             let store_key = canonical_stored_key_for_write(&path, &req.target);
-            if store_key.contains("/blobs/sha256:") || store_key.contains("/manifests/") {
+            if req.method == "DELETE" {
+                if store_key.contains("/blobs/sha256:") || store_key.contains("/manifests/") {
+                    let mut store = state
+                        .store
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !store.invalidate(&store_key, "deleted") {
+                        store.insert(GateCasEntry {
+                            key: store_key,
+                            capsule_sha384: capsule_sha,
+                            input_commitments_sha384: input_sha,
+                            runtime_sha384: runtime_sha,
+                            policy_epoch,
+                            trust_epoch,
+                            trust_tier: "protected-rw".to_string(),
+                            state_coherent: false,
+                            created_at_unix_s: now,
+                            expires_at_unix_s: now,
+                            invalidated: true,
+                            invalidation_reason: Some("deleted".to_string()),
+                        });
+                    }
+                }
+            } else if store_key.contains("/blobs/sha256:") || store_key.contains("/manifests/") {
                 let entry = GateCasEntry {
                     key: store_key,
                     capsule_sha384: capsule_sha,
@@ -1156,5 +1676,99 @@ mod tests {
         let mut cursor = std::io::Cursor::new(raw);
         let req = read_http_request(&mut cursor).expect("chunked binary request must decode");
         assert_eq!(req.body, payload);
+    }
+
+    #[test]
+    fn rejects_duplicate_security_headers_and_bad_framing() {
+        let dup_spiffe = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nX-Spiffe-Id: spiffe://a\r\nX-Spiffe-Id: spiffe://b\r\n\r\n";
+        assert!(read_http_request(&mut std::io::Cursor::new(&dup_spiffe[..])).is_err());
+
+        for hdr in [
+            "X-Ckodex-Policy-Epoch",
+            "X-Ckodex-Trust-Epoch",
+            "x-ckx-lease-token",
+            "traceparent",
+        ] {
+            let raw =
+                format!("GET /healthz HTTP/1.1\r\nHost: localhost\r\n{hdr}: a\r\n{hdr}: b\r\n\r\n");
+            assert!(
+                read_http_request(&mut std::io::Cursor::new(raw.as_bytes())).is_err(),
+                "expected duplicate {hdr} rejection"
+            );
+        }
+
+        let dup_cl = b"POST /v2/ HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}";
+        assert!(read_http_request(&mut std::io::Cursor::new(&dup_cl[..])).is_err());
+
+        let signed_cl = b"POST /v2/ HTTP/1.1\r\nHost: localhost\r\nContent-Length: +2\r\n\r\n{}";
+        assert!(read_http_request(&mut std::io::Cursor::new(&signed_cl[..])).is_err());
+
+        let multi_te = b"POST /v2/ HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n";
+        assert!(read_http_request(&mut std::io::Cursor::new(&multi_te[..])).is_err());
+
+        let incomplete =
+            b"POST /v2/ HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nab";
+        assert!(read_http_request(&mut std::io::Cursor::new(&incomplete[..])).is_err());
+
+        assert!(matches!(
+            parse_chunked_incremental(b"4\r\nab", 1024),
+            ChunkParse::Incomplete
+        ));
+        assert!(matches!(
+            parse_chunked_incremental(b"zz\r\n", 1024),
+            ChunkParse::Malformed(_)
+        ));
+        assert!(matches!(
+            parse_chunked_incremental(b"0\r\n\r\nextra", 1024),
+            ChunkParse::Malformed(_)
+        ));
+    }
+
+    #[test]
+    fn rejects_encoded_traversal_and_invalid_digests() {
+        assert!(normalize_object_path("/v2/a/%2e%2e/b").is_err());
+        assert!(normalize_object_path("/v2/a%2fb/blobs/x").is_err());
+        assert!(normalize_object_path("/v2/a%5cb/blobs/x").is_err());
+        assert!(normalize_object_path("/v2/a%00b/blobs/x").is_err());
+        assert!(normalize_object_path("/v2/a/blobs/sha256:nothex").is_err());
+        assert!(normalize_object_path("/v2/a/blobs/sha256:AAAA").is_err());
+
+        let valid_dig = format!("sha256:{}", "a".repeat(64));
+        assert!(normalize_object_path(&format!("/v2/repo/blobs/{valid_dig}")).is_ok());
+
+        assert!(
+            validate_query_params(&format!("/v2/repo/blobs/uploads/1?digest={valid_dig}")).is_ok()
+        );
+        assert!(validate_query_params("/v2/repo/blobs/uploads/1?digest=sha256:abc").is_err());
+        assert!(
+            validate_query_params(&format!(
+                "/v2/repo/blobs/uploads/1?digest={valid_dig}&digest={valid_dig}"
+            ))
+            .is_err()
+        );
+        assert!(validate_query_params("/admin/invalidate?key=/v2/a%2fb").is_err());
+        assert!(validate_query_params("/admin/invalidate?key=/v2/a/%2e%2e/b").is_err());
+        assert!(validate_query_params("/v2/repo?x=%00").is_err());
+        assert!(validate_query_params("/v2/repo?x=%5c").is_err());
+        assert!(
+            validate_query_params(
+                "/v2/repo/referrers/x?artifactType=application%2Fvnd.cyclonedx%2Bjson"
+            )
+            .is_ok()
+        );
+        assert!(validate_query_params("/v2/repo/referrers/x?artifactType=..%2Fevil").is_err());
+    }
+
+    #[test]
+    fn parse_http_status_line_rejects_spoofed_tokens() {
+        assert!(parse_http_status_line("HTTP/1.1 200 OK").is_ok());
+        assert!(parse_http_status_line("HTTP/1.1 403 Forbidden").is_ok());
+        assert_eq!(
+            parse_http_status_line("HTTP/1.1 500 error 200").unwrap().0,
+            500
+        );
+        assert!(parse_http_status_line("HTTP/1.1 2000 OK").is_err());
+        assert!(parse_http_status_line("HTTP/2.0 200 OK").is_err());
+        assert!(parse_http_status_line("HTTP/1.1 200\r\n").is_err());
     }
 }

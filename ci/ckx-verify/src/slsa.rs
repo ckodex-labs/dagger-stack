@@ -1,12 +1,36 @@
 //! SLSA Build Level 3 Compliance Gate (DSSE v1, SLSA v1.0, Immutable Digests, Offline Fixtures).
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
 use regex::Regex;
 use serde_json::Value;
 
-use crate::dmz_stage::{is_synthetic_digest, is_valid_digest};
+use crate::{is_synthetic_digest, is_valid_sha256_digest, sha256_hex};
+
+const BANNED_CBOM_ALG_SUBSTRINGS: &[&str] = &[
+    "ed25519",
+    "p-256",
+    "secp256r1",
+    "prime256v1",
+    "nistp256",
+    "x25519",
+    "ml-kem-768",
+    "mlkem768",
+    "ml-dsa-65",
+    "mldsa65",
+    "chacha20",
+    "sha-1",
+    "sha1",
+    "md5",
+    "rc4",
+    "3des",
+    "des",
+    "rsa-1024",
+    "rsa-2048",
+    "aes-128",
+];
 
 fn load_slsa_source_enforced_level(root: &Path) -> Result<String, String> {
     let policy_path = root.join("compliance/slsa-source-policy.json");
@@ -35,7 +59,7 @@ pub fn run(root: &Path) -> Result<(), String> {
         .ok_or_else(|| "missing images in image-digests.lock.json".to_string())?;
     for (name, entry) in images {
         let digest = entry["digest"].as_str().unwrap_or("");
-        if !is_valid_digest(digest) || is_synthetic_digest(digest) {
+        if !is_valid_sha256_digest(digest) || is_synthetic_digest(digest) {
             return Err(format!(
                 "SLSA violation: image '{name}' has invalid/synthetic digest '{digest}'"
             ));
@@ -49,8 +73,13 @@ pub fn run(root: &Path) -> Result<(), String> {
         "ci/Dockerfile.verify-toolchain",
     ] {
         let txt = fs::read_to_string(root.join(df)).map_err(|e| format!("read {df}: {e}"))?;
+        let mut pinned_args = BTreeSet::new();
+        let mut stage_aliases = BTreeSet::new();
         for (idx, line) in txt.lines().enumerate() {
             let t = line.trim();
+            if t.is_empty() || t.starts_with('#') {
+                continue;
+            }
             if t.starts_with("ARG ") && t.contains("_IMAGE=") {
                 let Some(cap) = img_re.captures(t) else {
                     return Err(format!(
@@ -63,6 +92,64 @@ pub fn run(root: &Path) -> Result<(), String> {
                         "SLSA violation: synthetic base image in {df}:{}: {t}",
                         idx + 1
                     ));
+                }
+                if let Some(rest) = t.strip_prefix("ARG ")
+                    && let Some((arg_name, _)) = rest.split_once('=')
+                {
+                    pinned_args.insert(arg_name.trim().to_string());
+                }
+                continue;
+            }
+            if t.to_ascii_uppercase().starts_with("FROM ") {
+                let mut tokens = t.split_whitespace().skip(1);
+                let mut image_tok = None;
+                for tok in tokens.by_ref() {
+                    if tok.starts_with("--") {
+                        continue;
+                    }
+                    image_tok = Some(tok);
+                    break;
+                }
+                let Some(img_ref) = image_tok else {
+                    return Err(format!(
+                        "SLSA violation: malformed FROM in {df}:{}: {t}",
+                        idx + 1
+                    ));
+                };
+                if !img_ref.eq_ignore_ascii_case("scratch")
+                    && !stage_aliases.contains(&img_ref.to_ascii_lowercase())
+                {
+                    let var_name = img_ref
+                        .strip_prefix("${")
+                        .and_then(|s| s.strip_suffix('}'))
+                        .or_else(|| img_ref.strip_prefix('$'));
+                    if let Some(name) = var_name {
+                        if !pinned_args.contains(name) {
+                            return Err(format!(
+                                "SLSA violation: FROM references unpinned ARG '{name}' in {df}:{}: {t}",
+                                idx + 1
+                            ));
+                        }
+                    } else {
+                        let Some(cap) = img_re.captures(img_ref) else {
+                            return Err(format!(
+                                "SLSA violation: unpinned FROM image in {df}:{}: {t}",
+                                idx + 1
+                            ));
+                        };
+                        if is_synthetic_digest(&cap[1]) {
+                            return Err(format!(
+                                "SLSA violation: synthetic FROM image digest in {df}:{}: {t}",
+                                idx + 1
+                            ));
+                        }
+                    }
+                }
+                if let Some(as_kw) = tokens.next()
+                    && as_kw.eq_ignore_ascii_case("AS")
+                    && let Some(alias) = tokens.next()
+                {
+                    stage_aliases.insert(alias.to_ascii_lowercase());
                 }
             }
         }
@@ -131,7 +218,9 @@ pub fn run(root: &Path) -> Result<(), String> {
     let exp_raw = troot["derogation"]["expiry"].as_str().unwrap_or("");
     let exp_ts = libdagger_adapters::receipt::parse_rfc3339_utc_seconds(exp_raw)
         .map_err(|e| format!("trusted-root.json invalid derogation expiry '{exp_raw}': {e}"))?;
-    if exp_ts <= crate::now_unix_s() as i64 {
+    let now_s = i64::try_from(crate::now_unix_s())
+        .map_err(|_| "system clock overflowed i64".to_string())?;
+    if exp_ts <= now_s {
         return Err(format!(
             "trusted-root.json derogation expiry '{exp_raw}' has expired"
         ));
@@ -193,34 +282,55 @@ pub fn run(root: &Path) -> Result<(), String> {
         libdagger_adapters::verify_offline_bundle_and_root(digest_ref, &r_bundle, &r_root)
             .map_err(|e| format!("release bundle ML-DSA-87 verification failed: {e}"))?;
 
+        let cdx_bytes = fs::read(rel_dir.join("sbom.cdx.json"))
+            .map_err(|e| format!("read artifacts/release/sbom.cdx.json: {e}"))?;
+        let cdx_sha256 = sha256_hex(&cdx_bytes);
+
         let dsse_raw = fs::read_to_string(rel_dir.join("provenance.intoto.jsonl"))
             .map_err(|e| format!("read artifacts/release/provenance.intoto.jsonl: {e}"))?;
         let dsse_env: libdagger_adapters::DsseEnvelope = serde_json::from_str(dsse_raw.trim())
             .map_err(|e| format!("parse DSSE envelope: {e}"))?;
-        libdagger_adapters::verify_dsse_slsa_v1(&dsse_env, signer_id, None, &r_root)
+        libdagger_adapters::verify_dsse_slsa_v1(&dsse_env, signer_id, Some(&cdx_sha256), &r_root)
             .map_err(|e| format!("release DSSE SLSA v1.0 verification failed: {e}"))?;
+
         let vsa_path = rel_dir.join("vsa.intoto.jsonl");
-        if vsa_path.is_file() {
-            let vsa_raw = fs::read_to_string(&vsa_path)
-                .map_err(|e| format!("read artifacts/release/vsa.intoto.jsonl: {e}"))?;
-            let vsa_env: libdagger_adapters::DsseEnvelope = serde_json::from_str(vsa_raw.trim())
-                .map_err(|e| format!("parse VSA DSSE envelope: {e}"))?;
-            let expected_source_level = load_slsa_source_enforced_level(root)?;
-            libdagger_adapters::verify_dsse_slsa_vsa_v1(
-                &vsa_env,
-                signer_id,
-                &[expected_source_level.as_str()],
-                &r_root,
-            )
-            .map_err(|e| format!("release DSSE SLSA VSA v1.0 verification failed: {e}"))?;
+        let vsa_raw = fs::read_to_string(&vsa_path)
+            .map_err(|e| format!("missing/unreadable artifacts/release/vsa.intoto.jsonl: {e}"))?;
+        let vsa_env: libdagger_adapters::DsseEnvelope = serde_json::from_str(vsa_raw.trim())
+            .map_err(|e| format!("parse VSA DSSE envelope: {e}"))?;
+        let expected_source_level = load_slsa_source_enforced_level(root)?;
+        let vsa_stmt = libdagger_adapters::verify_dsse_slsa_vsa_v1(
+            &vsa_env,
+            signer_id,
+            &[expected_source_level.as_str()],
+            &r_root,
+        )
+        .map_err(|e| format!("release DSSE SLSA VSA v1.0 verification failed: {e}"))?;
+        if vsa_stmt["predicate"]["resourceUri"].as_str() != Some(digest_ref) {
+            return Err(
+                "release VSA resourceUri does not match release-manifest artifact_digest_ref"
+                    .to_string(),
+            );
+        }
+        let expected_subj_sha256 = digest_ref
+            .rsplit_once("@sha256:")
+            .map(|(_, h)| h)
+            .ok_or_else(|| {
+                format!("release-manifest invalid artifact_digest_ref '{digest_ref}'")
+            })?;
+        if vsa_stmt
+            .pointer("/subject/0/digest/sha256")
+            .and_then(Value::as_str)
+            != Some(expected_subj_sha256)
+        {
+            return Err(
+                "release VSA subject SHA-256 does not match artifact_digest_ref".to_string(),
+            );
         }
 
         // Validate CycloneDX 1.7 CBOM vocabulary (official assetType/primitive/numeric oid)
-        let cdx: Value = serde_json::from_slice(
-            &fs::read(rel_dir.join("sbom.cdx.json"))
-                .map_err(|e| format!("read artifacts/release/sbom.cdx.json: {e}"))?,
-        )
-        .map_err(|e| format!("parse sbom.cdx.json: {e}"))?;
+        let cdx: Value =
+            serde_json::from_slice(&cdx_bytes).map_err(|e| format!("parse sbom.cdx.json: {e}"))?;
         if cdx["specVersion"].as_str() != Some("1.7") {
             return Err("sbom.cdx.json specVersion must be 1.7".to_string());
         }
@@ -238,31 +348,35 @@ pub fn run(root: &Path) -> Result<(), String> {
         for comp in cdx["components"].as_array().into_iter().flatten() {
             if comp["type"].as_str() == Some("cryptographic-asset") {
                 cbom_count += 1;
+                let cname = comp["name"].as_str().unwrap_or("");
+                let cname_low = cname.to_ascii_lowercase();
+                if let Some(banned) = BANNED_CBOM_ALG_SUBSTRINGS
+                    .iter()
+                    .find(|p| cname_low.contains(**p))
+                {
+                    return Err(format!(
+                        "sbom.cdx.json contains banned CBOM algorithm '{cname}' (matched '{banned}')"
+                    ));
+                }
                 let cp = &comp["cryptoProperties"];
                 if cp["assetType"].as_str() != Some("algorithm") {
                     return Err(format!(
-                        "invalid CBOM assetType '{}' for {}",
-                        cp["assetType"], comp["name"]
+                        "invalid CBOM assetType '{}' for {cname}",
+                        cp["assetType"]
                     ));
                 }
                 let prim = cp["algorithmProperties"]["primitive"]
                     .as_str()
                     .unwrap_or("");
                 if !allowed_prims.contains(&prim) {
-                    return Err(format!(
-                        "invalid CBOM primitive '{prim}' for {}",
-                        comp["name"]
-                    ));
+                    return Err(format!("invalid CBOM primitive '{prim}' for {cname}"));
                 }
                 let oid = cp["oid"].as_str().unwrap_or("");
                 if oid.is_empty()
                     || !oid.bytes().all(|b| b.is_ascii_digit() || b == b'.')
                     || !oid.contains('.')
                 {
-                    return Err(format!(
-                        "invalid CBOM numeric oid '{oid}' for {}",
-                        comp["name"]
-                    ));
+                    return Err(format!("invalid CBOM numeric oid '{oid}' for {cname}"));
                 }
             }
         }

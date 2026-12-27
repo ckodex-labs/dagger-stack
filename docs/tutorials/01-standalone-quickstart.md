@@ -31,7 +31,7 @@ Run the full Zone `Z0`–`Z4` verification suite. Default `make` targets resolve
 make verify
 ```
 
-This builds `ci/ckx-verify` and runs schema diff tests, 100% SDK schema coverage (`101` public objects / `29` enums / `982` fields for Dagger `v1.0.0`), Lean 4 (`37/37` theorems) + Z3 (`10/10` obligations) + negative tamper drills, CNSA 2.0 & FIPS 140-3 audits, SLSA/SBOM/OSCAL `1.2.3` checks, publish-audit, zero-debt, sanity gates (`SC-01..SC-12`), `buf lint`, and `opa test -v specs/policy` (`19/19`).
+This builds `ci/ckx-verify` and runs schema diff tests, 100% SDK schema coverage (`101` public objects / `29` enums / `982` fields for Dagger `v1.0.0`), Lean 4 (`56/56` theorems) + Z3 (`12/12` obligations) + negative tamper drills, CNSA 2.0 & FIPS 140-3 audits, SLSA/SBOM/OSCAL `1.2.3` checks, publish-audit, zero-debt, sanity gates (`SC-01..SC-12`), `buf lint`, and `opa test -v specs/policy` (`27/27`).
 
 ---
 
@@ -53,7 +53,7 @@ Execute unit, FFI, C11 harness, service self-checks, and all 7 polyglot SDK test
 make test-all
 ```
 
-This runs `verify` and `lint` first, then tests `runtime/rust`, `client-core/rust`, `libdagger-ffi`, `dagger-cabi-gen`, `libdagger-zig`, all 7 SDKs (`rust`, `zig`, `go-purego`, `swift`, `csharp`, `wasm-browser`), all Zone `Z3` services (`ckodex-gate`, `dagger-lb-rs`, `ckx-cas-proxy`, `ckx-agent-sandbox`, `ckx-dagger`, `dagger-lb-zig`), `ci/ssdlc-pipeline`, `ci/ckx-verify`, and the C11 conformance harness.
+This runs `verify` and `lint` first, then tests `runtime/rust`, `client-core/rust`, `libdagger-ffi`, `dagger-cabi-gen`, `libdagger-zig`, the 6 core SDKs (`rust`, `zig`, `go-purego`, `swift`, `csharp`, `wasm-browser`) plus optional `python-cffi` via `make test-python-sdk`, all Zone `Z3` services (`ckodex-gate`, `dagger-lb-rs`, `ckx-cas-proxy`, `ckx-agent-sandbox`, `ckx-dagger`, `dagger-lb-zig`), `ci/ssdlc-pipeline`, `ci/ckx-verify`, and the C11 conformance harness.
 
 ---
 

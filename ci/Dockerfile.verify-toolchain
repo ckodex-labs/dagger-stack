@@ -1,5 +1,8 @@
 # Reproducible, air-gap verification toolchain image for offline enclave & CI execution of `make verify`.
 # All downloads resolve exclusively from the internal enclave artifact mirror (zero public internet egress).
+# Note: Base image `verify-formal` (or derived DMZ overlay) must provide `cargo-deny` (`make lint`),
+# `dotnet` SDK (pure-BCL C# SDK build/tests in `make verify`), and `gitleaks` (`make publish-audit`),
+# unless bootstrap callers explicitly set REQUIRE_CARGO_DENY=0 / REQUIRE_GITLEAKS=0.
 ARG BASE_IMAGE=registry.internal.corp/toolchains/verify-formal:1.0.0@sha256:bceeea5048be0c419b382795118d8f82efcaf2bb96d8e5e7d96297b5a06fa5e9
 ARG TOOLCHAIN_MIRROR=https://artifacts.internal.corp/toolchains
 FROM ${BASE_IMAGE}
@@ -15,50 +18,85 @@ ENV DEBIAN_FRONTEND=noninteractive \
     RUSTUP_HOME=/opt/rustup \
     ELAN_HOME=/opt/elan \
     GOPATH=/opt/go \
+    XDG_CACHE_HOME=/opt/cache \
+    GOCACHE=/opt/cache/go-build \
+    ZIG_GLOBAL_CACHE_DIR=/opt/cache/zig \
     PATH="/opt/cargo/bin:/opt/elan/bin:/opt/go/bin:/usr/local/go/bin:/opt/zig:/usr/local/bin:${PATH}"
 
 ARG RUST_VERSION=1.100.1
 ARG GO_VERSION=1.27.5
 ARG ZIG_VERSION=0.17.1
-ARG LEAN_VERSION=4.37.1
+ARG LEAN_VERSION=4.36.0
 ARG Z3_VERSION=5.5.0
 ARG OPA_VERSION=1.23.3
 ARG BUF_VERSION=1.76.0
-ARG SBOM_TOOLS_VERSION=0.4.0
+ARG SBOM_TOOLS_VERSION=0.5.0
 ARG NODE_VERSION=26.0.0
 ARG TOOLCHAIN_SUMS_SHA384=UNSET_REPLACE_IN_DMZ_BUILD
 
 # Install pinned offline toolchains from the internal enclave artifact mirror (TLS 1.3 + SHA-384 verified)
 ARG TOOLCHAIN_MIRROR
-RUN ARCH="$(dpkg --print-architecture)" \
-    && if [ "$ARCH" = "amd64" ]; then Z3_ARCH="x64"; BUF_ARCH="x86_64"; ZIG_ARCH="x86_64"; else Z3_ARCH="arm64"; BUF_ARCH="aarch64"; ZIG_ARCH="aarch64"; fi \
+RUN set -eu \
+    && ARCH="$(dpkg --print-architecture)" \
+    && case "$ARCH" in \
+         amd64) Z3_ARCH="x64"; BUF_ARCH="x86_64"; ZIG_ARCH="x86_64" ;; \
+         arm64) Z3_ARCH="arm64"; BUF_ARCH="aarch64"; ZIG_ARCH="aarch64" ;; \
+         *) echo "unsupported architecture: $ARCH" >&2; exit 1 ;; \
+       esac \
+    && RUST_ARCHIVE="rust-${RUST_VERSION}-${ZIG_ARCH}-linux.tar.xz" \
+    && GO_ARCHIVE="go${GO_VERSION}.linux-${ARCH}.tar.gz" \
+    && ZIG_ARCHIVE="zig-${ZIG_ARCH}-linux-${ZIG_VERSION}.tar.xz" \
+    && LEAN_ARCHIVE="lean4-v${LEAN_VERSION}-linux-${ARCH}.tar.xz" \
+    && Z3_ARCHIVE="z3-${Z3_VERSION}-${Z3_ARCH}-glibc-2.39.zip" \
+    && OPA_BIN="opa_linux_${ARCH}_static_v${OPA_VERSION}" \
+    && BUF_BIN="buf-Linux-${BUF_ARCH}-v${BUF_VERSION}" \
+    && SBOM_TOOLS_BIN="sbom-tools-${SBOM_TOOLS_VERSION}-${ZIG_ARCH}-linux" \
+    && NODE_ARCHIVE="node-v${NODE_VERSION}-linux-${ARCH}.tar.xz" \
     && mkdir -p /tmp/tc \
     && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/SHA384SUMS" -o /tmp/tc/SHA384SUMS \
+    && test -n "${TOOLCHAIN_SUMS_SHA384}" \
     && test "${TOOLCHAIN_SUMS_SHA384}" != "UNSET_REPLACE_IN_DMZ_BUILD" \
     && printf '%s  /tmp/tc/SHA384SUMS\n' "${TOOLCHAIN_SUMS_SHA384}" | sha384sum -c - \
-    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/rust-${RUST_VERSION}-${ZIG_ARCH}-linux.tar.xz" -o /tmp/tc/rust.tar.xz \
-    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/go${GO_VERSION}.linux-${ARCH}.tar.gz" -o /tmp/tc/go.tar.gz \
-    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/zig-${ZIG_ARCH}-linux-${ZIG_VERSION}.tar.xz" -o /tmp/tc/zig.tar.xz \
-    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/lean4-v${LEAN_VERSION}-linux-${ARCH}.tar.xz" -o /tmp/tc/lean.tar.xz \
-    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/z3-${Z3_VERSION}-${Z3_ARCH}-glibc-2.39.zip" -o /tmp/tc/z3.zip \
-    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/opa_linux_${ARCH}_static_v${OPA_VERSION}" -o /tmp/tc/opa \
-    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/buf-Linux-${BUF_ARCH}-v${BUF_VERSION}" -o /tmp/tc/buf \
-    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/sbom-tools-${SBOM_TOOLS_VERSION}-${ZIG_ARCH}-linux" -o /tmp/tc/sbom-tools \
-    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/node-v${NODE_VERSION}-linux-${ARCH}.tar.xz" -o /tmp/tc/node.tar.xz \
-    && (cd /tmp/tc && sha384sum -c SHA384SUMS) \
-    && mkdir -p "${CARGO_HOME}/bin" "${RUSTUP_HOME}" \
-    && tar -xJf /tmp/tc/rust.tar.xz -C /opt/rustup --strip-components=1 \
-    && tar -C /usr/local -xzf /tmp/tc/go.tar.gz \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/${RUST_ARCHIVE}" -o "/tmp/tc/${RUST_ARCHIVE}" \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/${GO_ARCHIVE}" -o "/tmp/tc/${GO_ARCHIVE}" \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/${ZIG_ARCHIVE}" -o "/tmp/tc/${ZIG_ARCHIVE}" \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/${LEAN_ARCHIVE}" -o "/tmp/tc/${LEAN_ARCHIVE}" \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/${Z3_ARCHIVE}" -o "/tmp/tc/${Z3_ARCHIVE}" \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/${OPA_BIN}" -o "/tmp/tc/${OPA_BIN}" \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/${BUF_BIN}" -o "/tmp/tc/${BUF_BIN}" \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/${SBOM_TOOLS_BIN}" -o "/tmp/tc/${SBOM_TOOLS_BIN}" \
+    && curl --proto '=https' --tlsv1.3 -fsSL "${TOOLCHAIN_MIRROR}/${NODE_ARCHIVE}" -o "/tmp/tc/${NODE_ARCHIVE}" \
+    && (cd /tmp/tc && for f in "${RUST_ARCHIVE}" "${GO_ARCHIVE}" "${ZIG_ARCHIVE}" "${LEAN_ARCHIVE}" "${Z3_ARCHIVE}" "${OPA_BIN}" "${BUF_BIN}" "${SBOM_TOOLS_BIN}" "${NODE_ARCHIVE}"; do \
+         grep -Eq "^[0-9a-fA-F]{96} [ *]${f}$" SHA384SUMS || { echo "missing SHA384SUMS entry for ${f}" >&2; exit 1; }; \
+       done && sha384sum -c --ignore-missing SHA384SUMS) \
+    && mkdir -p "${CARGO_HOME}/bin" "${RUSTUP_HOME}" /tmp/tc/rust-unpack \
+    && tar -xJf "/tmp/tc/${RUST_ARCHIVE}" -C /tmp/tc/rust-unpack --strip-components=1 \
+    && if [ -x /tmp/tc/rust-unpack/install.sh ]; then \
+         /tmp/tc/rust-unpack/install.sh --prefix="${RUSTUP_HOME}" --disable-ldconfig; \
+       else \
+         cp -a /tmp/tc/rust-unpack/. "${RUSTUP_HOME}/"; \
+       fi \
+    && for b in rustc cargo rustdoc clippy-driver cargo-clippy rustfmt cargo-fmt; do \
+         if [ -x "${RUSTUP_HOME}/bin/${b}" ]; then \
+           ln -sf "${RUSTUP_HOME}/bin/${b}" "${CARGO_HOME}/bin/${b}"; \
+         fi; \
+       done \
+    && test -x "${CARGO_HOME}/bin/rustc" \
+    && test -x "${CARGO_HOME}/bin/cargo" \
+    && tar -C /usr/local -xzf "/tmp/tc/${GO_ARCHIVE}" \
     && mkdir -p /opt/zig \
-    && tar -xJf /tmp/tc/zig.tar.xz -C /opt/zig --strip-components=1 \
+    && tar -xJf "/tmp/tc/${ZIG_ARCHIVE}" -C /opt/zig --strip-components=1 \
     && mkdir -p "${ELAN_HOME}" \
-    && tar -xJf /tmp/tc/lean.tar.xz -C "${ELAN_HOME}" --strip-components=1 \
-    && unzip -q /tmp/tc/z3.zip -d /tmp/tc/z3 \
+    && tar -xJf "/tmp/tc/${LEAN_ARCHIVE}" -C "${ELAN_HOME}" --strip-components=1 \
+    && unzip -q "/tmp/tc/${Z3_ARCHIVE}" -d /tmp/tc/z3 \
     && install -m 0755 "/tmp/tc/z3/z3-${Z3_VERSION}-${Z3_ARCH}-glibc-2.39/bin/z3" /usr/local/bin/z3 \
-    && install -m 0755 /tmp/tc/opa /usr/local/bin/opa \
-    && install -m 0755 /tmp/tc/buf /usr/local/bin/buf \
-    && install -m 0755 /tmp/tc/sbom-tools /usr/local/bin/sbom-tools \
-    && tar -xJf /tmp/tc/node.tar.xz -C /usr/local --strip-components=1 \
+    && install -m 0755 "/tmp/tc/${OPA_BIN}" /usr/local/bin/opa \
+    && install -m 0755 "/tmp/tc/${BUF_BIN}" /usr/local/bin/buf \
+    && install -m 0755 "/tmp/tc/${SBOM_TOOLS_BIN}" /usr/local/bin/sbom-tools \
+    && tar -xJf "/tmp/tc/${NODE_ARCHIVE}" -C /usr/local --strip-components=1 \
+    && mkdir -p "${GOPATH}/pkg/mod" "${GOPATH}/bin" "${CARGO_HOME}/registry" "${CARGO_HOME}/git" /opt/cache/go-build /opt/cache/zig /workspace \
+    && chown -R 65532:65532 "${CARGO_HOME}" "${GOPATH}" "${ELAN_HOME}" /opt/cache /workspace \
+    && chmod -R a+rX "${RUSTUP_HOME}" /opt/zig \
     && rm -rf /tmp/tc
 
 USER 65532:65532

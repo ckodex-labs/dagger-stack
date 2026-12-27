@@ -25,7 +25,7 @@ namespace Ckodex.Dagger
         public DaggerScope Derive(DaggerScopeDeriveOptions options)
         {
             EnsureNotDisposed();
-            if (options is null) throw new ArgumentNullException(nameof(options));
+            ArgumentNullException.ThrowIfNull(options);
             using var cidStr = Utf8NativeString.CreateRequired(options.ChildLeaseId);
             using var curnStr = Utf8NativeString.CreateRequired(options.ChildScopeUrn);
             bool added = false;

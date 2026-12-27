@@ -19,7 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Upstream Dagger `v1.0.0` GA Upgrade:** Promoted schema and provenance from `v1.0.0-beta.32` (`141` non-builtin types) to official **`v1.0.0`** GA (`150` non-builtin / `158` total types, `1034` fields). Breaking beta-to-GA diffs audited (zero hand-written callers affected): removed `ArtifactPath` and `Service.endpoint`, updated `Host.tunnel` return type to `HostTunnel!`, and added additive optional args (`mergeable`, `httpAuthProvider`, `registryAuthProvider`, `allInterfaces`, `name`).
 - **Dagger Go CI Module Codegen:** Replaced string-concatenation GraphQL generator in `dagger-cabi-gen` with structured `gqlStep` chain resolving `Directory`/`File`/`CacheVolume` IDs (zero `_ = src`), enforcing balanced braces, requiring `DAGGER_SESSION_TOKEN`, and rejecting HTTP 200 GraphQL `errors`.
 - **Zero `#![allow(...)]` Generated Rust SDK:** Removed `#![allow(...)]` from `dagger-cabi-gen` Rust template; `sdks/rust/dagger-client` now passes `cargo clippy --all-targets -- -D warnings` with zero lint suppressions.
-- **Version Parity:** Synchronized `RELEASE_VERSION` (`1.0.0-rc.2`) across all 14 `Cargo.toml`, 3 `build.zig.zon`, and 4 service image tags in `deploy/image-digests.lock.json` and `deploy/*/deployment.yaml`.
+- **Version Parity:** Synchronized `RELEASE_VERSION` (`1.0.0-rc.2`) across all 15 package `Cargo.toml` (17 total incl. 2 workspace roots), 3 `build.zig.zon`, and 4 service image tags in `deploy/image-digests.lock.json` and `deploy/*/deployment.yaml`.
 - **Dual Online/Air-Gap `Makefile`:** Default `make` targets use online-capable `--locked`; strict disconnected builds use `AIRGAP_OFFLINE=1` or `make airgap-bundle`.
 - **Public GitHub Actions (`SC-10`):** Updated `.github/workflows/ssdlc-slsa-release-gate.yml` to run real Go, Rust, C11 ABI, C# (`dotnet run`), WASM runtime (`node test_wasm_browser.mjs`), and `ckx-verify` checks unconditionally on every PR, `main`, and `v*` tag.
 - **Honest SLSA / VSA Labeling:** Updated `compliance/slsa-source-policy.json`, `ci/ssdlc-pipeline`, and `ckx-verify publish-audit` to report `SLSA_SOURCE_LEVEL_2_BOOTSTRAP` (target `SLSA_SOURCE_LEVEL_3`), fail closed on missing/invalid policy, and report `LOCAL_DEV_ATTESTATION` (`ephemeral_local_key: true`) with dynamic `open_poam_items` loaded from `ckodex-poam-oscal.json`.
@@ -49,7 +49,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Known Open POA&M Items
 
-- `DER-2026-01`: Transitional X.509 (`ECDSA-P384-SHA384` / `RSA >= 3072`) derogation pending native `ML-DSA-87` X.509 OIDs (`2027-12-31`).
+- `POAM-2026-01` (`DER-2026-01`): Transitional X.509 (`ECDSA-P384-SHA384` / `RSA >= 3072`) derogation pending native `ML-DSA-87` X.509 OIDs (`2027-12-31`).
 - `POAM-2026-02`: CMVP-validated `ML-DSA-87` signer backend migration once GA (`2027-09-30`).
 - `POAM-2026-03`: OpenSSL FIPS provider rollout in Zig enclave container images (`2027-03-31`).
 - `POAM-2026-04`: Enclave registry-side `ML-DSA-87` image signature enforcement (`CM-14`, `2027-06-30`).
+- `POAM-2026-05`: Bare-metal Linux runtime re-qualification against official Dagger `v1.0.0` GA (historical RC1 baseline ran on `v1.0.0-beta.32`).

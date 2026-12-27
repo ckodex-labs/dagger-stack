@@ -14,7 +14,7 @@ Trust-zone partitioned monorepo for air-gapped, high-compliance Dagger `v1.0.0` 
 
 ```mermaid
 flowchart LR
-    Z0["Z0: specs/\nC11 ABI · Lean 4 (37/37)\nZ3 (10/10) · OPA/Rego"]
+    Z0["Z0: specs/\nC11 ABI · Lean 4 (56/56)\nZ3 (12/12) · OPA/Rego (27/27)"]
     Z1["Z1: runtime/rust/\nckx-oci-contract\nckx-zygote"]
     Z2["Z2: client-core/\nlibdagger-domain/adapters/ffi\nlibdagger-zig · dagger-cabi-gen"]
     Z3["Z3: sdks/ & services/\n7 Polyglot SDKs · ckodex-gate\ndagger-lb-{rs,zig} · cas-proxy · sandbox"]
@@ -32,7 +32,7 @@ flowchart LR
 
 | Zone | Path | Responsibility | Deps |
 | :--- | :--- | :--- | :--- |
-| **Z0** | `specs/` | C11 ABI (`LIBDAGGER_1.1`), Protobufs, Lean 4 (`37/37`), Z3 (`10/10`), Rego, conformance | None |
+| **Z0** | `specs/` | C11 ABI (`LIBDAGGER_1.1`), Protobufs, Lean 4 (`56/56`), Z3 (`12/12`), Rego (`27/27`), conformance | None |
 | **Z1** | `runtime/rust/` | Standalone `ckx-oci-contract` + `ckx-zygote` UDS hardening compiler & FSM | `Z0` |
 | **Z2** | `client-core/` | `libdagger-domain`, `libdagger-adapters` (FIPS, SPIFFE, OIDC, `ML-DSA-87`), `libdagger-ffi`, `libdagger-zig`, `dagger-cabi-gen` | `Z0` |
 | **Z3** | `sdks/`, `services/` | 7 polyglot SDKs + `dagger-lb-{rs,zig}`, `ckodex-gate`, `cas-proxy`, `agent-sandbox`, `ckx-dagger` | `Z0`, `Z2` |

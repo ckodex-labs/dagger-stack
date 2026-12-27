@@ -12,7 +12,7 @@ use crate::{now_unix_s, run_cmd, run_cmd_checked, schema, sha384_file};
 
 const ALLOWED_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
 const FORBIDDEN_AXIOMS: &[&str] = &["sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler"];
-const EXPECTED_LEAN_THEOREMS: usize = 37;
+const EXPECTED_LEAN_THEOREMS: usize = 56;
 const EXPECTED_Z3_OBLIGATIONS: &[&str] = &[
     "PROVE_PR_NONINTERFERENCE",
     "PROVE_CNSA2_ZERO_256ECC_TLS12",
@@ -24,6 +24,8 @@ const EXPECTED_Z3_OBLIGATIONS: &[&str] = &[
     "PROVE_LEASED_SCOPE_DERIVE_I1_I4",
     "PROVE_LEASED_SCOPE_CANCEL_EVIDENCE_I5_I9",
     "PROVE_LEASED_SCOPE_LIFECYCLE_I10_I12",
+    "PROVE_HASH_AND_RESET_EVIDENCE_GATES",
+    "PROVE_NON_VACUITY_WITNESSES",
 ];
 
 fn elan_path_env() -> String {
@@ -47,6 +49,7 @@ fn frozen_spec_files(root: &Path) -> Result<Vec<String>, String> {
         "specs/abi/dagger.h".to_string(),
         "specs/abi/abi-baseline.json".to_string(),
         "specs/policy/fips_crypto.rego".to_string(),
+        "specs/policy/leased_scope.rego".to_string(),
         "specs/policy/zone_boundaries.rego".to_string(),
         "specs/policy/supply_chain.rego".to_string(),
         prov_rel.to_string(),
@@ -274,11 +277,16 @@ fn opa_eval_deny(root: &Path, query: &str, payload: &Value) -> Result<Vec<Value>
         return Err(format!("opa eval failed: {}", res.stderr));
     }
     let parsed: Value = serde_json::from_str(&res.stdout).map_err(|e| format!("parse opa: {e}"))?;
-    Ok(parsed
+    parsed
         .pointer("/result/0/expressions/0/value")
         .and_then(Value::as_array)
         .cloned()
-        .unwrap_or_default())
+        .ok_or_else(|| {
+            format!(
+                "unexpected OPA JSON response for '{query}': {}",
+                res.stdout.trim()
+            )
+        })
 }
 
 fn check_opa_differential_parity(root: &Path) -> Result<Value, String> {
@@ -498,7 +506,8 @@ fn check_opa_differential_parity(root: &Path) -> Result<Value, String> {
 
     for (sz, sr) in zones {
         for (dz, dr) in zones {
-            let expected_ok = (sz == dz) || (allowed.contains(&(sz, dz)) && dr < sr);
+            let expected_ok =
+                (sz == dz && sz != "Z0-specs") || (allowed.contains(&(sz, dz)) && dr < sr);
             let opa_in = json!({
                 "build_graph": {"edges": [{"source_zone": sz, "target_zone": dz}]},
                 "signing_claims": [],
@@ -549,10 +558,12 @@ fn check_nm_symbols(
 #[cfg(not(unix))]
 fn check_nm_symbols(
     _root: &Path,
-    _binary_rel: &str,
+    binary_rel: &str,
     _expected: &BTreeSet<String>,
 ) -> Result<(), String> {
-    Ok(())
+    Err(format!(
+        "ABI symbol verification for {binary_rel} is unsupported on non-Unix targets"
+    ))
 }
 
 fn check_runtime_and_abi_parity(root: &Path) -> Result<Value, String> {
@@ -575,12 +586,13 @@ fn check_runtime_and_abi_parity(root: &Path) -> Result<Value, String> {
     .map_err(|e| format!("parse abi-baseline.json: {e}"))?;
     let expected_syms: BTreeSet<String> = baseline["exported_symbols"]
         .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+        .ok_or_else(|| "abi-baseline.json missing exported_symbols array".to_string())?
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    if expected_syms.is_empty() {
+        return Err("abi-baseline.json exported_symbols is empty".to_string());
+    }
     check_nm_symbols(
         root,
         "specs/conformance/cabi-harness/harness-rust",
@@ -592,21 +604,27 @@ fn check_runtime_and_abi_parity(root: &Path) -> Result<Value, String> {
         &expected_syms,
     )?;
 
-    let rust_manifests = [
-        "runtime/rust/Cargo.toml",
-        "client-core/rust/Cargo.toml",
-        "client-core/codegen/dagger-cabi-gen/Cargo.toml",
-        "sdks/rust/dagger-client/Cargo.toml",
-        "services/dagger-lb-rs/Cargo.toml",
-        "services/ckodex-gate/Cargo.toml",
-    ];
+    let rust_manifests: Vec<String> = crate::RUST_WORKSPACES
+        .iter()
+        .map(|ws| format!("{ws}/Cargo.toml"))
+        .collect();
     let offline = crate::cargo_offline_enabled();
     for m in &rust_manifests {
         let mut args = vec!["test"];
         if offline {
             args.push("--offline");
         }
-        args.extend(["--locked", "--manifest-path", m]);
+        args.extend(["--locked", "--manifest-path", m.as_str()]);
+        if m == "ci/ckx-verify/Cargo.toml" {
+            // Avoid infinite recursion: evidence_bundle_verifies_and_rejects_single_byte_tamper
+            // calls build_bundle -> formal::run -> cargo test ci/ckx-verify/Cargo.toml.
+            args.extend([
+                "--lib",
+                "--",
+                "--skip",
+                "evidence_bundle::tests::evidence_bundle_verifies_and_rejects_single_byte_tamper",
+            ]);
+        }
         run_cmd_checked(
             "cargo",
             &args,
@@ -748,8 +766,9 @@ fn check_upstream_v1_artifacts(root: &Path) -> Result<Value, String> {
             .as_array()
             .ok_or_else(|| "lock line must be array".to_string())?;
         if arr.len() >= 4 && arr[1] == "oci-sha" {
-            if !arr[3].as_str().unwrap_or("").starts_with("sha256:") {
-                return Err(format!("unpinned oci-sha entry: {v}"));
+            let dig = arr[3].as_str().unwrap_or("");
+            if !crate::is_valid_sha256_digest(dig) || crate::is_synthetic_digest(dig) {
+                return Err(format!("unpinned or synthetic oci-sha entry: {v}"));
             }
             oci_sha_count += 1;
         }
@@ -770,23 +789,26 @@ fn check_upstream_v1_artifacts(root: &Path) -> Result<Value, String> {
 }
 
 fn check_dagger_1_0_parity_matrix(root: &Path) -> Result<Value, String> {
-    let rd = |rel: &str| fs::read_to_string(root.join(rel)).unwrap_or_default();
-    let prov: Value =
-        serde_json::from_str(&rd("specs/upstream/UPSTREAM_PROVENANCE.json")).unwrap_or(Value::Null);
-    let upstream_tag = prov["upstream_tag"].as_str().unwrap_or("");
+    let rd =
+        |rel: &str| fs::read_to_string(root.join(rel)).map_err(|e| format!("read '{rel}': {e}"));
+    let prov: Value = serde_json::from_str(&rd("specs/upstream/UPSTREAM_PROVENANCE.json")?)
+        .map_err(|e| format!("parse UPSTREAM_PROVENANCE.json: {e}"))?;
+    let upstream_tag = prov["upstream_tag"]
+        .as_str()
+        .ok_or_else(|| "UPSTREAM_PROVENANCE.json missing upstream_tag".to_string())?;
     let expected_mod_ver = format!("engineVersion = \"{upstream_tag}\"");
-    let dagger_toml = rd("ci/dagger.toml");
-    let dagger_lock = rd("ci/dagger.lock");
-    let rust_mod_toml = rd("ci/modules/rust-ci/dagger-module.toml");
-    let rust_main_go = rd("ci/modules/rust-ci/main.go");
-    let zig_main_go = rd("ci/modules/zig-ci/main.go");
-    let engine_json: Value =
-        serde_json::from_str(&rd("deploy/dagger-engine/engine.json")).unwrap_or(Value::Null);
-    let engine_toml = rd("deploy/dagger-engine/engine.toml");
-    let dagger_h = rd("specs/abi/dagger.h");
-    let domain_rs = rd("client-core/rust/libdagger-domain/src/lib.rs");
-    let adapters_rs = rd("client-core/rust/libdagger-adapters/src/lib.rs");
-    let adapters_http = rd("client-core/rust/libdagger-adapters/src/http.rs");
+    let dagger_toml = rd("ci/dagger.toml")?;
+    let dagger_lock = rd("ci/dagger.lock")?;
+    let rust_mod_toml = rd("ci/modules/rust-ci/dagger-module.toml")?;
+    let rust_main_go = rd("ci/modules/rust-ci/main.go")?;
+    let zig_main_go = rd("ci/modules/zig-ci/main.go")?;
+    let engine_json: Value = serde_json::from_str(&rd("deploy/dagger-engine/engine.json")?)
+        .map_err(|e| format!("parse engine.json: {e}"))?;
+    let engine_toml = rd("deploy/dagger-engine/engine.toml")?;
+    let dagger_h = rd("specs/abi/dagger.h")?;
+    let domain_rs = rd("client-core/rust/libdagger-domain/src/lib.rs")?;
+    let adapters_rs = rd("client-core/rust/libdagger-adapters/src/lib.rs")?;
+    let adapters_http = rd("client-core/rust/libdagger-adapters/src/http.rs")?;
 
     let checks: Vec<(&str, bool)> = vec![
         (
@@ -861,7 +883,7 @@ fn check_dagger_1_0_parity_matrix(root: &Path) -> Result<Value, String> {
                 .exists(),
         ),
         (
-            "live_upstream_v1_beta32_harness_present",
+            "live_upstream_v1_harness_present",
             root.join("specs/conformance/cabi-harness/live_upstream_test.c")
                 .exists(),
         ),
@@ -918,12 +940,23 @@ pub fn run_all(root: &Path, manifest_path: &Path, receipt_path: &Path) -> Result
         },
         "dependency_boundary_dag": {
             "machine_proved_locally": [
-                "37 Lean 4.36.0 theorems across Secret 11-scheme/128KB/cacheKey semantics, Workspace precedence & SDK non-inheritance, PR cache-poisoning isolation, CNSA 2.0 zero-256-bit-ECC/TLS1.3 policy, FFI struct_size/POST gates, OCI FSM safety, 6D anti-invariant dominance, Trust-Zone acyclic DAG, and Leased Scope invariants I1-I12",
-                "10 Z3 5.5.0 SMT-LIB2 unsat proof obligations (including Leased Scope I1-I12)",
+                format!(
+                    "{EXPECTED_LEAN_THEOREMS} Lean 4.36.0 theorems across Secret 11-scheme/128KB/cacheKey semantics, Workspace precedence & SDK non-inheritance, PR cache-poisoning isolation, CNSA 2.0 zero-256-bit-ECC/TLS1.3 policy, FFI struct_size/POST gates, OCI FSM safety, 6D anti-invariant dominance, Trust-Zone acyclic DAG, and Leased Scope invariants I1-I12"
+                ),
+                format!(
+                    "{} Z3 5.5.0 SMT-LIB2 unsat proof obligations (including Leased Scope I1-I12, hash/reset evidence gates, and non-vacuity witnesses)",
+                    EXPECTED_Z3_OBLIGATIONS.len()
+                ),
             ],
             "differential_and_upstream_verified": [
-                "39 OPA/Rego differential parity cases (CNSA 2.0 + 5x5 Trust-Zone matrix)",
-                "3-way C11 ABI conformance (67 tests each on Rust liblibdagger_ffi.a and Zig libdagger_zig.a; 32 LIBDAGGER_1.1 symbols verified in both Rust and Zig)",
+                format!(
+                    "{} OPA/Rego differential parity cases (CNSA 2.0 + 5x5 Trust-Zone matrix incl. Z0-specs self-edge denial)",
+                    opa_res["differential_cases_verified"].as_u64().unwrap_or(0)
+                ),
+                format!(
+                    "3-way C11 ABI conformance (Rust liblibdagger_ffi.a and Zig libdagger_zig.a; {} LIBDAGGER_1.1 symbols verified in both Rust and Zig)",
+                    rt_res["abi_symbols_verified_per_impl"].as_u64().unwrap_or(0)
+                ),
                 format!(
                     "Full upstream Dagger {} {}-type / {}-field introspection audit via dagger-cabi-gen",
                     up_res["upstream_tag"].as_str().unwrap_or("unknown"),
@@ -931,7 +964,10 @@ pub fn run_all(root: &Path, manifest_path: &Path, receipt_path: &Path) -> Result
                     up_res["schema_audit"]["total_fields"].as_u64().unwrap_or(0),
                 ),
                 "Upstream config.go engine.json key validation and NDJSON v2 ci/dagger.lock validation",
-                "14-point Dagger 1.0 parity feature matrix",
+                format!(
+                    "{}-point Dagger 1.0 parity feature matrix",
+                    matrix_res["controls_verified"].as_u64().unwrap_or(0)
+                ),
             ],
             "assumed_external_boundaries": [
                 "AWS-LC FIPS v3 (CMVP #5314) binary cryptographic implementation & ELF HMAC POST",
@@ -967,8 +1003,7 @@ pub fn run_all(root: &Path, manifest_path: &Path, receipt_path: &Path) -> Result
 }
 
 pub fn run_negative_tamper(root: &Path) -> Result<(), String> {
-    let tmp_dir: PathBuf =
-        std::env::temp_dir().join(format!("ckx-neg-tamper-{}", std::process::id()));
+    let tmp_dir: PathBuf = crate::unique_temp_dir("ckx-neg-tamper");
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).map_err(|e| format!("mkdir temp: {e}"))?;
 

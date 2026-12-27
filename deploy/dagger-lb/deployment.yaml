@@ -17,6 +17,8 @@ spec:
         app.kubernetes.io/name: dagger-lb
     spec:
       serviceAccountName: dagger-lb
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
       hostUsers: false
       affinity:
         podAntiAffinity:
@@ -71,9 +73,16 @@ spec:
             requests:
               cpu: "250m"
               memory: "128Mi"
+              ephemeral-storage: "64Mi"
             limits:
               cpu: "2"
               memory: "1Gi"
+              ephemeral-storage: "256Mi"
+          startupProbe:
+            tcpSocket:
+              port: cnsa2-mtls
+            periodSeconds: 2
+            failureThreshold: 30
           readinessProbe:
             tcpSocket:
               port: cnsa2-mtls
@@ -109,9 +118,16 @@ spec:
             requests:
               cpu: "100m"
               memory: "64Mi"
+              ephemeral-storage: "64Mi"
             limits:
               cpu: "1"
               memory: "512Mi"
+              ephemeral-storage: "128Mi"
+          startupProbe:
+            exec:
+              command: ["/usr/local/bin/ckodex-gate", "--health-check", "http://127.0.0.1:9090/healthz"]
+            periodSeconds: 2
+            failureThreshold: 30
           readinessProbe:
             exec:
               command: ["/usr/local/bin/ckodex-gate", "--health-check", "http://127.0.0.1:9090/healthz"]

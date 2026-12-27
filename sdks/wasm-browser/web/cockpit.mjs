@@ -122,7 +122,13 @@ function renderError(el, err) {
 
 function renderOk(el, value) {
   el.textContent = JSON.stringify(value, null, 2);
-  el.className = "status-ok";
+  const isOk =
+    value !== null &&
+    typeof value === "object" &&
+    value.ok !== false &&
+    value.verified !== false &&
+    value.admitted !== false;
+  el.className = isOk ? "status-ok" : "status-bad";
 }
 
 async function init() {
@@ -198,7 +204,29 @@ async function init() {
     const outEl = document.getElementById("verify-out");
     try {
       const raw = JSON.parse(document.getElementById("bundle-json").value);
-      const req = raw.bundle ? raw : { expected_digest_ref: raw.artifact_digest_ref, bundle: raw };
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error("bundle JSON must be an object");
+      }
+      if (raw.bundle !== undefined && (!raw.bundle || typeof raw.bundle !== "object" || Array.isArray(raw.bundle))) {
+        throw new Error("bundle property must be an object");
+      }
+      const rootEl = document.getElementById("trusted-root-json");
+      const rootText = rootEl ? rootEl.value.trim() : "";
+      let trustedRoot = raw.trusted_root ?? null;
+      if (rootText) {
+        const parsedRoot = JSON.parse(rootText);
+        if (!parsedRoot || typeof parsedRoot !== "object" || Array.isArray(parsedRoot)) {
+          throw new Error("trusted_root JSON must be an object");
+        }
+        trustedRoot = parsedRoot;
+      }
+      const req = raw.bundle
+        ? { ...raw, trusted_root: trustedRoot }
+        : {
+            expected_digest_ref: raw.artifact_digest_ref,
+            bundle: raw,
+            trusted_root: trustedRoot,
+          };
       const res = kernel.call("verify_mldsa87_bundle", req);
       renderOk(outEl, res);
     } catch (err) {
@@ -346,14 +374,26 @@ async function init() {
     const outEl = document.getElementById("trace-out");
     try {
       const listResp = await fetch("/v1/traces");
+      if (!listResp.ok) {
+        throw new Error(`GET /v1/traces failed: HTTP ${listResp.status}`);
+      }
       const list = await listResp.json();
-      if (!list.traces || list.traces.length === 0) {
+      if (!list || typeof list !== "object" || !Array.isArray(list.traces) || list.traces.length === 0) {
         renderOk(outEl, { message: "No traces ingested yet via POST /v1/traces", count: 0 });
         return;
       }
       const last = list.traces[list.traces.length - 1];
+      if (!last || typeof last.run_id !== "string" || !last.run_id) {
+        throw new Error("Latest trace entry missing valid run_id");
+      }
       const runResp = await fetch(`/v1/traces/${encodeURIComponent(last.run_id)}`);
+      if (!runResp.ok) {
+        throw new Error(`GET /v1/traces/${last.run_id} failed: HTTP ${runResp.status}`);
+      }
       const run = await runResp.json();
+      if (!run || typeof run !== "object" || !Array.isArray(run.spans)) {
+        throw new Error("Loaded trace run missing valid spans array");
+      }
       traceInput.value = JSON.stringify({ candidate: run, baseline: run }, null, 2);
       renderOk(outEl, {
         loaded_run_id: run.run_id,

@@ -28,7 +28,7 @@ This runbook defines the repeatable procedure for staging, verifying, transferri
   AIRGAP_OFFLINE=1 make verify && AIRGAP_OFFLINE=1 make test-all
   ```
   Setting `AIRGAP_OFFLINE=1` (or `CARGO_NET_OFFLINE=true`) exports `CARGO_NET_OFFLINE=true`, adds `--offline` to Cargo invocations, and forces `GOPROXY=off` across Go SDK/module checks.
-- **Standalone vs. co-packaged vendor staging:** Zone `Z1` (`runtime/rust`) is standalone via `ckx-oci-contract`. `make airgap-bundle` stages all 12 Rust workspaces plus `sdks/go-purego/vendor/`, pinned manifests, and `SHA384SUMS`; passing `AIRGAP_STANDALONE=1 make airgap-bundle` invokes `ckx-verify dmz-stage --stage-vendors --standalone-only --out artifacts/airgap-bundle/vendors` to stage the 11 workspaces excluding `runtime/rust`. Sibling `../ckodex-libcontainer` (for Linux `ckx-dagger-shim` deployment) and `../ckodex-dagger-sdk-zig` (consumed read-only by `sdks/zig` where present) are never mutated by `dagger-stack` tooling.
+- **Standalone vs. co-packaged vendor staging:** Zone `Z1` (`runtime/rust`) is standalone via `ckx-oci-contract`. `make airgap-bundle` stages all 12 Rust workspaces plus staged `artifacts/airgap-bundle/vendors/vendor-go/go-purego/vendor/`, pinned manifests, and `SHA384SUMS`; passing `AIRGAP_STANDALONE=1 make airgap-bundle` invokes `ckx-verify dmz-stage --stage-vendors --standalone-only --out artifacts/airgap-bundle/vendors` to stage the 11 workspaces excluding `runtime/rust`. Historical/optional sibling repos (`../ckodex-libcontainer` for Linux `ckx-dagger-shim` deployment context and `../ckodex-dagger-sdk-zig` read-only reference context) are not required for standalone builds and are never mutated by `dagger-stack` tooling.
 
 ## 3. Enclave vs. Public OCI Registry Mirror Configuration
 

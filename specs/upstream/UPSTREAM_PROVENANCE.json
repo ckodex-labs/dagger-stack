@@ -11,6 +11,14 @@
     "state",
     "telemetry"
   ],
+  "non_builtin_types": 150,
+  "public_api_counts": {
+    "enums": 29,
+    "fields": 982,
+    "inputs": 5,
+    "objects": 101
+  },
+  "schema": "ckodex.upstream.provenance.v1",
   "schema_file": "specs/upstream/dagger-v1.0.0-introspection.json",
   "schema_sha384": "9b9fd5b83ba4f3e3529a7f29cb96573f4508eb76561f36e83264ea7651d508678247d02c810a244cca7c2a3d7599a86e",
   "secret_schemes": [

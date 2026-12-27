@@ -7,7 +7,7 @@
 //! `ML-DSA-87`, packs an air-gapped OCI Image Layout `1.0.0` (`oci-layout/`), and generates
 //! downstream/sibling consumption templates.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,39 +19,15 @@ use libdagger_adapters::{MlDsa87Signer, OFFLINE_BUNDLE_CONTEXT, SignedOfflineBun
 use serde_json::{Value, json};
 
 use crate::sdk_assurance::write_deterministic_tar_gz;
-use crate::{CI_MODULES, rel_posix, sha256_hex, sha384_hex, walk_files};
+use crate::{
+    CI_MODULES, SKIP_DIRS, parse_sha384sums, read_release_version, rel_posix, sha256_hex,
+    sha384_hex, walk_files,
+};
 
 const CATALOG_SCHEMA: &str = "ckodex.dagger.module-catalog.v1";
 const DAGGER_MODULE_MEDIA_TYPE: &str = "application/vnd.ckodex.dagger.module.v1+gzip";
 const STATIC_MODULE_MEDIA_TYPE: &str = "application/vnd.ckodex.static.module.v1+gzip";
 const CATALOG_MANIFEST_MEDIA_TYPE: &str = "application/vnd.ckodex.module.catalog.v1+json";
-
-const SKIP_DIRS: &[&str] = &[
-    "target",
-    "target-cabi",
-    "target-cabi-fips",
-    "target-wasm",
-    ".win-target",
-    ".build",
-    ".zig-cache",
-    "zig-out",
-    "zig-out-fips",
-    ".git",
-    ".cache",
-    "artifacts",
-    "node_modules",
-    "__pycache__",
-];
-
-fn read_release_version(root: &Path) -> Result<String, String> {
-    let path = root.join("RELEASE_VERSION");
-    let raw = fs::read_to_string(&path).map_err(|e| format!("read '{}': {e}", path.display()))?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("RELEASE_VERSION is empty".to_string());
-    }
-    Ok(trimmed.to_string())
-}
 
 fn collect_module_entries(
     root: &Path,
@@ -363,6 +339,7 @@ pub fn build_module_package(root: &Path, out_dir: &Path, source_only: bool) -> R
             "ci/ssdlc-pipeline",
             "static-rust-sdk-crates/ci/ssdlc-pipeline",
         ),
+        ("specs/policy", "static-rust-sdk-crates/specs/policy"),
     ] {
         collect_module_entries(root, src, dst, &mut sdk_crates)?;
     }
@@ -413,13 +390,18 @@ pub fn build_module_package(root: &Path, out_dir: &Path, source_only: bool) -> R
         let b = fs::read(root.join(rel)).map_err(|e| format!("read '{rel}': {e}"))?;
         abi_entries.push((rel.to_string(), sha256_hex(&b), sha384_hex(&b)));
     }
-    let cdx_doc = crate::sbom_audit::build_sdk_packages_cyclonedx_1_7(
+    let cdx_doc = crate::sbom_audit::build_artifact_packages_cyclonedx_1_7(
         root,
         &version,
         epoch,
+        &crate::sbom_audit::ArtifactBundleSpec {
+            root_name: "ckodex-dagger-modules",
+            kind: "module",
+            zone: "Z4-modules",
+        },
         &sbom_entries,
         &abi_entries,
-    );
+    )?;
     let cdx_bytes =
         serde_json::to_vec_pretty(&cdx_doc).map_err(|e| format!("serialize CDX 1.7: {e}"))?;
     let cdx_path = out_dir.join("module-catalog.cdx.json");
@@ -735,19 +717,25 @@ pub fn verify_module_package(dir: &Path) -> Result<(), String> {
     );
 
     let sums_raw = fs::read_to_string(dir.join("SHA384SUMS")).map_err(|e| e.to_string())?;
-    let mut seen = BTreeMap::new();
-    for line in sums_raw.lines() {
-        let t = line.trim();
-        if t.is_empty() {
-            continue;
-        }
-        let Some((dig, rel)) = t.split_once("  ") else {
-            return Err(format!("malformed SHA384SUMS line '{t}'"));
-        };
-        seen.insert(rel.to_string(), dig.to_string());
-    }
+    let seen = parse_sha384sums(&sums_raw)?;
     if seen != expected_sums {
         return Err("SHA384SUMS mismatch against verified module catalog contents".to_string());
+    }
+    let mut disk_files = Vec::new();
+    walk_files(dir, &["oci-layout"], &mut disk_files)?;
+    let mut expected_disk: BTreeSet<String> = expected_sums
+        .keys()
+        .filter(|k| !k.starts_with("oci-layout/"))
+        .cloned()
+        .collect();
+    expected_disk.insert("SHA384SUMS".to_string());
+    let actual_disk: BTreeSet<String> = disk_files.iter().map(|p| rel_posix(dir, p)).collect();
+    if actual_disk != expected_disk {
+        let extra: Vec<&String> = actual_disk.difference(&expected_disk).collect();
+        let missing: Vec<&String> = expected_disk.difference(&actual_disk).collect();
+        return Err(format!(
+            "module catalog directory contents mismatch: extra={extra:?}, missing={missing:?}"
+        ));
     }
 
     println!(
@@ -765,8 +753,7 @@ mod tests {
     #[test]
     fn module_package_builds_verifies_and_rejects_tamper() {
         let root = default_repo_root();
-        let out_dir =
-            std::env::temp_dir().join(format!("ckx-module-pkg-test-{}", std::process::id()));
+        let out_dir = crate::unique_temp_dir("ckx-module-pkg-test");
         let _ = fs::remove_dir_all(&out_dir);
 
         build_module_package(&root, &out_dir, true).unwrap();

@@ -173,6 +173,19 @@ def admitCrypto
   allowedKex kex &&
   allowedSig sig isTransitionalX509 hasValidDerogation
 
+inductive HashAlg where
+  | Sha384
+  | Sha512
+  | HkdfSha384
+  | Sha256
+  deriving DecidableEq, Repr
+
+def allowedHash : HashAlg → Bool
+  | .Sha384 => true
+  | .Sha512 => true
+  | .HkdfSha384 => true
+  | .Sha256 => false
+
 def admitFfiInit (structSize expectedSize flags fipsVersion : Nat) (postVerified : Bool) : Bool :=
   decide (structSize == expectedSize) &&
   decide (flags == 0) &&
@@ -366,11 +379,51 @@ def admitCancelEvidence
   decide (evidenceDeadlineMs > 0) &&
   decide (receiptElapsedMs ≤ evidenceDeadlineMs)
 
+inductive ResetActorKind where
+  | Human
+  | Secops
+  | ServiceOrBot
+  deriving DecidableEq, Repr
+
+structure ResetEvidence where
+  algorithm : SigAlg
+  actorKind : ResetActorKind
+  actorNonEmpty : Bool
+  matchesScopeUrn : Bool
+  sha384HexLen : Nat
+  sha384LowerHex : Bool
+  sigHexLen : Nat
+  sigLowerHex : Bool
+  deriving DecidableEq, Repr
+
+def validResetActor (kind : ResetActorKind) (nonEmpty : Bool) : Bool :=
+  match kind with
+  | .Human => nonEmpty
+  | .Secops => nonEmpty
+  | .ServiceOrBot => false
+
+def validResetEvidence (ev : ResetEvidence) : Bool :=
+  (ev.algorithm == .MlDsa87) &&
+  validResetActor ev.actorKind ev.actorNonEmpty &&
+  ev.matchesScopeUrn &&
+  decide (ev.sha384HexLen == 96) &&
+  ev.sha384LowerHex &&
+  decide (ev.sigHexLen == 9254) &&
+  ev.sigLowerHex
+
 /-- I9: Boot-time Quarantine History Gate. -/
 def admitBootHistoryGate (lastEffective : Option CancelCause) (hasValidReset : Bool) : Bool :=
   match lastEffective with
   | some .Quarantine => hasValidReset
   | _ => true
+
+def admitBootHistoryGateChecked
+    (lastEffective : Option CancelCause)
+    (ev : Option ResetEvidence) : Bool :=
+  match lastEffective, ev with
+  | some .Quarantine, some r => validResetEvidence r
+  | some .Quarantine, none => false
+  | _, _ => true
 
 /-- I10: Readiness requires all dependency grants, lock/policy digest verification, and receipt. -/
 def admitReady

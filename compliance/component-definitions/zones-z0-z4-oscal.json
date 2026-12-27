@@ -3,8 +3,8 @@
     "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d010",
     "metadata": {
       "title": "ckodex-dagger-platform Trust Zones Z0-Z4 Component Definition",
-      "last-modified": "2026-12-24T19:30:00-05:00",
-      "version": "1.0.0",
+      "last-modified": "2026-12-26T22:00:00-05:00",
+      "version": "1.0.0-rc.2",
       "oscal-version": "1.2.3",
       "roles": [
         { "id": "security-architect", "title": "CKODEX Security Architecture Board" },
@@ -23,7 +23,7 @@
         "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d000",
         "type": "software",
         "title": "Zone Z0 Normative Contracts (specs/)",
-        "description": "Single source of truth for C11 ABI (dagger.h), Buf v2 Protobufs, Lean 4 (37/37 theorems) + Z3 (10/10 unsat) formal parity proofs, upstream schema drift diffs, deterministic ML-DSA-87 offline fixtures, and OPA/Rego (19/19 default-deny tests) CNSA 2.0 + supply-chain gates.",
+        "description": "Single source of truth for C11 ABI (dagger.h), Buf v2 Protobufs, Lean 4 (56/56 theorems) + Z3 (12/12 unsat) formal parity proofs, upstream schema drift diffs, deterministic ML-DSA-87 offline fixtures, and OPA/Rego (leased_scope.rego, fips_crypto.rego, supply_chain.rego, zone_boundaries.rego; 27/27 default-deny tests) CNSA 2.0 + supply-chain gates.",
         "props": [
           { "name": "zone-id", "ns": "https://ckodex.internal/ns/oscal", "value": "Z0-specs" },
           { "name": "signing-spiffe-id", "ns": "https://ckodex.internal/ns/oscal", "value": "spiffe://ckodex.internal/ci/signer/specs" },
@@ -39,7 +39,7 @@
               {
                 "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a001",
                 "control-id": "sa-11",
-                "description": "Lean 4 (37/37 theorems, 0 forbidden axioms), Z3 (10/10 unsat), and OPA/Rego (19/19 default-deny tests) proofs with negative tamper gates verify specification coherence."
+                "description": "Lean 4 (56/56 theorems, 0 forbidden axioms), Z3 (12/12 unsat), and OPA/Rego (27/27 default-deny tests) proofs with negative tamper gates verify specification coherence."
               },
               {
                 "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a002",
@@ -53,8 +53,8 @@
       {
         "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d001",
         "type": "software",
-        "title": "Zone Z1 Runtime (../ckodex-libcontainer & runtime/rust/ckx-zygote)",
-        "description": "Canonical Apache-2.0 zero-unsafe OCI runtime (ckx-container, ckx-oci, ckx-dagger-shim mounted read-only at /usr/bin/crun and /usr/local/bin/runc) consumed from sibling repo ../ckodex-libcontainer, paired with runtime/rust/ckx-zygote UDS adapter enforcing Mode B anti-host-root uid_map (AP-22), pure-std peer UID policy gating (host UDS wrapper enforces OS SO_PEERCRED), and a zero-LGPL pure-Rust cBPF seccomp compiler.",
+        "title": "Zone Z1 Runtime (runtime/rust/ckx-oci-contract, runtime/rust/ckx-zygote; optional sibling ../ckodex-libcontainer)",
+        "description": "Standalone in-repo Apache-2.0 zero-unsafe OCI contract and hardening validator (runtime/rust/ckx-oci-contract) paired with runtime/rust/ckx-zygote UDS adapter enforcing Mode B anti-host-root uid_map (AP-22), pure-std peer UID policy gating (host UDS wrapper enforces OS SO_PEERCRED), and a zero-LGPL pure-Rust cBPF seccomp compiler; optional Linux deployment sibling ../ckodex-libcontainer provides ckx-container, ckx-oci, and ckx-dagger-shim (mounted read-only at /usr/bin/crun and /usr/local/bin/runc).",
         "props": [
           { "name": "zone-id", "ns": "https://ckodex.internal/ns/oscal", "value": "Z1-runtime" },
           { "name": "signing-spiffe-id", "ns": "https://ckodex.internal/ns/oscal", "value": "spiffe://ckodex.internal/ci/signer/runtime" },
@@ -127,7 +127,7 @@
         "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d003",
         "type": "service",
         "title": "Zone Z3 Polyglot SDKs & L7 Services (sdks/ & services/)",
-        "description": "Zero-crypto polyglot SDKs (Rust typed Dagger 1.0 builders + C ABI with --features fips, canonical Zig SDK + C ABI bridge, Swift 6 DaggerClient, C# .NET pure-BCL zero-NuGet Ckodex.Dagger, Python CFFI, CGO_ENABLED=0 Go purego, Browser wasm32 kernel + hardened cockpit bridge) alongside session-affine L7 load balancers (dagger-lb-rs and dagger-lb-zig with HTTP/1.1 smuggling hardening, raw binary framing, CNSA 2.0 mTLS, ckodex-gate consultation, and -Dfips parity) and ckodex-gate 6D state vector admission sidecar.",
+        "description": "Zero-crypto polyglot SDKs (Rust typed Dagger 1.0 builders + C ABI with --features fips, canonical Zig SDK + C ABI bridge, Swift 6 DaggerClient, C# .NET pure-BCL zero-NuGet Ckodex.Dagger, Python CFFI, CGO_ENABLED=0 Go purego, Browser wasm32 kernel + hardened cockpit bridge) alongside session-affine L7 load balancers (dagger-lb-rs and dagger-lb-zig with HTTP/1.1 smuggling hardening, raw binary framing, CNSA 2.0 mTLS, ckodex-gate consultation, and -Dfips parity), ckodex-gate 6D state vector admission sidecar, ckx-cas-proxy, ckx-agent-sandbox, and ckx-dagger.",
         "props": [
           { "name": "zone-id", "ns": "https://ckodex.internal/ns/oscal", "value": "Z3-sdks-services" },
           { "name": "signing-spiffe-id", "ns": "https://ckodex.internal/ns/oscal", "value": "spiffe://ckodex.internal/ci/signer/apps" },
@@ -153,7 +153,7 @@
               {
                 "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a011",
                 "control-id": "si-16",
-                "description": "SafeHandle RAII disposal, double-dispose idempotency, Use-After-Dispose ObjectDisposedException, and Rust #![forbid(unsafe_code)] across 11/14 non-FFI/non-WASM-shim crate packages (plus sdks/wasm-browser/kernel/src/kernel.rs)."
+                "description": "SafeHandle RAII disposal, double-dispose idempotency, Use-After-Dispose ObjectDisposedException, and Rust #![forbid(unsafe_code)] crate-wide across 12/15 packages (allowlisting FFI/WASM boundary shims libdagger-ffi/src/lib.rs, sdks/rust/dagger-client/src/lib.rs, and sdks/wasm-browser/kernel/src/lib.rs; sdks/wasm-browser/kernel/src/kernel.rs and dagger-client submodules enforce #![forbid(unsafe_code)])."
               }
             ]
           }

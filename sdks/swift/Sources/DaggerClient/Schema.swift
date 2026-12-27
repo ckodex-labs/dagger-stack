@@ -12,24 +12,35 @@ public indirect enum GraphQLLiteral: Sendable {
     case list([GraphQLLiteral])
     case inputObject([(String, GraphQLLiteral)])
 
-    fileprivate func formatGraphQL(into out: inout String) {
+    fileprivate func formatGraphQL(into out: inout String) throws {
         switch self {
         case .string(let s):
             out.append("\"")
-            for ch in s {
-                switch ch {
-                case "\\": out.append("\\\\")
-                case "\"": out.append("\\\"")
-                case "\n": out.append("\\n")
-                case "\r": out.append("\\r")
-                case "\t": out.append("\\t")
-                default: out.append(ch)
+            for scalar in s.unicodeScalars {
+                switch scalar.value {
+                case 0x5c: out.append("\\\\")
+                case 0x22: out.append("\\\"")
+                case 0x0a: out.append("\\n")
+                case 0x0d: out.append("\\r")
+                case 0x09: out.append("\\t")
+                case 0x00..<0x20:
+                    let hex = String(scalar.value, radix: 16, uppercase: false)
+                    let pad = String(repeating: "0", count: max(0, 4 - hex.count))
+                    out.append("\\u\(pad)\(hex)")
+                default:
+                    out.unicodeScalars.append(scalar)
                 }
             }
             out.append("\"")
         case .int(let n):
             out.append(String(n))
         case .double(let f):
+            guard f.isFinite else {
+                throw DaggerError.abiError(
+                    code: DaggerStatusCode.invalidArg.rawValue,
+                    message: "GraphQL float argument must be finite"
+                )
+            }
             out.append(String(f))
         case .bool(let b):
             out.append(b ? "true" : "false")
@@ -39,7 +50,7 @@ public indirect enum GraphQLLiteral: Sendable {
             out.append("[")
             for (idx, item) in items.enumerated() {
                 if idx > 0 { out.append(",") }
-                item.formatGraphQL(into: &out)
+                try item.formatGraphQL(into: &out)
             }
             out.append("]")
         case .inputObject(let fields):
@@ -48,7 +59,7 @@ public indirect enum GraphQLLiteral: Sendable {
                 if idx > 0 { out.append(",") }
                 out.append(pair.0)
                 out.append(":")
-                pair.1.formatGraphQL(into: &out)
+                try pair.1.formatGraphQL(into: &out)
             }
             out.append("}")
         }
@@ -100,7 +111,7 @@ public struct SelectionChain: Sendable {
         return SelectionChain(steps: next)
     }
 
-    public func buildGraphQL() -> String {
+    public func buildGraphQL() throws -> String {
         var out = "{"
         for (i, step) in steps.enumerated() {
             if i > 0 { out.append("{") }
@@ -111,7 +122,7 @@ public struct SelectionChain: Sendable {
                     if j > 0 { out.append(",") }
                     out.append(pair.0)
                     out.append(":")
-                    pair.1.formatGraphQL(into: &out)
+                    try pair.1.formatGraphQL(into: &out)
                 }
                 out.append(")")
             }
@@ -130,21 +141,45 @@ public struct SelectionChain: Sendable {
 
 private func unwrapLeafJSONValue(from rawJSON: String) throws -> Any {
     guard let data = rawJSON.data(using: .utf8) else {
-        throw DaggerError.ioError("non-UTF8 GraphQL response")
+        throw DaggerError.abiError(
+            code: DaggerStatusCode.invalidArg.rawValue,
+            message: "non-UTF8 GraphQL response"
+        )
     }
     let parsed: Any
     do {
-        parsed = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        parsed = try JSONSerialization.jsonObject(with: data, options: [])
     } catch {
-        throw DaggerError.ioError("invalid GraphQL JSON response: \(error)")
+        throw DaggerError.abiError(
+            code: DaggerStatusCode.invalidArg.rawValue,
+            message: "invalid GraphQL JSON response: \(error)"
+        )
     }
     guard let root = parsed as? [String: Any] else {
         return parsed
     }
-    if root["errors"] != nil && (root["data"] == nil || root["data"] is NSNull) {
-        throw DaggerError.ioError("GraphQL domain error: \(rawJSON)")
+    if let errVal = root["errors"], !(errVal is NSNull) {
+        if let errArr = errVal as? [Any] {
+            if !errArr.isEmpty {
+                throw DaggerError.abiError(
+                    code: DaggerStatusCode.invalidArg.rawValue,
+                    message: "GraphQL domain error: \(rawJSON)"
+                )
+            }
+        } else {
+            throw DaggerError.abiError(
+                code: DaggerStatusCode.invalidArg.rawValue,
+                message: "GraphQL domain error: \(rawJSON)"
+            )
+        }
     }
-    var cur: Any = root["data"] ?? root
+    guard let dataRoot = root["data"], !(dataRoot is NSNull) else {
+        throw DaggerError.abiError(
+            code: DaggerStatusCode.invalidArg.rawValue,
+            message: "GraphQL response missing data field: \(rawJSON)"
+        )
+    }
+    var cur: Any = dataRoot
     while let dict = cur as? [String: Any], dict.count == 1, let onlyVal = dict.values.first {
         cur = onlyVal
     }
@@ -152,7 +187,7 @@ private func unwrapLeafJSONValue(from rawJSON: String) throws -> Any {
 }
 
 private func executeLeafString(_ client: DaggerClient, chain: SelectionChain) throws -> String {
-    let raw = try client.executeGraphQL(chain.buildGraphQL())
+    let raw = try client.executeGraphQL(try chain.buildGraphQL())
     let val = try unwrapLeafJSONValue(from: raw)
     if let s = val as? String {
         return s
@@ -163,17 +198,29 @@ private func executeLeafString(_ client: DaggerClient, chain: SelectionChain) th
     if val is NSNull {
         return ""
     }
-    if JSONSerialization.isValidJSONObject(val),
-       let d = try? JSONSerialization.data(withJSONObject: val, options: [.sortedKeys]),
-       let s = String(data: d, encoding: .utf8)
-    {
+    if JSONSerialization.isValidJSONObject(val) {
+        let d: Data
+        do {
+            d = try JSONSerialization.data(withJSONObject: val, options: [.sortedKeys])
+        } catch {
+            throw DaggerError.abiError(
+                code: DaggerStatusCode.invalidArg.rawValue,
+                message: "failed to serialize GraphQL JSON value: \(error)"
+            )
+        }
+        guard let s = String(data: d, encoding: .utf8) else {
+            throw DaggerError.abiError(
+                code: DaggerStatusCode.invalidArg.rawValue,
+                message: "serialized GraphQL JSON is not valid UTF-8"
+            )
+        }
         return s
     }
     return raw
 }
 
 private func executeLeafBool(_ client: DaggerClient, chain: SelectionChain) throws -> Bool {
-    let raw = try client.executeGraphQL(chain.buildGraphQL())
+    let raw = try client.executeGraphQL(try chain.buildGraphQL())
     let val = try unwrapLeafJSONValue(from: raw)
     if let n = val as? NSNumber {
         return n.boolValue
@@ -182,11 +229,14 @@ private func executeLeafBool(_ client: DaggerClient, chain: SelectionChain) thro
         if s.lowercased() == "true" { return true }
         if s.lowercased() == "false" { return false }
     }
-    throw DaggerError.ioError("expected Bool from GraphQL response: \(raw)")
+    throw DaggerError.abiError(
+        code: DaggerStatusCode.invalidArg.rawValue,
+        message: "expected Bool from GraphQL response: \(raw)"
+    )
 }
 
 private func executeLeafInt(_ client: DaggerClient, chain: SelectionChain) throws -> Int {
-    let raw = try client.executeGraphQL(chain.buildGraphQL())
+    let raw = try client.executeGraphQL(try chain.buildGraphQL())
     let val = try unwrapLeafJSONValue(from: raw)
     if let n = val as? NSNumber {
         return n.intValue
@@ -194,19 +244,25 @@ private func executeLeafInt(_ client: DaggerClient, chain: SelectionChain) throw
     if let s = val as? String, let i = Int(s) {
         return i
     }
-    throw DaggerError.ioError("expected Int from GraphQL response: \(raw)")
+    throw DaggerError.abiError(
+        code: DaggerStatusCode.invalidArg.rawValue,
+        message: "expected Int from GraphQL response: \(raw)"
+    )
 }
 
 private func executeLeafDouble(_ client: DaggerClient, chain: SelectionChain) throws -> Double {
-    let raw = try client.executeGraphQL(chain.buildGraphQL())
+    let raw = try client.executeGraphQL(try chain.buildGraphQL())
     let val = try unwrapLeafJSONValue(from: raw)
-    if let n = val as? NSNumber {
+    if let n = val as? NSNumber, n.doubleValue.isFinite {
         return n.doubleValue
     }
-    if let s = val as? String, let d = Double(s) {
+    if let s = val as? String, let d = Double(s), d.isFinite {
         return d
     }
-    throw DaggerError.ioError("expected Double from GraphQL response: \(raw)")
+    throw DaggerError.abiError(
+        code: DaggerStatusCode.invalidArg.rawValue,
+        message: "expected finite Double from GraphQL response: \(raw)"
+    )
 }
 
 extension DaggerClient {

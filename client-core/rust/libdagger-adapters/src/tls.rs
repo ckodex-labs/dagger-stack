@@ -10,13 +10,12 @@
 //!   before transmitting any HTTP/GraphQL payload.
 
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::{BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -27,7 +26,10 @@ use rustls::{
 };
 use rustls_pki_types::pem::PemObject;
 
-use crate::http::{WireScopeHeaders, execute_http1_graphql, execute_http1_graphql_scoped};
+use crate::http::{
+    WireScopeHeaders, execute_http1_graphql, execute_http1_graphql_scoped, has_crlf_or_nul,
+    split_host_and_port,
+};
 use crate::pki_guard::TrustStoreGuard;
 use libdagger_domain::DomainError;
 
@@ -115,6 +117,18 @@ impl TlsEngineConfig {
     /// Parses `tls://HOST:PORT?ca_path=...&cert_path=...&key_path=...&server_name=...`
     /// or `https://HOST:PORT/path?...`, rejecting plaintext `tcp://`.
     pub fn parse_uri(uri: &str, ca_pem_override: Option<&str>) -> Result<Self, DomainError> {
+        if has_crlf_or_nul(uri) {
+            return Err(DomainError::InvalidArgument(
+                "TLS engine URI contains CRLF or NUL".to_string(),
+            ));
+        }
+        if let Some(ov) = ca_pem_override
+            && has_crlf_or_nul(ov)
+        {
+            return Err(DomainError::InvalidArgument(
+                "ca_pem_override contains CRLF or NUL".to_string(),
+            ));
+        }
         if uri.starts_with("tcp://") {
             return Err(DomainError::CryptoPolicyViolation(
                 "plaintext tcp:// transport is forbidden".to_string(),
@@ -145,24 +159,33 @@ impl TlsEngineConfig {
             None => (authority_and_path, default_path),
         };
 
-        if host_port.is_empty() || !host_port.contains(':') {
+        let (host, port) = split_host_and_port(host_port, 0)?;
+        if port == 0 {
             return Err(DomainError::InvalidArgument(format!(
                 "TLS engine URI must contain host:port, got '{uri}'"
             )));
         }
-
-        let host_only = host_port
-            .rsplit_once(':')
-            .map(|(h, _)| h)
-            .unwrap_or(host_port);
+        let host_only = host.trim_start_matches('[').trim_end_matches(']');
 
         let mut params = HashMap::new();
         for pair in query.split('&') {
             if pair.is_empty() {
                 continue;
             }
-            if let Some((k, v)) = pair.split_once('=') {
-                params.insert(k.to_string(), v.to_string());
+            let Some((k, v)) = pair.split_once('=') else {
+                return Err(DomainError::InvalidArgument(format!(
+                    "malformed query parameter '{pair}' in TLS engine URI"
+                )));
+            };
+            if k.is_empty() {
+                return Err(DomainError::InvalidArgument(
+                    "empty query parameter key in TLS engine URI".to_string(),
+                ));
+            }
+            if params.insert(k.to_string(), v.to_string()).is_some() {
+                return Err(DomainError::InvalidArgument(format!(
+                    "duplicate query parameter '{k}' in TLS engine URI"
+                )));
             }
         }
 
@@ -190,7 +213,7 @@ impl TlsEngineConfig {
             .unwrap_or_else(|| host_only.to_string());
 
         Ok(Self {
-            host_port: host_port.to_string(),
+            host_port: format!("{host}:{port}"),
             server_name,
             path: path.to_string(),
             ca_path,
@@ -200,26 +223,33 @@ impl TlsEngineConfig {
     }
 }
 
-pub(crate) fn load_certs(path: &PathBuf) -> Result<Vec<CertificateDer<'static>>, DomainError> {
-    let f = File::open(path)
-        .map_err(|e| DomainError::Io(format!("open cert '{}': {e}", path.display())))?;
-    let mut rd = BufReader::new(f);
+pub(crate) fn load_certs_from_bytes(
+    bytes: &[u8],
+    label: &str,
+) -> Result<Vec<CertificateDer<'static>>, DomainError> {
+    let mut rd = BufReader::new(bytes);
     let list = CertificateDer::pem_reader_iter(&mut rd)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| DomainError::Io(format!("parse PEM certs '{}': {e}", path.display())))?;
+        .map_err(|e| DomainError::Io(format!("parse PEM certs '{label}': {e}")))?;
     if list.is_empty() {
         return Err(DomainError::CryptoPolicyViolation(format!(
-            "PEM certificate file '{}' contained zero certificates",
-            path.display()
+            "PEM certificate file '{label}' contained zero certificates"
         )));
     }
     Ok(list)
 }
 
-pub(crate) fn load_private_key(path: &PathBuf) -> Result<PrivateKeyDer<'static>, DomainError> {
-    let f = File::open(path)
-        .map_err(|e| DomainError::Io(format!("open key '{}': {e}", path.display())))?;
-    let mut rd = BufReader::new(f);
+pub(crate) fn load_certs(path: &PathBuf) -> Result<Vec<CertificateDer<'static>>, DomainError> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| DomainError::Io(format!("open cert '{}': {e}", path.display())))?;
+    load_certs_from_bytes(&bytes, &path.display().to_string())
+}
+
+pub(crate) fn load_private_key_from_bytes(
+    bytes: &[u8],
+    label: &str,
+) -> Result<PrivateKeyDer<'static>, DomainError> {
+    let mut rd = BufReader::new(bytes);
     PrivateKeyDer::from_pem_reader(&mut rd)
         .map(Some)
         .or_else(|e| {
@@ -229,13 +259,16 @@ pub(crate) fn load_private_key(path: &PathBuf) -> Result<PrivateKeyDer<'static>,
                 Err(e)
             }
         })
-        .map_err(|e| DomainError::Io(format!("parse PEM key '{}': {e}", path.display())))?
+        .map_err(|e| DomainError::Io(format!("parse PEM key '{label}': {e}")))?
         .ok_or_else(|| {
-            DomainError::CryptoPolicyViolation(format!(
-                "no private key found in '{}'",
-                path.display()
-            ))
+            DomainError::CryptoPolicyViolation(format!("no private key found in '{label}'"))
         })
+}
+
+pub(crate) fn load_private_key(path: &PathBuf) -> Result<PrivateKeyDer<'static>, DomainError> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| DomainError::Io(format!("open key '{}': {e}", path.display())))?;
+    load_private_key_from_bytes(&bytes, &path.display().to_string())
 }
 
 /// Negotiated TLS 1.3 telemetry returned after post-handshake validation.
@@ -852,13 +885,40 @@ impl TlsSessionClient {
     pub fn connect_verified(
         &self,
     ) -> Result<(StreamOwned<ClientConnection, TcpStream>, NegotiatedTlsInfo), DomainError> {
-        self.connect_verified_with_alpn(&[])
+        self.connect_verified_with_alpn_and_timeout(&[], self.timeout)
     }
 
     /// Performs the TLS 1.3 handshake with optional ALPN protocols and post-handshake validation.
     pub fn connect_verified_with_alpn(
         &self,
         alpn_protocols: &[&[u8]],
+    ) -> Result<(StreamOwned<ClientConnection, TcpStream>, NegotiatedTlsInfo), DomainError> {
+        self.connect_verified_with_alpn_and_timeout(alpn_protocols, self.timeout)
+    }
+
+    /// Performs the TLS 1.3 handshake with optional ALPN protocols and an explicit timeout
+    /// (used to clamp handshakes to remaining Leased Scope deadlines).
+    pub fn connect_verified_with_alpn_and_timeout(
+        &self,
+        alpn_protocols: &[&[u8]],
+        io_timeout: Duration,
+    ) -> Result<(StreamOwned<ClientConnection, TcpStream>, NegotiatedTlsInfo), DomainError> {
+        let addrs: Vec<SocketAddr> = self
+            .config
+            .host_port
+            .to_socket_addrs()
+            .map_err(|e| DomainError::Io(format!("TLS resolve {}: {e}", self.config.host_port)))?
+            .collect();
+        self.connect_verified_addrs_with_alpn_and_timeout(&addrs, alpn_protocols, io_timeout)
+    }
+
+    /// Performs the TLS 1.3 handshake against caller-validated socket addresses (preventing
+    /// DNS rebinding TOCTOU) with a bounded TCP connect timeout and post-handshake checks.
+    pub fn connect_verified_addrs_with_alpn_and_timeout(
+        &self,
+        addrs: &[SocketAddr],
+        alpn_protocols: &[&[u8]],
+        io_timeout: Duration,
     ) -> Result<(StreamOwned<ClientConnection, TcpStream>, NegotiatedTlsInfo), DomainError> {
         let client_cfg = self.build_client_config_with_alpn(alpn_protocols)?;
         let server_name = ServerName::try_from(self.config.server_name.clone()).map_err(|_| {
@@ -868,9 +928,46 @@ impl TlsSessionClient {
             ))
         })?;
 
-        let handshake_timeout = Duration::from_secs(15).min(self.timeout);
-        let tcp = TcpStream::connect(&self.config.host_port)
-            .map_err(|e| DomainError::Io(format!("TLS connect {}: {e}", self.config.host_port)))?;
+        let handshake_timeout = Duration::from_secs(15).min(io_timeout);
+        if addrs.is_empty() {
+            return Err(DomainError::Io(format!(
+                "TLS resolve {}: no addresses returned",
+                self.config.host_port
+            )));
+        }
+        let deadline = Instant::now().checked_add(handshake_timeout);
+        let mut connected = None;
+        let mut last_err = None;
+        for addr in addrs {
+            let remaining = deadline
+                .map(|d| d.saturating_duration_since(Instant::now()))
+                .unwrap_or(handshake_timeout);
+            if remaining.is_zero() {
+                return Err(DomainError::Io(format!(
+                    "TLS connect {}: timed out",
+                    self.config.host_port
+                )));
+            }
+            match TcpStream::connect_timeout(addr, remaining) {
+                Ok(stream) => {
+                    connected = Some(stream);
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        let tcp = match connected {
+            Some(stream) => stream,
+            None => {
+                let err_msg = last_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "no reachable addresses".to_string());
+                return Err(DomainError::Io(format!(
+                    "TLS connect {}: {err_msg}",
+                    self.config.host_port
+                )));
+            }
+        };
         tcp.set_read_timeout(Some(handshake_timeout))
             .map_err(|e| DomainError::Io(e.to_string()))?;
         tcp.set_write_timeout(Some(handshake_timeout))
@@ -886,14 +983,14 @@ impl TlsSessionClient {
             .map_err(|e| {
                 DomainError::CryptoPolicyViolation(format!("TLS 1.3 handshake failed closed: {e}"))
             })?;
-        // Raise I/O timeout to the full session timeout for long-running DAG executions.
+        // Apply caller I/O timeout for subsequent GraphQL requests.
         tls_stream
             .sock
-            .set_read_timeout(Some(self.timeout))
+            .set_read_timeout(Some(io_timeout))
             .map_err(|e| DomainError::Io(e.to_string()))?;
         tls_stream
             .sock
-            .set_write_timeout(Some(self.timeout))
+            .set_write_timeout(Some(io_timeout))
             .map_err(|e| DomainError::Io(e.to_string()))?;
 
         let info = verify_cnsa2_handshake(
@@ -968,15 +1065,8 @@ impl TlsSessionClient {
         let eff_timeout = self
             .timeout
             .min(Duration::from_millis(scope_headers.deadline_remaining_ms));
-        let (mut tls_stream, info) = self.connect_verified()?;
-        tls_stream
-            .sock
-            .set_read_timeout(Some(eff_timeout))
-            .map_err(|e| DomainError::Io(e.to_string()))?;
-        tls_stream
-            .sock
-            .set_write_timeout(Some(eff_timeout))
-            .map_err(|e| DomainError::Io(e.to_string()))?;
+        let (mut tls_stream, info) =
+            self.connect_verified_with_alpn_and_timeout(&[], eff_timeout)?;
         let resp = execute_http1_graphql_scoped(
             &mut tls_stream,
             &self.config.host_port,
@@ -1118,11 +1208,34 @@ mod tests {
                 if stream.conn.complete_io(&mut stream.sock).is_err() {
                     return;
                 }
+                let mut raw_req = Vec::new();
                 let mut buf = [0u8; 4096];
-                if let Ok(n) = stream.read(&mut buf)
-                    && n > 0
-                {
-                    let req = String::from_utf8_lossy(&buf[..n]);
+                let header_end = loop {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break raw_req.len(),
+                        Ok(n) => {
+                            raw_req.extend_from_slice(&buf[..n]);
+                            if let Some(pos) = raw_req.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                        }
+                    }
+                };
+                if !raw_req.is_empty() {
+                    let head = String::from_utf8_lossy(&raw_req[..header_end]).into_owned();
+                    let cl = head
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                        .and_then(|l| l.split_once(':'))
+                        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    while raw_req.len().saturating_sub(header_end) < cl {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => raw_req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&raw_req);
                     if req.contains("POST /query") {
                         let body = r#"{"data":{"tls":"cnsa2-mtls-ok"}}"#;
                         let resp = format!(
@@ -1132,6 +1245,13 @@ mod tests {
                         );
                         let _ = stream.write_all(resp.as_bytes());
                         let _ = stream.flush();
+                        stream.conn.send_close_notify();
+                        let _ = stream.conn.complete_io(&mut stream.sock);
+                        let _ = stream
+                            .sock
+                            .set_read_timeout(Some(Duration::from_millis(100)));
+                        let mut drain = [0u8; 256];
+                        let _ = stream.read(&mut drain);
                     }
                 }
             }
@@ -1297,6 +1417,10 @@ mod tests {
                 0x02, 0x00, 0x00, 0x00, // ServerHello (0x02) len 0
             ];
             let _ = sock.write_all(&tls12_server_hello);
+            let _ = sock.flush();
+            let _ = sock.shutdown(std::net::Shutdown::Write);
+            let mut drain = [0u8; 128];
+            let _ = sock.read(&mut drain);
         });
 
         let uri = format!(
@@ -1409,8 +1533,32 @@ mod tests {
                     Some("spiffe://ckodex.internal/ci/protected/main")
                 );
                 assert_eq!(s1.negotiated().kx_group, NamedGroup::MLKEM1024);
+                let mut raw_req = Vec::new();
                 let mut buf = [0u8; 2048];
-                let _ = s1.read(&mut buf);
+                let header_end = loop {
+                    match s1.read(&mut buf) {
+                        Ok(0) | Err(_) => break raw_req.len(),
+                        Ok(n) => {
+                            raw_req.extend_from_slice(&buf[..n]);
+                            if let Some(pos) = raw_req.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                        }
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw_req[..header_end]).into_owned();
+                let cl = head
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                    .and_then(|l| l.split_once(':'))
+                    .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                while raw_req.len().saturating_sub(header_end) < cl {
+                    match s1.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw_req.extend_from_slice(&buf[..n]),
+                    }
+                }
                 let body = r#"{"data":{"acceptor":"ok"}}"#;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1420,6 +1568,9 @@ mod tests {
                 s1.write_all(resp.as_bytes()).unwrap();
                 s1.flush().unwrap();
                 s1.close_gracefully();
+                let _ = s1.set_read_timeout(Some(Duration::from_millis(100)));
+                let mut drain = [0u8; 256];
+                let _ = s1.read(&mut drain);
             }
 
             // Connection 2: negative X25519-only client must fail closed
@@ -1596,5 +1747,21 @@ mod tests {
         let mldsa87_cert = synthetic_cert_with_spki(&der_tlv(0x30, &mldsa87_spki_body));
         assert!(verify_cert_spki_cnsa2(&mldsa87_cert, Cnsa2TlsProfile::Strict).is_ok());
         assert!(verify_cert_spki_cnsa2(&mldsa87_cert, Cnsa2TlsProfile::TransitionalX509).is_ok());
+    }
+
+    #[test]
+    fn tls_uri_rejects_duplicate_params_crlf_and_handles_ipv6() {
+        let v6 = TlsEngineConfig::parse_uri("tls://[::1]:443/query?server_name=localhost", None)
+            .unwrap();
+        assert_eq!(v6.host_port, "[::1]:443");
+        assert_eq!(v6.server_name, "localhost");
+        let v6_def = TlsEngineConfig::parse_uri("tls://[::1]:443/query", None).unwrap();
+        assert_eq!(v6_def.server_name, "::1");
+        assert!(
+            TlsEngineConfig::parse_uri("tls://127.0.0.1:443?ca_path=a&ca_path=b", None).is_err()
+        );
+        assert!(TlsEngineConfig::parse_uri("tls://127.0.0.1:443?flagonly", None).is_err());
+        assert!(TlsEngineConfig::parse_uri("tls://127.0.0.1:443\r\n/query", None).is_err());
+        assert!(TlsEngineConfig::parse_uri("tls://127.0.0.1:443/query\0", None).is_err());
     }
 }

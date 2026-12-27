@@ -26,6 +26,9 @@ fn write_gql_str(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
             c => out.push(c),
         }
     }
@@ -33,13 +36,19 @@ fn write_gql_str(out: &mut String, s: &str) {
 }
 
 impl GqlLit {
-    fn format_gql(&self, out: &mut String) {
+    fn format_gql(&self, out: &mut String) -> Result<(), SdkError> {
         match self {
             Self::Str(s) => write_gql_str(out, s),
             Self::Int(n) => {
                 let _ = write!(out, "{n}");
             }
             Self::Float(f) => {
+                if !f.is_finite() {
+                    return Err(SdkError {
+                        code: 1,
+                        message: "GraphQL float argument must be finite".to_string(),
+                    });
+                }
                 let _ = write!(out, "{f}");
             }
             Self::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -50,7 +59,7 @@ impl GqlLit {
                     if i > 0 {
                         out.push(',');
                     }
-                    item.format_gql(out);
+                    item.format_gql(out)?;
                 }
                 out.push(']');
             }
@@ -61,11 +70,12 @@ impl GqlLit {
                         out.push(',');
                     }
                     let _ = write!(out, "{k}:");
-                    v.format_gql(out);
+                    v.format_gql(out)?;
                 }
                 out.push('}');
             }
         }
+        Ok(())
     }
 }
 
@@ -131,7 +141,7 @@ impl SelectionChain {
         next
     }
 
-    fn build_gql(&self) -> String {
+    fn build_gql(&self) -> Result<String, SdkError> {
         let mut out = String::from("{");
         for (i, step) in self.steps.iter().enumerate() {
             if i > 0 {
@@ -145,7 +155,7 @@ impl SelectionChain {
                         out.push(',');
                     }
                     let _ = write!(&mut out, "{k}:");
-                    v.format_gql(&mut out);
+                    v.format_gql(&mut out)?;
                 }
                 out.push(')');
             }
@@ -156,35 +166,292 @@ impl SelectionChain {
         for _ in 0..self.steps.len() {
             out.push('}');
         }
-        out
+        Ok(out)
+    }
+}
+
+enum GqlJson {
+    Null,
+    Bool(bool),
+    Number(String),
+    Str(String),
+    Array(Vec<GqlJson>),
+    Object(Vec<(String, GqlJson)>),
+}
+
+struct GqlJsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> GqlJsonParser<'a> {
+    fn err(msg: impl Into<String>) -> SdkError {
+        SdkError {
+            code: 1,
+            message: format!("invalid GraphQL JSON response: {}", msg.into()),
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, SdkError> {
+        if self.pos.saturating_add(4) > self.bytes.len() {
+            return Err(Self::err("truncated unicode escape"));
+        }
+        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+            .map_err(|_| Self::err("invalid unicode escape"))?;
+        self.pos += 4;
+        u16::from_str_radix(s, 16).map_err(|_| Self::err("bad hex in unicode escape"))
+    }
+
+    fn parse_str(&mut self) -> Result<String, SdkError> {
+        if self.peek() != Some(b'"') {
+            return Err(Self::err("expected string"));
+        }
+        self.pos += 1;
+        let mut out = Vec::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            self.pos += 1;
+            if b == b'"' {
+                return String::from_utf8(out).map_err(|_| Self::err("invalid UTF-8 string"));
+            }
+            if b < 0x20 {
+                return Err(Self::err("unescaped control byte"));
+            }
+            if b == b'\\' {
+                let esc = *self
+                    .bytes
+                    .get(self.pos)
+                    .ok_or_else(|| Self::err("truncated escape"))?;
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push(b'"'),
+                    b'\\' => out.push(b'\\'),
+                    b'/' => out.push(b'/'),
+                    b'b' => out.push(0x08),
+                    b'f' => out.push(0x0c),
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'u' => {
+                        let code = self.parse_hex4()?;
+                        let ch = if (0xD800..=0xDBFF).contains(&code) {
+                            if self.pos.saturating_add(2) <= self.bytes.len()
+                                && self.bytes[self.pos] == b'\\'
+                                && self.bytes[self.pos + 1] == b'u'
+                            {
+                                self.pos += 2;
+                                let low = self.parse_hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err(Self::err("invalid low surrogate"));
+                                }
+                                let cp = 0x10000
+                                    + (((u32::from(code) - 0xD800) << 10)
+                                        | (u32::from(low) - 0xDC00));
+                                char::from_u32(cp)
+                                    .ok_or_else(|| Self::err("invalid surrogate scalar"))?
+                            } else {
+                                return Err(Self::err("unpaired high surrogate"));
+                            }
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err(Self::err("unpaired low surrogate"));
+                        } else {
+                            char::from_u32(u32::from(code))
+                                .ok_or_else(|| Self::err("invalid scalar"))?
+                        };
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    }
+                    _ => return Err(Self::err("unsupported escape")),
+                }
+            } else {
+                out.push(b);
+            }
+        }
+        Err(Self::err("unterminated string"))
+    }
+
+    fn parse_number(&mut self) -> Result<String, SdkError> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(Self::err("invalid number")),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(Self::err("invalid fraction"));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(Self::err("invalid exponent"));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        std::str::from_utf8(&self.bytes[start..self.pos])
+            .map(str::to_string)
+            .map_err(|_| Self::err("invalid UTF-8 number"))
+    }
+
+    fn parse_val(&mut self, depth: usize) -> Result<GqlJson, SdkError> {
+        if depth > 64 {
+            return Err(Self::err("JSON nesting depth exceeded"));
+        }
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => {
+                self.pos += 1;
+                let mut entries = Vec::new();
+                self.skip_ws();
+                if self.peek() == Some(b'}') {
+                    self.pos += 1;
+                    return Ok(GqlJson::Object(entries));
+                }
+                loop {
+                    self.skip_ws();
+                    let k = self.parse_str()?;
+                    self.skip_ws();
+                    if self.peek() != Some(b':') {
+                        return Err(Self::err("expected ':'"));
+                    }
+                    self.pos += 1;
+                    let v = self.parse_val(depth + 1)?;
+                    entries.push((k, v));
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b'}') => {
+                            self.pos += 1;
+                            return Ok(GqlJson::Object(entries));
+                        }
+                        _ => return Err(Self::err("expected ',' or '}'")),
+                    }
+                }
+            }
+            Some(b'[') => {
+                self.pos += 1;
+                let mut items = Vec::new();
+                self.skip_ws();
+                if self.peek() == Some(b']') {
+                    self.pos += 1;
+                    return Ok(GqlJson::Array(items));
+                }
+                loop {
+                    items.push(self.parse_val(depth + 1)?);
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b']') => {
+                            self.pos += 1;
+                            return Ok(GqlJson::Array(items));
+                        }
+                        _ => return Err(Self::err("expected ',' or ']'")),
+                    }
+                }
+            }
+            Some(b'"') => Ok(GqlJson::Str(self.parse_str()?)),
+            Some(b't') if self.bytes[self.pos..].starts_with(b"true") => {
+                self.pos += 4;
+                Ok(GqlJson::Bool(true))
+            }
+            Some(b'f') if self.bytes[self.pos..].starts_with(b"false") => {
+                self.pos += 5;
+                Ok(GqlJson::Bool(false))
+            }
+            Some(b'n') if self.bytes[self.pos..].starts_with(b"null") => {
+                self.pos += 4;
+                Ok(GqlJson::Null)
+            }
+            Some(b'-' | b'0'..=b'9') => Ok(GqlJson::Number(self.parse_number()?)),
+            _ => Err(Self::err("unexpected token")),
+        }
     }
 }
 
 fn execute_leaf_raw(client: &DaggerClient, chain: &SelectionChain) -> Result<String, SdkError> {
-    let gql = chain.build_gql();
+    let gql = chain.build_gql()?;
     let resp = client.execute_graphql(&gql, None)?;
-    if resp.contains("\"errors\"") && !resp.contains("\"data\"") {
-        return Err(SdkError {
-            code: 12,
-            message: format!("GraphQL domain error: {resp}"),
-        });
+    let mut parser = GqlJsonParser {
+        bytes: resp.as_bytes(),
+        pos: 0,
+    };
+    let root = parser.parse_val(0)?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(GqlJsonParser::err("trailing data after JSON response"));
     }
-    Ok(extract_leaf_token(&resp).unwrap_or(resp))
-}
-
-fn extract_leaf_token(resp: &str) -> Option<String> {
-    let trimmed = resp.trim();
-    let no_end = trimmed.trim_end_matches(|c: char| c == '}' || c.is_ascii_whitespace());
-    if let Some(colon) = no_end.rfind(':') {
-        let val = no_end[colon + 1..].trim();
-        if let Some(stripped) = val.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-            return Some(stripped.replace("\\\"", "\"").replace("\\n", "\n"));
-        }
-        if !val.is_empty() && !val.starts_with('{') && !val.starts_with('[') {
-            return Some(val.to_string());
+    let GqlJson::Object(entries) = root else {
+        return Ok(resp);
+    };
+    let mut data_val: Option<GqlJson> = None;
+    for (k, v) in entries {
+        if k == "errors" {
+            let has_err = match &v {
+                GqlJson::Null => false,
+                GqlJson::Array(items) => !items.is_empty(),
+                _ => true,
+            };
+            if has_err {
+                return Err(SdkError {
+                    code: 1,
+                    message: format!("GraphQL domain error: {resp}"),
+                });
+            }
+        } else if k == "data" {
+            data_val = Some(v);
         }
     }
-    None
+    let mut cur = data_val.ok_or_else(|| SdkError {
+        code: 1,
+        message: format!("GraphQL response missing data field: {resp}"),
+    })?;
+    while let GqlJson::Object(mut obj) = cur {
+        if obj.len() == 1 {
+            let (_, v) = obj
+                .pop()
+                .ok_or_else(|| GqlJsonParser::err("empty object"))?;
+            cur = v;
+        } else {
+            return Ok(resp);
+        }
+    }
+    Ok(match cur {
+        GqlJson::Str(s) => s,
+        GqlJson::Bool(b) => if b { "true" } else { "false" }.to_string(),
+        GqlJson::Number(n) => n,
+        GqlJson::Null => String::new(),
+        GqlJson::Array(_) | GqlJson::Object(_) => resp,
+    })
 }
 
 /// Entry point for the generated 100%-coverage Dagger `v1.0.0` client.
@@ -1541,7 +1808,7 @@ impl<'a> AgentMessage<'a> {
         let chain = self.chain.push("edit", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -1761,7 +2028,7 @@ impl<'a> ArtifactMatrix<'a> {
         let chain = self.chain.push("count", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -2237,7 +2504,7 @@ impl<'a> Changeset<'a> {
         let chain = self.chain.push("isEmpty", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -2363,7 +2630,7 @@ impl<'a> Check<'a> {
         let chain = self.chain.push("pass", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -2522,7 +2789,7 @@ impl<'a> Command<'a> {
         let chain = self.chain.push("privilegedNesting", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -2533,7 +2800,7 @@ impl<'a> Command<'a> {
         let chain = self.chain.push("insecureRootCapabilities", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -3910,7 +4177,7 @@ impl<'a> Container<'a> {
         let chain = self.chain.push("exists", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -4023,7 +4290,7 @@ impl<'a> Container<'a> {
         let chain = self.chain.push("exitCode", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -4866,7 +5133,7 @@ impl<'a> DiffStat<'a> {
         let chain = self.chain.push("addedLines", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -4877,7 +5144,7 @@ impl<'a> DiffStat<'a> {
         let chain = self.chain.push("removedLines", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -5245,7 +5512,7 @@ impl<'a> Directory<'a> {
         let chain = self.chain.push("exists", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -5763,7 +6030,7 @@ impl<'a> EngineCache<'a> {
         let chain = self.chain.push("maxUsedSpace", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -5774,7 +6041,7 @@ impl<'a> EngineCache<'a> {
         let chain = self.chain.push("targetSpace", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -5785,7 +6052,7 @@ impl<'a> EngineCache<'a> {
         let chain = self.chain.push("reservedSpace", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -5796,7 +6063,7 @@ impl<'a> EngineCache<'a> {
         let chain = self.chain.push("minFreeSpace", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -5827,7 +6094,7 @@ impl<'a> EngineCacheEntry<'a> {
         let chain = self.chain.push("diskSpaceBytes", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -5838,7 +6105,7 @@ impl<'a> EngineCacheEntry<'a> {
         let chain = self.chain.push("createdTimeUnixNano", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -5849,7 +6116,7 @@ impl<'a> EngineCacheEntry<'a> {
         let chain = self.chain.push("mostRecentUseTimeUnixNano", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -5860,7 +6127,7 @@ impl<'a> EngineCacheEntry<'a> {
         let chain = self.chain.push("activelyUsed", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -5909,7 +6176,7 @@ impl<'a> EngineCacheEntrySet<'a> {
         let chain = self.chain.push("entryCount", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -5920,7 +6187,7 @@ impl<'a> EngineCacheEntrySet<'a> {
         let chain = self.chain.push("diskSpaceBytes", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -6106,7 +6373,7 @@ impl<'a> EnvFile<'a> {
         let chain = self.chain.push("exists", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -6416,7 +6683,7 @@ impl<'a> File<'a> {
         let chain = self.chain.push("size", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -7140,7 +7407,7 @@ impl<'a> GitBundle<'a> {
         let chain = self.chain.push("version", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -7555,7 +7822,7 @@ impl<'a> GitRef<'a> {
         let chain = self.chain.push("contains", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -8068,7 +8335,7 @@ impl<'a> HealthcheckConfig<'a> {
         let chain = self.chain.push("shell", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -8103,7 +8370,7 @@ impl<'a> HealthcheckConfig<'a> {
         let chain = self.chain.push("retries", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -8516,7 +8783,7 @@ impl<'a> JSONValue<'a> {
         let chain = self.chain.push("asInteger", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -8551,7 +8818,7 @@ impl<'a> JSONValue<'a> {
         let chain = self.chain.push("asBoolean", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -8725,7 +8992,7 @@ impl<'a> LLM<'a> {
         let chain = self.chain.push("contextWindow", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -9110,7 +9377,7 @@ impl<'a> LLM<'a> {
         let chain = self.chain.push("hasPending", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -9145,7 +9412,7 @@ impl<'a> LLM<'a> {
         let chain = self.chain.push("contextTokens", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -9270,7 +9537,7 @@ impl<'a> LLMContentBlock<'a> {
         let chain = self.chain.push("errored", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -9427,7 +9694,7 @@ impl<'a> LLMTokenUsage<'a> {
         let chain = self.chain.push("inputTokens", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -9438,7 +9705,7 @@ impl<'a> LLMTokenUsage<'a> {
         let chain = self.chain.push("outputTokens", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -9449,7 +9716,7 @@ impl<'a> LLMTokenUsage<'a> {
         let chain = self.chain.push("cachedTokenReads", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -9460,7 +9727,7 @@ impl<'a> LLMTokenUsage<'a> {
         let chain = self.chain.push("cachedTokenWrites", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -9471,7 +9738,7 @@ impl<'a> LLMTokenUsage<'a> {
         let chain = self.chain.push("totalTokens", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -10286,7 +10553,7 @@ impl<'a> ModuleSource<'a> {
         let chain = self.chain.push("configExists", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -10582,7 +10849,7 @@ impl<'a> Port<'a> {
         let chain = self.chain.push("port", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -10607,7 +10874,7 @@ impl<'a> Port<'a> {
             .push("experimentalSkipHealthcheck", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -10667,7 +10934,7 @@ impl<'a> Prompt<'a> {
         let chain = self.chain.push("boolean", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -11561,7 +11828,7 @@ impl<'a> SDKConfig<'a> {
         let chain = self.chain.push("debug", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -11660,7 +11927,7 @@ impl<'a> SearchResult<'a> {
         let chain = self.chain.push("lineNumber", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -11671,7 +11938,7 @@ impl<'a> SearchResult<'a> {
         let chain = self.chain.push("absoluteOffset", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -11714,7 +11981,7 @@ impl<'a> SearchSubmatch<'a> {
         let chain = self.chain.push("start", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -11725,7 +11992,7 @@ impl<'a> SearchSubmatch<'a> {
         let chain = self.chain.push("end", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -12007,7 +12274,7 @@ impl<'a> ServiceEndpoint<'a> {
         let chain = self.chain.push("tcpPort", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -12156,7 +12423,7 @@ impl<'a> SourceMap<'a> {
         let chain = self.chain.push("line", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -12167,7 +12434,7 @@ impl<'a> SourceMap<'a> {
         let chain = self.chain.push("column", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -12198,7 +12465,7 @@ impl<'a> Stat<'a> {
         let chain = self.chain.push("size", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -12221,7 +12488,7 @@ impl<'a> Stat<'a> {
         let chain = self.chain.push("permissions", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<i64>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected i64, got '{s}'"),
             })
         })
@@ -12369,7 +12636,7 @@ impl<'a> TypeDef<'a> {
         let chain = self.chain.push("optional", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -14084,7 +14351,7 @@ impl<'a> WorkspaceModule<'a> {
         let chain = self.chain.push("entrypoint", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -14113,7 +14380,7 @@ impl<'a> WorkspaceModule<'a> {
         let chain = self.chain.push("main", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -14168,7 +14435,7 @@ impl<'a> WorkspaceModuleSetting<'a> {
         let chain = self.chain.push("isString", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -14179,7 +14446,7 @@ impl<'a> WorkspaceModuleSetting<'a> {
         let chain = self.chain.push("isList", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })
@@ -14190,7 +14457,7 @@ impl<'a> WorkspaceModuleSetting<'a> {
         let chain = self.chain.push("isObject", gql_args, None);
         execute_leaf_raw(self.client, &chain).and_then(|s| {
             s.parse::<bool>().map_err(|_| SdkError {
-                code: 12,
+                code: 1,
                 message: format!("expected bool, got '{s}'"),
             })
         })

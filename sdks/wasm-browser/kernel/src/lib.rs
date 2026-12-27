@@ -30,10 +30,14 @@ pub unsafe extern "C" fn wasm_dealloc(ptr: *mut u8, len: usize) {
         return;
     }
     // SAFETY: Caller passes the exact `(ptr, len)` owned boxed slice previously forgotten.
-    let _ = unsafe { Vec::from_raw_parts(ptr, len, len) };
+    unsafe {
+        let slice = slice::from_raw_parts_mut(ptr, len);
+        drop(Box::from_raw(slice));
+    }
 }
 
 /// Dispatches raw UTF-8 byte slices without truncating pointers (safe on 32-bit WASM and 64-bit hosts).
+#[must_use]
 pub fn dispatch_bytes(op_bytes: &[u8], in_bytes: &[u8]) -> String {
     if op_bytes.len() > 128 {
         return format!(
@@ -101,9 +105,16 @@ pub unsafe extern "C" fn wasm_call(
 
 fn pack_response(resp_str: String) -> u64 {
     let resp = resp_str.into_bytes().into_boxed_slice();
-    let out_len = resp.len() as u64;
-    let out_ptr = Box::into_raw(resp).cast::<u8>() as usize as u64;
-    (out_ptr << 32) | (out_len & 0xffff_ffff)
+    let Ok(out_len) = u32::try_from(resp.len()) else {
+        return 0;
+    };
+    let raw = Box::into_raw(resp);
+    let Ok(out_ptr) = u32::try_from(raw.cast::<u8>() as usize) else {
+        // SAFETY: `raw` was just returned by `Box::into_raw` and has not been aliased or freed.
+        unsafe { drop(Box::from_raw(raw)) };
+        return 0;
+    };
+    (u64::from(out_ptr) << 32) | u64::from(out_len)
 }
 
 #[cfg(test)]
@@ -124,5 +135,9 @@ mod tests {
 
         let msg_in = dispatch_bytes(b"kernel_info", &bad_utf8);
         assert!(msg_in.contains("invalid UTF-8 in WASM input"));
+
+        let long_op = [b'a'; 129];
+        let msg_long = dispatch_bytes(&long_op, b"{}");
+        assert!(msg_long.contains("exceeds max length"));
     }
 }

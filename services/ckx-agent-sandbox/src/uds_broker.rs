@@ -113,23 +113,33 @@ pub fn push_gate_bridge_revoke(
 
 /// Builds a minimal non-root OCI 1.2.0 runtime `config.json` accepted by
 /// `ckx-runner admission-broker`'s `harden_dagger_oci_spec`.
-#[must_use]
+///
+/// Fails closed if `argv` is empty, contains NUL bytes, or if `working_dir` is
+/// non-absolute or contains `..`, `\`, or control bytes.
 pub fn build_sandbox_step_oci_spec_json(
     argv: &[String],
     working_dir: &str,
     policy: &AgentSandboxPolicy,
-) -> String {
+) -> Result<String, String> {
+    if argv.is_empty() || argv[0].is_empty() {
+        return Err("argv must be non-empty with a non-empty executable".to_string());
+    }
+    for arg in argv {
+        if arg.contains('\0') {
+            return Err("argv contains NUL byte".to_string());
+        }
+    }
+    if !working_dir.starts_with('/')
+        || working_dir.contains('\\')
+        || working_dir.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || working_dir.split('/').any(|seg| seg == "..")
+    {
+        return Err(format!(
+            "unsafe working_dir '{working_dir}': must be absolute without '..', backslashes, or control bytes"
+        ));
+    }
     let mem_bytes = u64::from(policy.budget.max_memory_mib.max(16)).saturating_mul(1024 * 1024);
-    let cwd = if working_dir.starts_with('/') {
-        working_dir
-    } else {
-        "/"
-    };
-    let args: Vec<&str> = if argv.is_empty() {
-        vec!["/bin/true"]
-    } else {
-        argv.iter().map(String::as_str).collect()
-    };
+    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
     let spec = serde_json::json!({
         "ociVersion": "1.2.0",
         "process": {
@@ -137,7 +147,7 @@ pub fn build_sandbox_step_oci_spec_json(
             "user": { "uid": 1000, "gid": 1000 },
             "args": args,
             "env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
-            "cwd": cwd,
+            "cwd": working_dir,
             "noNewPrivileges": true,
             "capabilities": {
                 "bounding": [],
@@ -182,19 +192,53 @@ pub fn build_sandbox_step_oci_spec_json(
             }
         }
     });
-    spec.to_string()
+    Ok(spec.to_string())
 }
 
 fn check_uds_path(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::FileTypeExt;
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
         let meta = std::fs::symlink_metadata(path)
             .map_err(|e| format!("stat UDS '{}': {e}", path.display()))?;
         if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
             return Err(format!(
                 "path '{}' is not a Unix domain socket",
                 path.display()
+            ));
+        }
+        if meta.mode() & 0o002 != 0 {
+            return Err(format!(
+                "UDS '{}' must not be world-writable (mode={:o})",
+                path.display(),
+                meta.mode() & 0o7777
+            ));
+        }
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| format!("UDS '{}' has no parent directory", path.display()))?;
+        let parent_meta = std::fs::symlink_metadata(parent)
+            .map_err(|e| format!("stat UDS parent '{}': {e}", parent.display()))?;
+        if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+            return Err(format!(
+                "UDS parent '{}' must be a non-symlink directory",
+                parent.display()
+            ));
+        }
+        if parent_meta.mode() & 0o002 != 0 {
+            return Err(format!(
+                "UDS parent '{}' must not be world-writable (mode={:o})",
+                parent.display(),
+                parent_meta.mode() & 0o7777
+            ));
+        }
+        if parent_meta.uid() != 0 && parent_meta.uid() != meta.uid() {
+            return Err(format!(
+                "UDS parent '{}' owner uid {} does not match socket owner uid {} or root",
+                parent.display(),
+                parent_meta.uid(),
+                meta.uid()
             ));
         }
         Ok(())

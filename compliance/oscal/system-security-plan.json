@@ -1,0 +1,244 @@
+{
+  "system-security-plan": {
+    "uuid": "5ddc2f30-d6fe-503c-9a0e-3d4f853b76f5",
+    "metadata": {
+      "title": "dagger-stack System Security Plan",
+      "last-modified": "2026-12-27T05:03:09Z",
+      "version": "1.0.0-rc.2",
+      "oscal-version": "1.2.3",
+      "roles": [
+        {
+          "id": "system-owner",
+          "title": "System Owner"
+        },
+        {
+          "id": "assessor",
+          "title": "Automated Governance Assessor"
+        },
+        {
+          "id": "author",
+          "title": "Engineering Team"
+        }
+      ],
+      "parties": [
+        {
+          "uuid": "13895df2-3da3-565c-9e6d-d8a79ae06420",
+          "type": "organization",
+          "name": "CKODEX Engineering",
+          "email-addresses": [
+            "security@ckodex.dev"
+          ]
+        }
+      ]
+    },
+    "import-profile": {
+      "href": "urn:nist:sp800-53:rev5:moderate"
+    },
+    "system-characteristics": {
+      "system-ids": [
+        {
+          "identifier-type": "https://ietf.org/rfc/rfc4122",
+          "id": "8011d20f-ca4f-55ba-8339-1dfe16cd3343"
+        }
+      ],
+      "system-name": "dagger-stack",
+      "description": "Repository dagger-stack with automated syft CycloneDX 1.7 SBOM grading and OSCAL 1.2.3 compliance maintenance.",
+      "security-sensitivity-level": "moderate",
+      "system-information": {
+        "information-types": [
+          {
+            "uuid": "8aa75bcf-5d09-53c0-ae10-5a145b42b968",
+            "title": "Supply Chain and Compliance Evidence",
+            "description": "syft-generated CycloneDX 1.7 SBOM, sbom-tools 0.5.0 quality report, and OSCAL 1.2.3 artifacts.",
+            "confidentiality-impact": {
+              "base": "fips-199-moderate"
+            },
+            "integrity-impact": {
+              "base": "fips-199-high"
+            },
+            "availability-impact": {
+              "base": "fips-199-moderate"
+            }
+          }
+        ]
+      },
+      "security-impact-level": {
+        "security-objective-confidentiality": "fips-199-moderate",
+        "security-objective-integrity": "fips-199-high",
+        "security-objective-availability": "fips-199-moderate"
+      },
+      "status": {
+        "state": "operational"
+      },
+      "authorization-boundary": {
+        "description": "Bounded by repository dagger-stack source tree, dependency locks, and compliance artifacts."
+      }
+    },
+    "system-implementation": {
+      "users": [
+        {
+          "uuid": "891a69cd-e922-5692-b053-1fdce6f17998",
+          "title": "Repository Maintainer",
+          "role-ids": [
+            "system-owner"
+          ],
+          "authorized-privileges": [
+            {
+              "title": "Generate and verify SBOM and OSCAL 1.2.3 artifacts",
+              "functions-performed": [
+                "scan-syft",
+                "grade-sbom",
+                "verify-oscal"
+              ]
+            }
+          ]
+        }
+      ],
+      "components": [
+        {
+          "uuid": "ccc0f903-e7fe-5b6f-a699-fe114e3b9d04",
+          "type": "software",
+          "title": "dagger-stack",
+          "description": "Repository dagger-stack v1.0.0-rc.2.",
+          "status": {
+            "state": "operational"
+          }
+        }
+      ]
+    },
+    "control-implementation": {
+      "description": "Automated supply-chain and compliance controls.",
+      "implemented-requirements": [
+        {
+          "uuid": "d5376f66-69b0-529b-9510-982381ed0b6f",
+          "control-id": "cm-3",
+          "by-components": [
+            {
+              "component-uuid": "ccc0f903-e7fe-5b6f-a699-fe114e3b9d04",
+              "uuid": "6e37d76f-40f8-5585-a4ea-a31d4ea8da0b",
+              "description": "Control cm-3 verified via ckx-compliance-bom (syft + sbom-tools 0.5.0 + OSCAL 1.2.3)."
+            }
+          ]
+        },
+        {
+          "uuid": "c41dfa29-088d-55b7-ac66-2cea729b11c1",
+          "control-id": "sa-11",
+          "by-components": [
+            {
+              "component-uuid": "ccc0f903-e7fe-5b6f-a699-fe114e3b9d04",
+              "uuid": "e4cad316-6450-52ca-8936-deb64b9870c8",
+              "description": "Control sa-11 verified via ckx-compliance-bom (syft + sbom-tools 0.5.0 + OSCAL 1.2.3)."
+            }
+          ]
+        },
+        {
+          "uuid": "62da87f4-5f60-58e6-945c-8742ac57d134",
+          "control-id": "sa-15",
+          "by-components": [
+            {
+              "component-uuid": "ccc0f903-e7fe-5b6f-a699-fe114e3b9d04",
+              "uuid": "b8227d70-73b8-5c50-94a2-5b032b1c5322",
+              "description": "Control sa-15 verified via ckx-compliance-bom (syft + sbom-tools 0.5.0 + OSCAL 1.2.3)."
+            }
+          ]
+        },
+        {
+          "uuid": "03a6e2ff-af2a-5862-843d-7e9524c497d7",
+          "control-id": "si-7",
+          "by-components": [
+            {
+              "component-uuid": "ccc0f903-e7fe-5b6f-a699-fe114e3b9d04",
+              "uuid": "e8673f98-ecf1-5300-9d0a-4868637b1d27",
+              "description": "Control si-7 verified via ckx-compliance-bom (syft + sbom-tools 0.5.0 + OSCAL 1.2.3)."
+            }
+          ]
+        },
+        {
+          "uuid": "a1c409b4-e19b-51d5-9e53-23fd365f256d",
+          "control-id": "sc-13",
+          "by-components": [
+            {
+              "component-uuid": "ccc0f903-e7fe-5b6f-a699-fe114e3b9d04",
+              "uuid": "2eddc8b5-10db-5860-843b-5f6aa8aa12c3",
+              "description": "Control sc-13 verified via ckx-compliance-bom (syft + sbom-tools 0.5.0 + OSCAL 1.2.3)."
+            }
+          ]
+        },
+        {
+          "uuid": "b32ef998-7b5d-5ff8-9243-911769c2c0ea",
+          "control-id": "ac-4",
+          "by-components": [
+            {
+              "component-uuid": "ccc0f903-e7fe-5b6f-a699-fe114e3b9d04",
+              "uuid": "19122c21-c863-592f-b946-0bb49d186973",
+              "description": "Control ac-4 verified via ckx-compliance-bom (syft + sbom-tools 0.5.0 + OSCAL 1.2.3)."
+            }
+          ]
+        }
+      ]
+    },
+    "back-matter": {
+      "resources": [
+        {
+          "uuid": "8e698c7f-08ba-5bb3-aed9-ffabf0981437",
+          "title": "dagger-stack CycloneDX 1.7 SBOM (syft, ML-DSA-87 signed)",
+          "description": "Authoritative syft-generated CycloneDX 1.7 SBOM signed with FIPS 204 ML-DSA-87 (JSF) and validated/graded with sbom-tools 0.5.0.",
+          "props": [
+            {
+              "name": "generator",
+              "value": "syft"
+            },
+            {
+              "name": "bom-format",
+              "value": "CycloneDX"
+            },
+            {
+              "name": "spec-version",
+              "value": "1.7"
+            },
+            {
+              "name": "sbom-tools-version",
+              "value": "0.5.0"
+            },
+            {
+              "name": "signature-algorithm",
+              "value": "ML-DSA-87"
+            },
+            {
+              "name": "signature-key-id",
+              "value": "sha384:460bd955e0af62284060b89ce316cd2a9770125407942014cfaac50b3e8a7416db03cd464c93ea8025a8e7c557b994ad"
+            },
+            {
+              "name": "component-count",
+              "value": "173"
+            },
+            {
+              "name": "quality-score",
+              "value": "93.78"
+            },
+            {
+              "name": "quality-grade",
+              "value": "A"
+            }
+          ],
+          "rlinks": [
+            {
+              "href": "../sbom/dagger-stack.cdx.json",
+              "media-type": "application/vnd.cyclonedx+json",
+              "hashes": [
+                {
+                  "algorithm": "SHA-384",
+                  "value": "cffb7187f14f31d69a0ece172c7bb40893fe25057339b73ae27e015fccdfd7d89107d7ff9e8ea558771645ab6c554751"
+                },
+                {
+                  "algorithm": "SHA-256",
+                  "value": "5ca45d3fc7f9e658684bf0feb551b1c48c4004bd71f162dde02bf64cddcd0a5e"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

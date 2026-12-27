@@ -47,7 +47,15 @@ pub mod error {
         }
     }
 
-    impl std::error::Error for LibcontainerAdapterError {}
+    impl std::error::Error for LibcontainerAdapterError {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            match self {
+                Self::OciSpec(err) => Some(err),
+                Self::Io(err) => Some(err),
+                Self::InvalidOciSpec(_) | Self::UnsafePath { .. } => None,
+            }
+        }
+    }
 
     impl From<oci_spec::OciSpecError> for LibcontainerAdapterError {
         fn from(err: oci_spec::OciSpecError) -> Self {
@@ -65,6 +73,43 @@ pub mod error {
 pub mod oci {
     use super::*;
     use crate::error::LibcontainerAdapterError;
+
+    /// Canonical list of 20 breakout/escalation syscalls forbidden in sandbox allowlists.
+    pub const FORBIDDEN_SYSCALLS: &[&str] = &[
+        "ptrace",
+        "chroot",
+        "bpf",
+        "kexec_load",
+        "kexec_file_load",
+        "init_module",
+        "finit_module",
+        "delete_module",
+        "mount",
+        "umount2",
+        "pivot_root",
+        "reboot",
+        "swapon",
+        "swapoff",
+        "userfaultfd",
+        "perf_event_open",
+        "open_by_handle_at",
+        "io_uring_setup",
+        "process_vm_readv",
+        "process_vm_writev",
+    ];
+
+    const FORBIDDEN_HOST_SOCKETS: &[&str] = &[
+        "/var/run/docker.sock",
+        "/run/docker.sock",
+        "/var/run/containerd/containerd.sock",
+        "/run/containerd/containerd.sock",
+        "/var/run/buildkit/buildkitd.sock",
+        "/run/buildkit/buildkitd.sock",
+        "/var/run/dagger/engine.sock",
+        "/run/dagger/engine.sock",
+    ];
+
+    const FORBIDDEN_BIND_FS_ROOTS: &[&str] = &["/proc", "/sys", "/dev"];
 
     /// Admission profile applied when validating an OCI runtime specification.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,12 +163,13 @@ pub mod oci {
         }
     }
 
-    /// Validates an OCI container identifier against path traversal and control bytes.
+    /// Validates an OCI container identifier against path traversal, leading `-`, and control bytes.
     pub fn validate_oci_container_id(container_id: &str) -> Result<(), LibcontainerAdapterError> {
         if container_id.is_empty()
             || container_id.len() > 128
             || container_id == "."
             || container_id == ".."
+            || container_id.starts_with('-')
             || container_id.contains('/')
             || container_id.contains('\\')
             || container_id.contains("..")
@@ -133,7 +179,9 @@ pub mod oci {
         {
             return Err(LibcontainerAdapterError::UnsafePath {
                 path: container_id.to_owned(),
-                reason: "invalid container ID (allowed: [A-Za-z0-9._-], no traversal)".to_owned(),
+                reason:
+                    "invalid container ID (allowed: [A-Za-z0-9._-], no traversal or leading '-')"
+                        .to_owned(),
             });
         }
         Ok(())
@@ -184,17 +232,68 @@ pub mod oci {
         Ok(seccomp)
     }
 
+    fn validate_path_no_traversal(
+        path: &std::path::Path,
+        field: &str,
+        require_absolute: bool,
+    ) -> Result<String, LibcontainerAdapterError> {
+        let Some(raw) = path.to_str() else {
+            return Err(LibcontainerAdapterError::UnsafePath {
+                path: path.to_string_lossy().into_owned(),
+                reason: format!("{field} must be valid UTF-8"),
+            });
+        };
+        if raw.is_empty() || raw.bytes().any(|b| b.is_ascii_control()) {
+            return Err(LibcontainerAdapterError::UnsafePath {
+                path: raw.to_owned(),
+                reason: format!("{field} must be non-empty without control bytes"),
+            });
+        }
+        if require_absolute && !raw.starts_with('/') {
+            return Err(LibcontainerAdapterError::UnsafePath {
+                path: raw.to_owned(),
+                reason: format!("{field} must be an absolute path"),
+            });
+        }
+        if raw.split('/').any(|seg| seg == "..") {
+            return Err(LibcontainerAdapterError::UnsafePath {
+                path: raw.to_owned(),
+                reason: format!("{field} must not contain '..' traversal segments"),
+            });
+        }
+        Ok(raw.to_owned())
+    }
+
     /// Compiles a hardened OCI runtime specification with isolated namespaces, resource limits,
     /// dropped capabilities, and optional default-deny seccomp profile.
     pub fn compile_hardened_oci_spec(
         cfg: &HardenedContainerConfig,
     ) -> Result<Spec, LibcontainerAdapterError> {
         validate_oci_container_id(&cfg.cell_id)?;
-        if cfg.args.is_empty() {
+        if cfg.args.is_empty() || cfg.args[0].is_empty() {
             return Err(LibcontainerAdapterError::InvalidOciSpec(
                 "process.args must not be empty".to_owned(),
             ));
         }
+        if cfg.args.iter().any(|a| a.contains('\0')) {
+            return Err(LibcontainerAdapterError::InvalidOciSpec(
+                "process.args must not contain NUL bytes".to_owned(),
+            ));
+        }
+        for entry in &cfg.env {
+            let Some((key, val)) = entry.split_once('=') else {
+                return Err(LibcontainerAdapterError::InvalidOciSpec(
+                    "process.env entries must use KEY=VALUE format".to_owned(),
+                ));
+            };
+            if key.is_empty() || key.bytes().any(|b| b.is_ascii_control()) || val.contains('\0') {
+                return Err(LibcontainerAdapterError::InvalidOciSpec(
+                    "process.env entry has empty key or control/NUL bytes".to_owned(),
+                ));
+            }
+        }
+        let rootfs_str = validate_path_no_traversal(&cfg.rootfs_path, "rootfs_path", false)?;
+        let cwd_str = validate_path_no_traversal(&cfg.working_dir, "working_dir", true)?;
         if cfg.pids_max <= 0 {
             return Err(LibcontainerAdapterError::InvalidOciSpec(
                 "pids_max must be positive".to_owned(),
@@ -203,6 +302,11 @@ pub mod oci {
         if cfg.memory_max_bytes <= 0 {
             return Err(LibcontainerAdapterError::InvalidOciSpec(
                 "memory_max_bytes must be positive".to_owned(),
+            ));
+        }
+        if matches!(cfg.user_namespace, Some((0, _)) | Some((_, 0))) {
+            return Err(LibcontainerAdapterError::InvalidOciSpec(
+                "user_namespace must not map host root UID 0 or GID 0 (AP-22)".to_owned(),
             ));
         }
         let empty_caps = LinuxCapabilitiesBuilder::default()
@@ -217,13 +321,13 @@ pub mod oci {
             .terminal(false)
             .args(cfg.args.clone())
             .env(cfg.env.clone())
-            .cwd(cfg.working_dir.to_string_lossy().into_owned())
+            .cwd(cwd_str)
             .no_new_privileges(true)
             .capabilities(empty_caps)
             .build()?;
 
         let root = RootBuilder::default()
-            .path(cfg.rootfs_path.to_string_lossy().into_owned())
+            .path(rootfs_str)
             .readonly(true)
             .build()?;
 
@@ -341,51 +445,159 @@ pub mod oci {
             .is_some_and(|rest| rest.starts_with('/'))
     }
 
+    fn is_equal_or_under(norm_path: &str, prefix: &str) -> bool {
+        norm_path == prefix
+            || norm_path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }
+
+    fn validate_host_path_against_escapes(
+        raw_path: &str,
+        label: &str,
+        check_bind_fs_roots: bool,
+    ) -> Result<(), LibcontainerAdapterError> {
+        if raw_path.is_empty() || raw_path.bytes().any(|b| b.is_ascii_control()) {
+            return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                "{label} '{raw_path}' must be non-empty without control bytes"
+            )));
+        }
+        if !raw_path.starts_with('/') {
+            return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                "{label} '{raw_path}' must be an absolute path"
+            )));
+        }
+        if raw_path.split('/').any(|seg| seg == "..") {
+            return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                "{label} '{raw_path}' must not contain '..' traversal segments"
+            )));
+        }
+        let norm = normalize_posix_path(raw_path);
+        if FORBIDDEN_HOST_SOCKETS
+            .iter()
+            .any(|sock| norm.contains(sock) || is_ancestor_or_equal(&norm, sock))
+        {
+            return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                "forbidden host socket or parent directory in {label} '{raw_path}'"
+            )));
+        }
+        if is_equal_or_under(&norm, "/dev/kvm") {
+            return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                "forbidden /dev/kvm mount path in {label} '{raw_path}'"
+            )));
+        }
+        if check_bind_fs_roots
+            && FORBIDDEN_BIND_FS_ROOTS
+                .iter()
+                .any(|root| is_equal_or_under(&norm, root))
+        {
+            return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                "forbidden host virtual/device bind mount in {label} '{raw_path}'"
+            )));
+        }
+        Ok(())
+    }
+
+    fn validate_spec_mounts(spec: &Spec) -> Result<(), LibcontainerAdapterError> {
+        let Some(mounts) = spec.mounts() else {
+            return Ok(());
+        };
+        for m in mounts {
+            let dst = validate_path_no_traversal(m.destination(), "mount.destination", true)
+                .map_err(|e| LibcontainerAdapterError::InvalidOciSpec(e.to_string()))?;
+            let norm_dst = normalize_posix_path(&dst);
+            if FORBIDDEN_HOST_SOCKETS.iter().any(|s| norm_dst.contains(s)) {
+                return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                    "forbidden host socket mount destination '{dst}'"
+                )));
+            }
+            if is_equal_or_under(&norm_dst, "/dev/kvm") {
+                return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                    "forbidden /dev/kvm mount destination '{dst}'"
+                )));
+            }
+            if m.typ()
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case("devtmpfs"))
+            {
+                return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                    "forbidden devtmpfs mount type targeting '{dst}'"
+                )));
+            }
+            let bind_like = is_bind_like_mount(m);
+            if bind_like
+                && FORBIDDEN_BIND_FS_ROOTS
+                    .iter()
+                    .any(|root| is_equal_or_under(&norm_dst, root))
+            {
+                return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                    "forbidden bind mount targeting '{dst}'"
+                )));
+            }
+
+            let src_opt = m.source().as_ref();
+            if bind_like {
+                let Some(src_path) = src_opt else {
+                    return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                        "bind mount to '{dst}' must specify an absolute source"
+                    )));
+                };
+                let src = validate_path_no_traversal(src_path, "mount.source", true)
+                    .map_err(|e| LibcontainerAdapterError::InvalidOciSpec(e.to_string()))?;
+                validate_host_path_against_escapes(&src, "mount.source", true)?;
+            } else if let Some(src_path) = src_opt {
+                let src = validate_path_no_traversal(src_path, "mount.source", false)
+                    .map_err(|e| LibcontainerAdapterError::InvalidOciSpec(e.to_string()))?;
+                if src.starts_with('/') {
+                    validate_host_path_against_escapes(&src, "mount.source", false)?;
+                } else if src.contains('/') {
+                    return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                        "relative mount source '{src}' rejected for destination '{dst}'"
+                    )));
+                }
+            }
+
+            let is_overlay = m.typ().as_deref() == Some("overlay");
+            if let Some(opts) = m.options() {
+                for opt in opts {
+                    if opt.contains(',') || opt.bytes().any(|b| b.is_ascii_control()) {
+                        return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                            "mount option '{opt}' contains forbidden ',' or control bytes (CVE-2026-115520)"
+                        )));
+                    }
+                    if let Some(lower) = opt.strip_prefix("lowerdir=") {
+                        if lower.is_empty() {
+                            return Err(LibcontainerAdapterError::InvalidOciSpec(
+                                "overlay lowerdir must not be empty".to_owned(),
+                            ));
+                        }
+                        for dir in lower.split(':') {
+                            validate_host_path_against_escapes(dir, "overlay lowerdir", true)?;
+                        }
+                    } else if let Some(upper) = opt.strip_prefix("upperdir=") {
+                        validate_host_path_against_escapes(upper, "overlay upperdir", true)?;
+                    } else if let Some(work) = opt.strip_prefix("workdir=") {
+                        validate_host_path_against_escapes(work, "overlay workdir", true)?;
+                    } else if let Some(data) = opt.strip_prefix("datadir=") {
+                        validate_host_path_against_escapes(data, "overlay datadir", true)?;
+                    } else if is_overlay && opt.is_empty() {
+                        return Err(LibcontainerAdapterError::InvalidOciSpec(
+                            "overlay mount option must not be empty".to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Hardens an arbitrary incoming Dagger OCI spec in-memory (drops caps, enforces NNP & readonly rootfs).
     pub fn harden_dagger_oci_spec(raw: &Spec) -> Result<Spec, LibcontainerAdapterError> {
         let mut spec = raw.clone();
         if let Some(root) = spec.root_mut() {
             root.set_readonly(Some(true));
         }
-        if let Some(mounts) = spec.mounts() {
-            const FORBIDDEN_SOCKETS: &[&str] = &[
-                "/var/run/docker.sock",
-                "/run/docker.sock",
-                "/var/run/containerd/containerd.sock",
-                "/run/containerd/containerd.sock",
-                "/var/run/buildkit/buildkitd.sock",
-                "/run/buildkit/buildkitd.sock",
-                "/var/run/dagger/engine.sock",
-                "/run/dagger/engine.sock",
-            ];
-            for m in mounts {
-                let src = m
-                    .source()
-                    .as_ref()
-                    .map(|p| p.to_string_lossy())
-                    .unwrap_or_default();
-                let dst = m.destination().to_string_lossy();
-                if FORBIDDEN_SOCKETS
-                    .iter()
-                    .any(|s| src.contains(s) || dst.contains(s))
-                {
-                    return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
-                        "forbidden host socket mount '{src}' -> '{dst}'"
-                    )));
-                }
-                if is_bind_like_mount(m) && src.starts_with('/') {
-                    let norm_src = normalize_posix_path(&src);
-                    if FORBIDDEN_SOCKETS
-                        .iter()
-                        .any(|sock| is_ancestor_or_equal(&norm_src, sock))
-                    {
-                        return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
-                            "forbidden parent directory bind mount '{src}' -> '{dst}'"
-                        )));
-                    }
-                }
-            }
-        }
+        validate_spec_mounts(&spec)?;
         if let Some(proc_cfg) = spec.process()
             && let Some(caps) = proc_cfg.capabilities()
         {
@@ -441,28 +653,6 @@ pub mod oci {
             && let Some(mut seccomp) = linux.seccomp().clone()
             && let Some(rules) = seccomp.syscalls().clone()
         {
-            const FORBIDDEN: &[&str] = &[
-                "ptrace",
-                "chroot",
-                "bpf",
-                "kexec_load",
-                "kexec_file_load",
-                "init_module",
-                "finit_module",
-                "delete_module",
-                "mount",
-                "umount2",
-                "pivot_root",
-                "reboot",
-                "swapon",
-                "swapoff",
-                "userfaultfd",
-                "perf_event_open",
-                "open_by_handle_at",
-                "io_uring_setup",
-                "process_vm_readv",
-                "process_vm_writev",
-            ];
             let filtered: Vec<_> = rules
                 .into_iter()
                 .filter_map(|mut rule| {
@@ -473,7 +663,7 @@ pub mod oci {
                         let kept: Vec<String> = rule
                             .names()
                             .iter()
-                            .filter(|n| !FORBIDDEN.contains(&n.as_str()))
+                            .filter(|n| !FORBIDDEN_SYSCALLS.contains(&n.as_str()))
                             .cloned()
                             .collect();
                         if kept.is_empty() {
@@ -520,11 +710,40 @@ pub mod oci {
                 ));
             }
         }
+        validate_spec_mounts(spec)?;
         let Some(linux) = spec.linux() else {
             return Err(LibcontainerAdapterError::InvalidOciSpec(
                 "missing linux section".to_owned(),
             ));
         };
+        if let Some(uid_maps) = linux.uid_mappings() {
+            for m in uid_maps {
+                if m.size() == 0
+                    || m.host_id() == 0
+                    || m.container_id().checked_add(m.size()).is_none()
+                    || m.host_id().checked_add(m.size()).is_none()
+                {
+                    return Err(LibcontainerAdapterError::InvalidOciSpec(
+                        "invalid uid_mappings entry (host root UID 0, zero size, or overflow rejected)"
+                            .to_owned(),
+                    ));
+                }
+            }
+        }
+        if let Some(gid_maps) = linux.gid_mappings() {
+            for m in gid_maps {
+                if m.size() == 0
+                    || m.host_id() == 0
+                    || m.container_id().checked_add(m.size()).is_none()
+                    || m.host_id().checked_add(m.size()).is_none()
+                {
+                    return Err(LibcontainerAdapterError::InvalidOciSpec(
+                        "invalid gid_mappings entry (host root GID 0, zero size, or overflow rejected)"
+                            .to_owned(),
+                    ));
+                }
+            }
+        }
         let required_ns: &[LinuxNamespaceType] = match profile {
             OciAdmissionProfile::HardenedSandbox => &[
                 LinuxNamespaceType::Pid,
@@ -593,41 +812,59 @@ pub mod oci {
                     "seccomp defaultAction must be default-deny".to_owned(),
                 ));
             }
-            const FORBIDDEN: &[&str] = &[
-                "ptrace",
-                "chroot",
-                "bpf",
-                "kexec_load",
-                "kexec_file_load",
-                "init_module",
-                "finit_module",
-                "delete_module",
-                "mount",
-                "umount2",
-                "pivot_root",
-                "reboot",
-                "swapon",
-                "swapoff",
-                "userfaultfd",
-                "perf_event_open",
-                "open_by_handle_at",
-                "io_uring_setup",
-                "process_vm_readv",
-                "process_vm_writev",
-            ];
+            if default_action == LinuxSeccompAction::ScmpActErrno {
+                let errno = seccomp.default_errno_ret().unwrap_or(1);
+                if errno == 0 || errno > 4095 {
+                    return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                        "seccomp defaultErrnoRet {errno} out of valid range 1..=4095"
+                    )));
+                }
+            }
+            if let Some(archs) = seccomp.architectures() {
+                for &arch in archs {
+                    if !matches!(
+                        arch,
+                        Arch::ScmpArchX86_64 | Arch::ScmpArchAarch64 | Arch::ScmpArchNative
+                    ) {
+                        return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                            "unsupported or 32-bit compat seccomp architecture {arch:?}"
+                        )));
+                    }
+                }
+            }
             if let Some(syscalls) = seccomp.syscalls() {
                 for rule in syscalls {
+                    if rule.args().as_ref().is_some_and(|a| !a.is_empty()) {
+                        return Err(LibcontainerAdapterError::InvalidOciSpec(
+                            "argument-filtered OCI seccomp rules rejected (fail closed)".to_owned(),
+                        ));
+                    }
+                    if rule.action() == LinuxSeccompAction::ScmpActTrace {
+                        return Err(LibcontainerAdapterError::InvalidOciSpec(
+                            "SCMP_ACT_TRACE rejected in seccomp policy".to_owned(),
+                        ));
+                    }
+                    if rule.action() == LinuxSeccompAction::ScmpActLog {
+                        return Err(LibcontainerAdapterError::InvalidOciSpec(
+                            "SCMP_ACT_LOG rejected in seccomp policy".to_owned(),
+                        ));
+                    }
                     if !allow_notify && rule.action() == LinuxSeccompAction::ScmpActNotify {
                         return Err(LibcontainerAdapterError::InvalidOciSpec(
                             "SCMP_ACT_NOTIFY rejected when supervisor disabled".to_owned(),
                         ));
                     }
-                    if matches!(
-                        rule.action(),
-                        LinuxSeccompAction::ScmpActAllow | LinuxSeccompAction::ScmpActLog
-                    ) {
+                    if rule.action() == LinuxSeccompAction::ScmpActErrno {
+                        let errno = rule.errno_ret().unwrap_or(1);
+                        if errno == 0 || errno > 4095 {
+                            return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
+                                "seccomp rule errnoRet {errno} out of valid range 1..=4095"
+                            )));
+                        }
+                    }
+                    if rule.action() == LinuxSeccompAction::ScmpActAllow {
                         for name in rule.names() {
-                            if FORBIDDEN.contains(&name.as_str()) {
+                            if FORBIDDEN_SYSCALLS.contains(&name.as_str()) {
                                 return Err(LibcontainerAdapterError::InvalidOciSpec(format!(
                                     "forbidden syscall '{name}' permitted in seccomp rule"
                                 )));
@@ -760,5 +997,284 @@ mod tests {
             .unwrap();
         ok_spec.set_mounts(Some(vec![tmpfs_run, app_bind]));
         assert!(harden_dagger_oci_spec(&ok_spec).is_ok());
+    }
+
+    #[test]
+    fn validates_container_id_config_bounds_and_error_source() {
+        use super::error::LibcontainerAdapterError;
+        use super::oci::{FORBIDDEN_SYSCALLS, validate_oci_container_id};
+        use std::error::Error;
+        use std::path::PathBuf;
+
+        assert_eq!(FORBIDDEN_SYSCALLS.len(), 20);
+        assert!(validate_oci_container_id("-bad").is_err());
+        assert!(validate_oci_container_id("ok-1.2_3").is_ok());
+
+        let base = HardenedContainerConfig::minimal_sandbox("cell-1", vec!["/bin/true".to_owned()]);
+
+        let mut root_userns = base.clone();
+        root_userns.user_namespace = Some((0, 1000));
+        assert!(compile_hardened_oci_spec(&root_userns).is_err());
+
+        let mut bad_rootfs = base.clone();
+        bad_rootfs.rootfs_path = PathBuf::from("../rootfs");
+        assert!(compile_hardened_oci_spec(&bad_rootfs).is_err());
+
+        let mut rel_cwd = base.clone();
+        rel_cwd.working_dir = PathBuf::from("work");
+        assert!(compile_hardened_oci_spec(&rel_cwd).is_err());
+
+        let mut bad_env = base.clone();
+        bad_env.env = vec!["NO_EQUALS".to_owned()];
+        assert!(compile_hardened_oci_spec(&bad_env).is_err());
+
+        let mut nul_arg = base.clone();
+        nul_arg.args = vec!["/bin/sh\0-c".to_owned()];
+        assert!(compile_hardened_oci_spec(&nul_arg).is_err());
+
+        let io_err = LibcontainerAdapterError::Io(std::io::Error::other("disk"));
+        assert!(io_err.source().is_some());
+    }
+
+    #[test]
+    fn validates_mounts_overlay_comma_injection_uid_maps_and_seccomp_centralized() {
+        use oci_spec::runtime::{
+            Arch, LinuxIdMappingBuilder, LinuxSeccompAction, LinuxSeccompArgBuilder,
+            LinuxSeccompBuilder, LinuxSeccompOperator, LinuxSyscallBuilder,
+        };
+
+        let base = compile_hardened_oci_spec(&HardenedContainerConfig::minimal_sandbox(
+            "cell-1",
+            vec!["/bin/true".to_owned()],
+        ))
+        .unwrap();
+
+        // Relative / traversal bind source & destination
+        for (src, dst, typ, opts) in [
+            ("relative/dir", "/mnt", "bind", vec!["bind".to_owned()]),
+            ("/safe/../etc", "/mnt", "bind", vec!["bind".to_owned()]),
+            ("/safe", "/mnt/../etc", "bind", vec!["bind".to_owned()]),
+            ("/safe", "rel/dst", "bind", vec!["bind".to_owned()]),
+            ("/proc/self", "/mnt", "bind", vec!["bind".to_owned()]),
+            ("/sys/kernel", "/mnt", "bind", vec!["bind".to_owned()]),
+            ("/dev", "/mnt", "bind", vec!["bind".to_owned()]),
+            ("/host/dev/kvm", "/dev/kvm", "bind", vec!["bind".to_owned()]),
+            ("tmpfs", "/dev/kvm", "tmpfs", vec!["nosuid".to_owned()]),
+            ("devtmpfs", "/dev", "devtmpfs", vec!["nosuid".to_owned()]),
+            ("devtmpfs", "/custom-dev", "DEVTMPFS", vec![]),
+            (
+                "overlay",
+                "/merged",
+                "overlay",
+                vec!["ro,nosuid".to_owned()],
+            ),
+            (
+                "overlay",
+                "/merged",
+                "overlay",
+                vec!["lowerdir=../bad".to_owned()],
+            ),
+            (
+                "overlay",
+                "/merged",
+                "overlay",
+                vec!["lowerdir=/ok:/proc".to_owned()],
+            ),
+            (
+                "overlay",
+                "/merged",
+                "overlay",
+                vec!["upperdir=/var/run/docker.sock".to_owned()],
+            ),
+            (
+                "overlay",
+                "/merged",
+                "overlay",
+                vec!["workdir=/dev".to_owned()],
+            ),
+        ] {
+            let mut spec = base.clone();
+            let mount = MountBuilder::default()
+                .source(src)
+                .destination(dst)
+                .typ(typ)
+                .options(opts)
+                .build()
+                .unwrap();
+            spec.set_mounts(Some(vec![mount]));
+            assert!(
+                validate_oci_spec_with_profile(&spec, OciAdmissionProfile::HardenedSandbox)
+                    .is_err(),
+                "expected mount {src} -> {dst} ({typ}) to be rejected"
+            );
+        }
+
+        // Valid overlay mount passes.
+        let mut ok_overlay = base.clone();
+        ok_overlay.set_mounts(Some(vec![
+            MountBuilder::default()
+                .source("overlay")
+                .destination("/merged")
+                .typ("overlay")
+                .options(vec![
+                    "lowerdir=/var/lib/layers/a:/var/lib/layers/b".to_owned(),
+                    "upperdir=/var/lib/layers/upper".to_owned(),
+                    "workdir=/var/lib/layers/work".to_owned(),
+                ])
+                .build()
+                .unwrap(),
+        ]));
+        assert!(
+            validate_oci_spec_with_profile(&ok_overlay, OciAdmissionProfile::HardenedSandbox)
+                .is_ok()
+        );
+
+        // uid_mappings 0 0 rejected.
+        let mut bad_uid = base.clone();
+        if let Some(linux) = bad_uid.linux_mut() {
+            linux.set_uid_mappings(Some(vec![
+                LinuxIdMappingBuilder::default()
+                    .container_id(0u32)
+                    .host_id(0u32)
+                    .size(1u32)
+                    .build()
+                    .unwrap(),
+            ]));
+        }
+        assert!(
+            validate_oci_spec_with_profile(&bad_uid, OciAdmissionProfile::HardenedSandbox).is_err()
+        );
+
+        // gid_mappings host_id 0 rejected.
+        let mut bad_gid = base.clone();
+        if let Some(linux) = bad_gid.linux_mut() {
+            linux.set_gid_mappings(Some(vec![
+                LinuxIdMappingBuilder::default()
+                    .container_id(0u32)
+                    .host_id(0u32)
+                    .size(1u32)
+                    .build()
+                    .unwrap(),
+            ]));
+        }
+        assert!(
+            validate_oci_spec_with_profile(&bad_gid, OciAdmissionProfile::HardenedSandbox).is_err()
+        );
+        let mut root_gid_cfg =
+            HardenedContainerConfig::minimal_sandbox("cell-1", vec!["/bin/true".to_owned()]);
+        root_gid_cfg.user_namespace = Some((1000, 0));
+        assert!(compile_hardened_oci_spec(&root_gid_cfg).is_err());
+
+        // defaultErrnoRet == 0 rejected.
+        let mut bad_errno = base.clone();
+        if let Some(linux) = bad_errno.linux_mut() {
+            linux.set_seccomp(Some(
+                LinuxSeccompBuilder::default()
+                    .default_action(LinuxSeccompAction::ScmpActErrno)
+                    .default_errno_ret(0u32)
+                    .architectures(vec![Arch::ScmpArchX86_64])
+                    .build()
+                    .unwrap(),
+            ));
+        }
+        assert!(
+            validate_oci_spec_with_profile(&bad_errno, OciAdmissionProfile::HardenedSandbox)
+                .is_err()
+        );
+
+        // 32-bit compat arch rejected.
+        let mut bad_arch = base.clone();
+        if let Some(linux) = bad_arch.linux_mut() {
+            linux.set_seccomp(Some(
+                LinuxSeccompBuilder::default()
+                    .default_action(LinuxSeccompAction::ScmpActErrno)
+                    .default_errno_ret(1u32)
+                    .architectures(vec![Arch::ScmpArchX86_64, Arch::ScmpArchX86])
+                    .build()
+                    .unwrap(),
+            ));
+        }
+        assert!(
+            validate_oci_spec_with_profile(&bad_arch, OciAdmissionProfile::HardenedSandbox)
+                .is_err()
+        );
+
+        // rule.args() rejected.
+        let mut bad_args = base.clone();
+        if let Some(linux) = bad_args.linux_mut() {
+            let arg = LinuxSeccompArgBuilder::default()
+                .index(0usize)
+                .value(1u64)
+                .op(LinuxSeccompOperator::ScmpCmpEq)
+                .build()
+                .unwrap();
+            linux.set_seccomp(Some(
+                LinuxSeccompBuilder::default()
+                    .default_action(LinuxSeccompAction::ScmpActErrno)
+                    .default_errno_ret(1u32)
+                    .architectures(vec![Arch::ScmpArchX86_64])
+                    .syscalls(vec![
+                        LinuxSyscallBuilder::default()
+                            .names(vec!["read".to_owned()])
+                            .action(LinuxSeccompAction::ScmpActAllow)
+                            .args(vec![arg])
+                            .build()
+                            .unwrap(),
+                    ])
+                    .build()
+                    .unwrap(),
+            ));
+        }
+        assert!(
+            validate_oci_spec_with_profile(&bad_args, OciAdmissionProfile::HardenedSandbox)
+                .is_err()
+        );
+
+        // SCMP_ACT_TRACE rejected.
+        let mut bad_trace = base.clone();
+        if let Some(linux) = bad_trace.linux_mut() {
+            linux.set_seccomp(Some(
+                LinuxSeccompBuilder::default()
+                    .default_action(LinuxSeccompAction::ScmpActErrno)
+                    .default_errno_ret(1u32)
+                    .architectures(vec![Arch::ScmpArchX86_64])
+                    .syscalls(vec![
+                        LinuxSyscallBuilder::default()
+                            .names(vec!["read".to_owned()])
+                            .action(LinuxSeccompAction::ScmpActTrace)
+                            .build()
+                            .unwrap(),
+                    ])
+                    .build()
+                    .unwrap(),
+            ));
+        }
+        assert!(
+            validate_oci_spec_with_profile(&bad_trace, OciAdmissionProfile::HardenedSandbox)
+                .is_err()
+        );
+
+        // SCMP_ACT_LOG rejected.
+        let mut bad_log = base;
+        if let Some(linux) = bad_log.linux_mut() {
+            linux.set_seccomp(Some(
+                LinuxSeccompBuilder::default()
+                    .default_action(LinuxSeccompAction::ScmpActErrno)
+                    .default_errno_ret(1u32)
+                    .architectures(vec![Arch::ScmpArchX86_64])
+                    .syscalls(vec![
+                        LinuxSyscallBuilder::default()
+                            .names(vec!["read".to_owned()])
+                            .action(LinuxSeccompAction::ScmpActLog)
+                            .build()
+                            .unwrap(),
+                    ])
+                    .build()
+                    .unwrap(),
+            ));
+        }
+        assert!(
+            validate_oci_spec_with_profile(&bad_log, OciAdmissionProfile::HardenedSandbox).is_err()
+        );
     }
 }

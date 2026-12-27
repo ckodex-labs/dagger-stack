@@ -24,12 +24,12 @@
   "history_retention_days": 2555,
   "codeowners_enforced": true,
   "required_status_checks": [
-    "Public Standalone Gate (Go Modules, C11 ABI, Rust Codegen, C#, WASM)"
+    "Public Standalone Gate (Rust 1.100.1, Go 1.27, C11 ABI, C#, WASM, Sanity)"
   ],
   "enclave_required_status_checks": [
-    "Offline Formal, DMZ Lockstep & 3-Way ABI Gate",
-    "SSDLC, SLSA Build/Source L3, VSA & Publish Readiness Gate"
+    "Enclave Supplemental Gate (Formal, DMZ Lockstep, Air-Gap Bundles)"
   ],
+  "codeowners_enforced_note": "CODEOWNERS maps all five trust zones (Z0-Z4) and governance files to @MChorfa during single-maintainer bootstrap; two-party review is enforced once branch protection and a second reviewer per trust zone are enabled.",
   "bootstrap_single_maintainer_note": "During single-maintainer bootstrap on github.com/ckodex-labs, org-admin bypass applies until a second reviewer joins each trust zone.",
   "trust_zones": [
     {

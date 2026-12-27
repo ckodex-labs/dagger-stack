@@ -221,14 +221,41 @@ async function runOfflineTests() {
   assert.equal(cb.state, "closed");
   cb.recordFailure();
   assert.equal(cb.state, "open");
+  cb.releaseProbe(); // no-op in open
+  assert.equal(cb.state, "open");
   assert.equal(cb.allowRequest(), false);
   nowMs += 600;
   assert.equal(cb.allowRequest(), true);
   assert.equal(cb.state, "half_open");
   assert.equal(cb.allowRequest(), false);
+  cb.releaseProbe();
+  assert.equal(cb.state, "half_open");
+  assert.equal(cb.allowRequest(), true);
+  assert.equal(cb.allowRequest(), false);
+  cb.recordFailure();
+  assert.equal(cb.state, "open");
+  nowMs += 600;
+  assert.equal(cb.allowRequest(), true);
+  assert.equal(cb.state, "half_open");
   cb.recordSuccess();
   assert.equal(cb.state, "closed");
 
+  // Default idempotent=false must NOT retry transient 503
+  let nonIdemAttempts = 0;
+  await assert.rejects(
+    executeWithResilience(
+      async () => {
+        nonIdemAttempts += 1;
+        const err = new Error("service unavailable");
+        err.status = 503;
+        throw err;
+      },
+      { retryPolicy: new RetryPolicy({ maxAttempts: 3, baseDelayMs: 0, maxDelayMs: 0 }), sleepFn: async () => {} }
+    )
+  );
+  assert.equal(nonIdemAttempts, 1, "non-idempotent request must not retry HTTP 503");
+
+  // Explicit idempotent=true retries transient 503 and recovers
   let transientAttempts = 0;
   const recovered = await executeWithResilience(
     async () => {
@@ -240,10 +267,161 @@ async function runOfflineTests() {
       }
       return "ok";
     },
-    { retryPolicy: new RetryPolicy({ maxAttempts: 3, baseDelayMs: 0, maxDelayMs: 0 }), sleepFn: async () => {} }
+    { idempotent: true, retryPolicy: new RetryPolicy({ maxAttempts: 3, baseDelayMs: 0, maxDelayMs: 0 }), sleepFn: async () => {} }
   );
   assert.equal(recovered, "ok");
   assert.equal(transientAttempts, 3);
+
+  // Abort listener cleanup in finally
+  let adds = 0;
+  let removes = 0;
+  const spySignal = {
+    aborted: false,
+    addEventListener: () => { adds += 1; },
+    removeEventListener: () => { removes += 1; },
+  };
+  await executeWithResilience(async () => "clean", { signal: spySignal, timeoutMs: 500 });
+  assert.equal(adds, 1);
+  assert.equal(removes, 1);
+
+  // Negative tests: op bounds, empty op, invalid UTF-8, wasmAlloc returning 0
+  assert.equal(kernel.call("", {}).ok, false);
+  assert.equal(kernel.call("a".repeat(129), {}).ok, false);
+  const badUtf8 = new Uint8Array([0xff, 0xfe]);
+  const badPtr = kernel.wasmAlloc(badUtf8.length);
+  new Uint8Array(kernel.memory.buffer, badPtr, badUtf8.length).set(badUtf8);
+  const badPacked = BigInt.asUintN(64, kernel.wasmCall(badPtr, badUtf8.length, 0, 0));
+  const badOutPtr = Number((badPacked >> 32n) & 0xffffffffn);
+  const badOutLen = Number(badPacked & 0xffffffffn);
+  const badResp = JSON.parse(new TextDecoder().decode(new Uint8Array(kernel.memory.buffer, badOutPtr, badOutLen).slice()));
+  kernel.wasmDealloc(badOutPtr, badOutLen);
+  kernel.wasmDealloc(badPtr, badUtf8.length);
+  assert.equal(badResp.ok, false);
+  assert.match(badResp.error, /invalid UTF-8/);
+
+  const zeroAllocKernel = new DaggerWasmKernel({
+    exports: {
+      memory: kernel.memory,
+      wasm_alloc: () => 0,
+      wasm_dealloc: () => {},
+      wasm_call: () => 0n,
+    },
+  });
+  assert.throws(() => zeroAllocKernel.call("kernel_info", {}), /wasm_alloc failed/);
+
+  // Negative tests: rogue key / Ed25519 downgrade / invalid payload_sha384
+  const fakeBundle = {
+    artifact_digest_ref: "registry.internal.corp/releases/dagger-stack@sha256:969c899ee735d989bd66a5c6f42a0e8130603e7d037cff131dba716a4342b2a6",
+    algorithm: "Ed25519",
+    payload_sha384: "a".repeat(96),
+    verifying_key_hex: "00".repeat(32),
+    signature_hex: "00".repeat(64),
+  };
+  const fakeRoot = {
+    offlineOnly: true,
+    tufRequired: false,
+    tlogs: [{ hashAlgorithm: "SHA2_384" }],
+    trustedSigners: [{ algorithm: "ML-DSA-87", verifyingKeySha384: "b".repeat(96) }],
+  };
+  assert.equal(
+    kernel.verifyMlDsa87Bundle({
+      expectedDigestRef: fakeBundle.artifact_digest_ref,
+      bundle: fakeBundle,
+      trustedRoot: fakeRoot,
+    }).verified,
+    false
+  );
+  assert.equal(
+    kernel.verifyMlDsa87Bundle({
+      expectedDigestRef: fakeBundle.artifact_digest_ref,
+      bundle: { ...fakeBundle, algorithm: "ML-DSA-87", payload_sha384: "not-96-hex" },
+      trustedRoot: fakeRoot,
+    }).verified,
+    false
+  );
+  assert.equal(
+    kernel.verifyMlDsa87Bundle({
+      expectedDigestRef: fakeBundle.artifact_digest_ref,
+      bundle: { ...fakeBundle, algorithm: "ML-DSA-87", verifying_key_hex: "00".repeat(2592), signature_hex: "00".repeat(4627) },
+      trustedRoot: fakeRoot,
+    }).verified,
+    false
+  );
+
+  // Control character escaping (< 0x20) in buildJobQuery
+  const ctrlQ = kernel.buildJobQuery({
+    job: "hardened_container_plan",
+    image: fakeBundle.artifact_digest_ref,
+    cmd: ["echo", "a\x01\x07\x1fb"],
+    cache_key: "ctrl-test",
+  });
+  assert.equal(ctrlQ.ok, true);
+  assert.match(ctrlQ.graphql, /\\u0001\\u0007\\u001f/);
+
+  // loadFromUrl must NOT fall back to arrayBuffer() on HTTP 404/500
+  const origFetch = globalThis.fetch;
+  try {
+    let abCalled = false;
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls += 1;
+      return {
+        ok: false,
+        status: 404,
+        headers: { get: () => "application/wasm" },
+        arrayBuffer: async () => {
+          abCalled = true;
+          return new ArrayBuffer(0);
+        },
+      };
+    };
+    await assert.rejects(DaggerWasmKernel.loadFromUrl("http://127.0.0.1/missing.wasm"), /HTTP 404/);
+    assert.equal(fetchCalls, 1);
+    assert.equal(abCalled, false);
+
+    // runLiveJob enforces Content-Length pre-check and streaming byte cap
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: (k) => (k.toLowerCase() === "content-length" ? "9999999" : "application/json") },
+      body: null,
+      arrayBuffer: async () => new ArrayBuffer(0),
+    });
+    await assert.rejects(
+      kernel.runLiveJob("http://127.0.0.1/graphql", { job: "version" }, { maxResponseBytes: 128 }),
+      /Content-Length exceeds MAX_RESPONSE_BYTES/
+    );
+
+    let cancelled = false;
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      body: {
+        getReader: () => {
+          let sent = false;
+          return {
+            read: async () => {
+              if (!sent) {
+                sent = true;
+                return { done: false, value: new Uint8Array(200) };
+              }
+              return { done: true, value: undefined };
+            },
+            cancel: async () => { cancelled = true; },
+            releaseLock: () => {},
+          };
+        },
+      },
+    });
+    await assert.rejects(
+      kernel.runLiveJob("http://127.0.0.1/graphql", { job: "version" }, { maxResponseBytes: 128 }),
+      /exceeds MAX_RESPONSE_BYTES/
+    );
+    assert.equal(cancelled, true);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 
   for (const status of [400, 401, 403]) {
     let secAttempts = 0;

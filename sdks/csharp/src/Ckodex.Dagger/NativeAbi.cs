@@ -192,17 +192,29 @@ namespace Ckodex.Dagger
 
         public static Utf8NativeString CreateRequired(string value, bool sensitive = false)
         {
-            if (value.IndexOf('\0') >= 0)
+            if (value.Contains('\0', StringComparison.Ordinal))
             {
                 throw new ArgumentException("Embedded NUL byte rejected at C ABI boundary.", nameof(value));
             }
             int len = Encoding.UTF8.GetByteCount(value);
             nuint allocBytes = checked((nuint)len + 1);
             nint ptr = (nint)NativeMemory.Alloc(allocBytes);
-            var span = new Span<byte>((void*)ptr, len + 1);
-            Encoding.UTF8.GetBytes(value, span.Slice(0, len));
-            span[len] = 0;
-            return new Utf8NativeString(ptr, len + 1, sensitive);
+            try
+            {
+                var span = new Span<byte>((void*)ptr, len + 1);
+                Encoding.UTF8.GetBytes(value, span.Slice(0, len));
+                span[len] = 0;
+                return new Utf8NativeString(ptr, len + 1, sensitive);
+            }
+            catch
+            {
+                if (sensitive)
+                {
+                    CryptographicOperations.ZeroMemory(new Span<byte>((void*)ptr, len + 1));
+                }
+                NativeMemory.Free((void*)ptr);
+                throw;
+            }
         }
 
         public void Dispose()
@@ -357,6 +369,25 @@ namespace Ckodex.Dagger
             }
         }
 
+        public void FreeBytes(ref NativeDaggerBytes bytes)
+        {
+            try
+            {
+                if (bytes.Data != 0)
+                {
+                    fixed (NativeDaggerBytes* bp = &bytes)
+                    {
+                        BytesFree(bp);
+                    }
+                }
+            }
+            finally
+            {
+                bytes.Data = 0;
+                bytes.Len = 0;
+            }
+        }
+
         public string TakeAndFreeBytes(ref NativeDaggerBytes bytes)
         {
             try
@@ -370,12 +401,7 @@ namespace Ckodex.Dagger
             }
             finally
             {
-                fixed (NativeDaggerBytes* bp = &bytes)
-                {
-                    BytesFree(bp);
-                }
-                bytes.Data = 0;
-                bytes.Len = 0;
+                FreeBytes(ref bytes);
             }
         }
 

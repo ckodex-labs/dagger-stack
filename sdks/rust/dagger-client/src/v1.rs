@@ -97,6 +97,9 @@ fn write_gql_str(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
             c => out.push(c),
         }
     }
@@ -150,87 +153,292 @@ impl SelectionChain {
     }
 }
 
+enum GqlJson {
+    Null,
+    Bool(bool),
+    Number(String),
+    Str(String),
+    Array(Vec<GqlJson>),
+    Object(Vec<(String, GqlJson)>),
+}
+
+struct GqlJsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl GqlJsonParser<'_> {
+    fn err(msg: impl Into<String>) -> SdkError {
+        SdkError {
+            code: 1,
+            message: format!("invalid GraphQL JSON response: {}", msg.into()),
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, SdkError> {
+        if self.pos.saturating_add(4) > self.bytes.len() {
+            return Err(Self::err("truncated unicode escape"));
+        }
+        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+            .map_err(|_| Self::err("invalid unicode escape"))?;
+        self.pos += 4;
+        u16::from_str_radix(s, 16).map_err(|_| Self::err("bad hex in unicode escape"))
+    }
+
+    fn parse_str(&mut self) -> Result<String, SdkError> {
+        if self.peek() != Some(b'"') {
+            return Err(Self::err("expected string"));
+        }
+        self.pos += 1;
+        let mut out = Vec::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            self.pos += 1;
+            if b == b'"' {
+                return String::from_utf8(out).map_err(|_| Self::err("invalid UTF-8 string"));
+            }
+            if b < 0x20 {
+                return Err(Self::err("unescaped control byte"));
+            }
+            if b == b'\\' {
+                let esc = *self
+                    .bytes
+                    .get(self.pos)
+                    .ok_or_else(|| Self::err("truncated escape"))?;
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push(b'"'),
+                    b'\\' => out.push(b'\\'),
+                    b'/' => out.push(b'/'),
+                    b'b' => out.push(0x08),
+                    b'f' => out.push(0x0c),
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'u' => {
+                        let code = self.parse_hex4()?;
+                        let ch = if (0xD800..=0xDBFF).contains(&code) {
+                            if self.pos.saturating_add(2) <= self.bytes.len()
+                                && self.bytes[self.pos] == b'\\'
+                                && self.bytes[self.pos + 1] == b'u'
+                            {
+                                self.pos += 2;
+                                let low = self.parse_hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err(Self::err("invalid low surrogate"));
+                                }
+                                let cp = 0x10000
+                                    + (((u32::from(code) - 0xD800) << 10)
+                                        | (u32::from(low) - 0xDC00));
+                                char::from_u32(cp)
+                                    .ok_or_else(|| Self::err("invalid surrogate scalar"))?
+                            } else {
+                                return Err(Self::err("unpaired high surrogate"));
+                            }
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err(Self::err("unpaired low surrogate"));
+                        } else {
+                            char::from_u32(u32::from(code))
+                                .ok_or_else(|| Self::err("invalid scalar"))?
+                        };
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    }
+                    _ => return Err(Self::err("unsupported escape")),
+                }
+            } else {
+                out.push(b);
+            }
+        }
+        Err(Self::err("unterminated string"))
+    }
+
+    fn parse_number(&mut self) -> Result<String, SdkError> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(Self::err("invalid number")),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(Self::err("invalid fraction"));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(Self::err("invalid exponent"));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        std::str::from_utf8(&self.bytes[start..self.pos])
+            .map(str::to_string)
+            .map_err(|_| Self::err("invalid UTF-8 number"))
+    }
+
+    fn parse_val(&mut self, depth: usize) -> Result<GqlJson, SdkError> {
+        if depth > 64 {
+            return Err(Self::err("JSON nesting depth exceeded"));
+        }
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => {
+                self.pos += 1;
+                let mut entries = Vec::new();
+                self.skip_ws();
+                if self.peek() == Some(b'}') {
+                    self.pos += 1;
+                    return Ok(GqlJson::Object(entries));
+                }
+                loop {
+                    self.skip_ws();
+                    let k = self.parse_str()?;
+                    self.skip_ws();
+                    if self.peek() != Some(b':') {
+                        return Err(Self::err("expected ':'"));
+                    }
+                    self.pos += 1;
+                    let v = self.parse_val(depth + 1)?;
+                    entries.push((k, v));
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b'}') => {
+                            self.pos += 1;
+                            return Ok(GqlJson::Object(entries));
+                        }
+                        _ => return Err(Self::err("expected ',' or '}'")),
+                    }
+                }
+            }
+            Some(b'[') => {
+                self.pos += 1;
+                let mut items = Vec::new();
+                self.skip_ws();
+                if self.peek() == Some(b']') {
+                    self.pos += 1;
+                    return Ok(GqlJson::Array(items));
+                }
+                loop {
+                    items.push(self.parse_val(depth + 1)?);
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b']') => {
+                            self.pos += 1;
+                            return Ok(GqlJson::Array(items));
+                        }
+                        _ => return Err(Self::err("expected ',' or ']'")),
+                    }
+                }
+            }
+            Some(b'"') => Ok(GqlJson::Str(self.parse_str()?)),
+            Some(b't') if self.bytes[self.pos..].starts_with(b"true") => {
+                self.pos += 4;
+                Ok(GqlJson::Bool(true))
+            }
+            Some(b'f') if self.bytes[self.pos..].starts_with(b"false") => {
+                self.pos += 5;
+                Ok(GqlJson::Bool(false))
+            }
+            Some(b'n') if self.bytes[self.pos..].starts_with(b"null") => {
+                self.pos += 4;
+                Ok(GqlJson::Null)
+            }
+            Some(b'-' | b'0'..=b'9') => Ok(GqlJson::Number(self.parse_number()?)),
+            _ => Err(Self::err("unexpected token")),
+        }
+    }
+}
+
+fn parse_gql_envelope(resp: &str) -> Result<String, SdkError> {
+    let mut parser = GqlJsonParser {
+        bytes: resp.as_bytes(),
+        pos: 0,
+    };
+    let root = parser.parse_val(0)?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(GqlJsonParser::err("trailing data after JSON response"));
+    }
+    let GqlJson::Object(entries) = root else {
+        return Ok(resp.to_string());
+    };
+    let mut data_val: Option<GqlJson> = None;
+    for (k, v) in entries {
+        if k == "errors" {
+            let has_err = match &v {
+                GqlJson::Null => false,
+                GqlJson::Array(items) => !items.is_empty(),
+                _ => true,
+            };
+            if has_err {
+                return Err(SdkError {
+                    code: 1,
+                    message: format!("GraphQL domain error: {resp}"),
+                });
+            }
+        } else if k == "data" {
+            data_val = Some(v);
+        }
+    }
+    let mut cur = data_val.ok_or_else(|| SdkError {
+        code: 1,
+        message: format!("GraphQL response missing data field: {resp}"),
+    })?;
+    while let GqlJson::Object(mut obj) = cur {
+        if obj.len() == 1 {
+            let (_, v) = obj
+                .pop()
+                .ok_or_else(|| GqlJsonParser::err("empty object"))?;
+            cur = v;
+        } else {
+            return Ok(resp.to_string());
+        }
+    }
+    Ok(match cur {
+        GqlJson::Str(s) => s,
+        GqlJson::Bool(b) => if b { "true" } else { "false" }.to_string(),
+        GqlJson::Number(n) => n,
+        GqlJson::Null => String::new(),
+        GqlJson::Array(_) | GqlJson::Object(_) => resp.to_string(),
+    })
+}
+
 fn execute_leaf(client: &DaggerClient, chain: &SelectionChain) -> Result<String, SdkError> {
     let gql = chain.build_gql();
     let resp = client.execute_graphql(&gql, None)?;
-    if resp.contains("\"errors\"") && !resp.contains("\"data\"") {
-        return Err(SdkError {
-            code: 12,
-            message: format!("GraphQL domain error: {resp}"),
-        });
-    }
-    Ok(extract_leaf_scalar(&resp).unwrap_or(resp))
-}
-
-fn extract_leaf_scalar(json: &str) -> Option<String> {
-    let bytes = json.as_bytes();
-    let mut pos = 0usize;
-    let mut last_scalar: Option<String> = None;
-
-    while pos < bytes.len() {
-        match bytes[pos] {
-            b'"' => {
-                let start = pos + 1;
-                pos += 1;
-                while pos < bytes.len() {
-                    if bytes[pos] == b'\\' && pos + 1 < bytes.len() {
-                        pos += 2;
-                    } else if bytes[pos] == b'"' {
-                        break;
-                    } else {
-                        pos += 1;
-                    }
-                }
-                let end = pos;
-                if pos < bytes.len() {
-                    pos += 1;
-                }
-                let mut kpos = pos;
-                while kpos < bytes.len() && bytes[kpos].is_ascii_whitespace() {
-                    kpos += 1;
-                }
-                if kpos >= bytes.len() || bytes[kpos] != b':' {
-                    last_scalar = Some(decode_json_str(&json[start..end]));
-                }
-            }
-            b't' if json[pos..].starts_with("true") => {
-                last_scalar = Some("true".to_string());
-                pos += 4;
-            }
-            b'f' if json[pos..].starts_with("false") => {
-                last_scalar = Some("false".to_string());
-                pos += 5;
-            }
-            _ => pos += 1,
-        }
-    }
-
-    last_scalar
-}
-
-fn decode_json_str(inner: &str) -> String {
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('"') => out.push('"'),
-                Some('\\') => out.push('\\'),
-                Some('/') => out.push('/'),
-                Some('n') => out.push('\n'),
-                Some('r') => out.push('\r'),
-                Some('t') => out.push('\t'),
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    parse_gql_envelope(&resp)
 }
 
 /// Root Dagger 1.0 API entry point (`client.dag()`).
@@ -766,23 +974,61 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
+    fn read_http_request(sock: &mut std::net::TcpStream) -> Result<String, String> {
+        let mut data = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end = loop {
+            let n = sock.read(&mut chunk).map_err(|e| format!("read: {e}"))?;
+            if n == 0 {
+                return Err("unexpected EOF reading headers".to_string());
+            }
+            data.extend_from_slice(&chunk[..n]);
+            if let Some(idx) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                break idx + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&data[..header_end]);
+        let content_len = headers
+            .lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        while data.len().saturating_sub(header_end) < content_len {
+            let n = sock
+                .read(&mut chunk)
+                .map_err(|e| format!("read body: {e}"))?;
+            if n == 0 {
+                return Err("unexpected EOF reading body".to_string());
+            }
+            data.extend_from_slice(&chunk[..n]);
+        }
+        Ok(String::from_utf8_lossy(&data).into_owned())
+    }
+
     #[test]
     fn generates_exact_dagger_v1_graphql_queries_without_runtime_network() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let srv = thread::spawn(move || {
-            if let Ok((mut sock, _)) = listener.accept() {
-                let mut buf = [0u8; 4096];
-                let _ = sock.read(&mut buf);
-                let body =
-                    r#"{"data":{"directory":{"withNewFile":{"file":{"contents":"hello-v1"}}}}}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = sock.write_all(resp.as_bytes());
+        let srv = thread::spawn(move || -> Result<(), String> {
+            let (mut sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
+            let req = read_http_request(&mut sock)?;
+            if !req.contains("withNewFile") {
+                return Err(format!("missing withNewFile in request: {req}"));
             }
+            let body = r#"{"data":{"directory":{"withNewFile":{"file":{"contents":"hello-v1"}}}}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes())
+                .map_err(|e| format!("write: {e}"))?;
+            Ok(())
         });
 
         DaggerRuntime::init_with_fips(CryptoProfile::Cnsa2Strict, cfg!(feature = "fips")).unwrap();
@@ -835,7 +1081,40 @@ mod tests {
             .contents()
             .unwrap();
         assert_eq!(contents, "hello-v1");
-        srv.join().unwrap();
+        srv.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn json_envelope_handles_colons_unicode_escapes_control_bytes_and_data_with_errors() {
+        // Control chars < 0x20 escaped as \u00XX in GraphQL string literals
+        let mut escaped = String::new();
+        write_gql_str(&mut escaped, "a\u{0000}\u{0008}\u{000c}\u{001f}\n\r\t\"\\");
+        assert_eq!(
+            escaped,
+            "\"a\\u0000\\u0008\\u000c\\u001f\\n\\r\\t\\\"\\\\\""
+        );
+
+        // Colon inside string value + surrogate pair unicode escape
+        let colon_unicode = r#"{"data":{"msg":"key:val \u0041 \uD83D\uDE00"}}"#;
+        assert_eq!(
+            parse_gql_envelope(colon_unicode).unwrap(),
+            "key:val A \u{1F600}"
+        );
+
+        // Unpaired surrogate and unescaped control byte rejected with non-retryable code 1
+        let bad_surr = r#"{"data":{"msg":"\uD800"}}"#;
+        let err_surr = parse_gql_envelope(bad_surr).unwrap_err();
+        assert_eq!(err_surr.code, 1);
+
+        let bad_ctrl = "{\"data\":{\"msg\":\"a\x01b\"}}";
+        let err_ctrl = parse_gql_envelope(bad_ctrl).unwrap_err();
+        assert_eq!(err_ctrl.code, 1);
+
+        // "data" alongside non-empty "errors" still fails closed with non-retryable code 1
+        let partial_err = r#"{"data":{"version":"v1.0.0"},"errors":[{"message":"boom"}]}"#;
+        let err_dom = parse_gql_envelope(partial_err).unwrap_err();
+        assert_eq!(err_dom.code, 1);
+        assert!(err_dom.message.contains("GraphQL domain error"));
     }
 
     #[test]

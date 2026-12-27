@@ -23,7 +23,10 @@ use aws_lc_rs::digest::{SHA256, digest};
 use libdagger_domain::{DomainError, sha384_hex};
 use serde::{Deserialize, Serialize};
 
-use crate::http::{decode_chunked_body, resolve_session_timeout};
+use crate::http::{
+    decode_chunked_body, has_crlf_or_nul, parse_content_length_digits, reject_bare_cr_or_lf,
+    resolve_session_timeout, split_host_and_port,
+};
 use crate::receipt::{MlDsa87Signer, OFFLINE_BUNDLE_CONTEXT, SignedOfflineBundle};
 use crate::tls::{Cnsa2TlsProfile, TlsSessionClient};
 
@@ -175,60 +178,9 @@ pub fn sha384_digest(bytes: &[u8]) -> String {
     format!("sha384:{}", sha384_hex(bytes))
 }
 
-fn has_crlf_or_nul(s: &str) -> bool {
-    s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
-}
-
 fn is_loopback_host(host: &str) -> bool {
     let trimmed = host.trim_start_matches('[').trim_end_matches(']');
     trimmed == "127.0.0.1" || trimmed == "localhost" || trimmed == "::1"
-}
-
-fn split_host_and_port(authority: &str, default_port: u16) -> Result<(String, u16), DomainError> {
-    if authority.is_empty() || has_crlf_or_nul(authority) {
-        return Err(DomainError::InvalidArgument(
-            "OCI registry authority is empty or contains control characters".to_string(),
-        ));
-    }
-    if authority.contains('@') {
-        return Err(DomainError::CryptoPolicyViolation(
-            "embedded credentials in OCI registry URL are forbidden".to_string(),
-        ));
-    }
-    if authority.starts_with('[') {
-        let Some(end) = authority.find(']') else {
-            return Err(DomainError::InvalidArgument(
-                "unterminated IPv6 literal in OCI registry URL".to_string(),
-            ));
-        };
-        let host = authority[..=end].to_string();
-        let rest = &authority[end + 1..];
-        let port = if rest.is_empty() {
-            default_port
-        } else if let Some(p) = rest.strip_prefix(':') {
-            p.parse::<u16>().map_err(|_| {
-                DomainError::InvalidArgument(format!("invalid port in OCI registry URL: '{p}'"))
-            })?
-        } else {
-            return Err(DomainError::InvalidArgument(
-                "malformed IPv6 authority in OCI registry URL".to_string(),
-            ));
-        };
-        return Ok((host, port));
-    }
-    if let Some((h, p)) = authority.rsplit_once(':') {
-        if h.is_empty() || h.contains(':') {
-            return Err(DomainError::InvalidArgument(format!(
-                "invalid host in OCI registry URL: '{authority}'"
-            )));
-        }
-        let port = p.parse::<u16>().map_err(|_| {
-            DomainError::InvalidArgument(format!("invalid port in OCI registry URL: '{p}'"))
-        })?;
-        Ok((h.to_string(), port))
-    } else {
-        Ok((authority.to_string(), default_port))
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -398,15 +350,22 @@ struct OciHttpResponse {
 fn parse_status_and_headers(
     head_bytes: &[u8],
 ) -> Result<(u16, BTreeMap<String, String>), DomainError> {
+    reject_bare_cr_or_lf(head_bytes)?;
     let head = std::str::from_utf8(head_bytes)
         .map_err(|_| DomainError::Io("non-UTF-8 OCI HTTP response header".to_string()))?;
     let mut lines = head.split("\r\n");
     let status_line = lines
         .next()
         .ok_or_else(|| DomainError::Io("empty OCI HTTP response".to_string()))?;
+    if !(status_line.starts_with("HTTP/1.1 ") || status_line.starts_with("HTTP/1.0 ")) {
+        return Err(DomainError::Io(format!(
+            "unsupported or invalid HTTP version in status line '{status_line}'"
+        )));
+    }
     let status = status_line
         .split_whitespace()
         .nth(1)
+        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|s| s.parse::<u16>().ok())
         .filter(|c| (100..600).contains(c))
         .ok_or_else(|| DomainError::Io(format!("invalid HTTP status line '{status_line}'")))?;
@@ -426,9 +385,7 @@ fn parse_status_and_headers(
         let key = k.trim().to_ascii_lowercase();
         let val = v.trim().to_string();
         if key == "content-length" {
-            let parsed = val
-                .parse::<usize>()
-                .map_err(|_| DomainError::Io(format!("invalid Content-Length header '{val}'")))?;
+            let parsed = parse_content_length_digits(&val)?;
             if let Some(prev) = content_length_seen
                 && prev != parsed
             {
@@ -438,6 +395,16 @@ fn parse_status_and_headers(
             }
             content_length_seen = Some(parsed);
         } else if key == "transfer-encoding" {
+            if transfer_encoding_seen {
+                return Err(DomainError::Io(
+                    "duplicate Transfer-Encoding headers in OCI response".to_string(),
+                ));
+            }
+            if !val.eq_ignore_ascii_case("chunked") {
+                return Err(DomainError::Io(format!(
+                    "unsupported Transfer-Encoding '{val}' in OCI response"
+                )));
+            }
             transfer_encoding_seen = true;
         }
         headers.insert(key, val);
@@ -467,9 +434,11 @@ fn read_exact_bounded<S: Read>(
     let mut chunk = [0u8; 8192];
     while buf.len() < expected_len {
         let need = (expected_len - buf.len()).min(chunk.len());
-        let n = stream
-            .read(&mut chunk[..need])
-            .map_err(|e| DomainError::Io(format!("OCI HTTP body read error: {e}")))?;
+        let n = match stream.read(&mut chunk[..need]) {
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(DomainError::Io(format!("OCI HTTP body read error: {e}"))),
+        };
         if n == 0 {
             return Err(DomainError::Io(format!(
                 "premature EOF in OCI response (got {} of {expected_len} bytes)",
@@ -494,6 +463,7 @@ fn read_to_eof_bounded<S: Read>(stream: &mut S, mut buf: Vec<u8>) -> Result<Vec<
                 }
                 buf.extend_from_slice(&chunk[..n]);
             }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) if e.kind() == ErrorKind::UnexpectedEof => break,
             Err(e) => return Err(DomainError::Io(format!("OCI HTTP body read error: {e}"))),
         }
@@ -562,9 +532,11 @@ fn execute_oci_http<S: Read + Write>(
                 "OCI HTTP response headers exceed maximum size".to_string(),
             ));
         }
-        let n = stream
-            .read(&mut buf)
-            .map_err(|e| DomainError::Io(format!("OCI HTTP header read error: {e}")))?;
+        let n = match stream.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(DomainError::Io(format!("OCI HTTP header read error: {e}"))),
+        };
         if n == 0 {
             return Err(DomainError::Io(
                 "premature EOF reading OCI HTTP response headers".to_string(),
@@ -586,14 +558,12 @@ fn execute_oci_http<S: Read + Write>(
 
     let resp_body = if headers
         .get("transfer-encoding")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+        .is_some_and(|v| v.eq_ignore_ascii_case("chunked"))
     {
         let full = read_to_eof_bounded(stream, initial_body)?;
         decode_chunked_body(&full)?
     } else if let Some(cl_raw) = headers.get("content-length") {
-        let cl = cl_raw
-            .parse::<usize>()
-            .map_err(|_| DomainError::Io(format!("invalid Content-Length '{cl_raw}'")))?;
+        let cl = parse_content_length_digits(cl_raw)?;
         read_exact_bounded(stream, initial_body, cl)?
     } else {
         read_to_eof_bounded(stream, initial_body)?
@@ -1692,23 +1662,31 @@ mod tests {
         let state_bg = Arc::clone(&state);
 
         let srv = thread::spawn(move || {
+            let mut workers = Vec::new();
             while !stop_bg.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((tcp, _)) => {
                         let _ = tcp.set_nonblocking(false);
                         let acc = Arc::clone(&acceptor);
                         let st = Arc::clone(&state_bg);
-                        thread::spawn(move || {
+                        workers.push(thread::spawn(move || {
                             if let Ok(mut tls) = acc.accept(tcp) {
                                 handle_oci_conn(&mut tls, &st);
+                                tls.close_gracefully();
+                                let _ = tls.set_read_timeout(Some(Duration::from_millis(100)));
+                                let mut drain = [0u8; 256];
+                                let _ = tls.read(&mut drain);
                             }
-                        });
+                        }));
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5))
                     }
                     Err(_) => break,
                 }
+            }
+            for w in workers {
+                let _ = w.join();
             }
         });
 
@@ -1906,5 +1884,22 @@ mod tests {
             percent_encode_query_value("application/vnd.cyclonedx+json"),
             "application%2Fvnd.cyclonedx%2Bjson"
         );
+        for bad_head in [
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked"
+                .as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked".as_slice(),
+            b"HTTP/1.1 200 OK\r\nContent-Length: +4".as_slice(),
+            b"HTTP/1.1 200 OK\nContent-Length: 0".as_slice(),
+            b"HTTP/1.1 200 OK\rContent-Length: 0".as_slice(),
+            b"HTTP/2.0 200 OK\r\nContent-Length: 0".as_slice(),
+            b"HTTP/1.1 20 OK\r\nContent-Length: 0".as_slice(),
+        ] {
+            assert!(
+                parse_status_and_headers(bad_head).is_err(),
+                "expected framing error for {:?}",
+                String::from_utf8_lossy(bad_head)
+            );
+        }
     }
 }

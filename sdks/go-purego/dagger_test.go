@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 )
@@ -180,6 +181,7 @@ func TestUniversalCabiRustAndZig(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Open(%s): %v", target.path, err)
 			}
+			defer func() { _ = api.Close() }()
 
 			if ver := api.ABIVersion(); ver != ABIVersionExpected {
 				t.Fatalf("ABIVersion = 0x%x, want 0x%x", ver, ABIVersionExpected)
@@ -214,12 +216,12 @@ func TestUniversalCabiRustAndZig(t *testing.T) {
 			}
 
 			// 4. Loopback GraphQL server + QueryBuilder + PollFD + DrainEvents + Secrets + Verify
-			var sawScopeHeaders bool
+			var sawScopeHeaders atomic.Bool
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("x-ckx-lease-id") != "" &&
 					r.Header.Get("traceparent") != "" &&
 					r.Header.Get("x-ckx-lease-token") != "" {
-					sawScopeHeaders = true
+					sawScopeHeaders.Store(true)
 				}
 				body := []byte(`{"data":{"go_purego":"ok"}}`)
 				w.Header().Set("Content-Type", "application/json")
@@ -296,12 +298,13 @@ func TestUniversalCabiRustAndZig(t *testing.T) {
 				t.Fatalf("expected StatusErrCancelled, got %v", err)
 			}
 
-			// Secret 11-scheme parity & legacy rejection
-			h, err := cli.SetSecret("vault://secret/ci/app.token", "k1", []byte("s3cr3t"))
+			// Secret 11-scheme parity & legacy rejection (Close()-able handle wrapper)
+			sh, err := cli.SetSecretHandle("vault://secret/ci/app.token", "k1", []byte("s3cr3t"))
 			if err != nil {
-				t.Fatalf("SetSecret(vault://): %v", err)
+				t.Fatalf("SetSecretHandle(vault://): %v", err)
 			}
-			api.ReleaseHandle(h)
+			sh.Close()
+			sh.Close()
 
 			if _, err := cli.SetSecret("env:LEGACY", "", []byte("bad")); err == nil {
 				t.Fatalf("expected legacy env: secret URI to fail closed")
@@ -343,7 +346,7 @@ func TestUniversalCabiRustAndZig(t *testing.T) {
 			if resp, _, err := cli.ExecuteGraphQLCabiScoped(childScope, "{version}"); err != nil || !bytes.Contains(resp, []byte(`"go_purego":"ok"`)) {
 				t.Fatalf("ExecuteGraphQLCabiScoped failed: err=%v resp=%s", err, resp)
 			}
-			if !sawScopeHeaders {
+			if !sawScopeHeaders.Load() {
 				t.Fatalf("expected x-ckx-lease-id, traceparent, and x-ckx-lease-token headers on scoped request")
 			}
 			if err := rootScope.Cancel(CabiCancelCauseDeadline, CabiCancelLevelSoft, "t"); err != nil {
@@ -394,6 +397,7 @@ func TestLiveDaggerEngine(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Open(%s): %v", target.path, err)
 			}
+			defer func() { _ = api.Close() }()
 			if err := api.Init(CryptoCnsa2Strict, false, false, ""); err != nil {
 				t.Fatalf("Init: %v", err)
 			}

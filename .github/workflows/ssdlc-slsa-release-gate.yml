@@ -27,13 +27,20 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify pinned Rust toolchain (1.100.1)
-        run: rustup show active-toolchain && rustc --version && cargo --version
-      - name: Verify and test offline Go CI modules (zero external deps)
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          rustc --version | grep -q "1.100.1"
+          cargo --version
+      - name: Verify and test offline Go CI modules and Go purego SDK
         run: |
           for mod in rust-ci zig-ci build-fips verify-parity release-bundle parity-watch; do
             (cd "ci/modules/$mod" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go build ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go test -v ./...)
           done
-      - name: Test standalone Rust runtime, codegen, and core workspaces
+          unfmt="$(gofmt -l sdks/go-purego)"
+          test -z "$unfmt" || { echo "gofmt drift: $unfmt" >&2; exit 1; }
+          (cd sdks/go-purego && CGO_ENABLED=0 GOWORK=off go vet ./... && CGO_ENABLED=0 GOWORK=off DAGGER_SESSION_TOKEN=loopback-fixture go test ./...)
+      - name: Test standalone Rust runtime, codegen, core, services, and pipeline workspaces
         env:
           DAGGER_SESSION_TOKEN: loopback-fixture
         run: |
@@ -41,6 +48,12 @@ jobs:
           (cd client-core/codegen/dagger-cabi-gen && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
           (cd client-core/rust && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
           (cd sdks/rust/dagger-client && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
+          (cd services/ckodex-gate && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo run --locked -- --self-check)
+          (cd services/dagger-lb-rs && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo run --locked -- --self-check)
+          (cd services/ckx-cas-proxy && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo run --locked -- --self-check)
+          (cd services/ckx-agent-sandbox && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo run --locked -- --self-check)
+          (cd services/ckx-dagger && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo run --locked -- --self-check)
+          (cd ci/ssdlc-pipeline && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
       - name: Run pure C11 ABI stub and Rust conformance harness
         run: make -C specs/conformance/cabi-harness test test-rust
       - name: Build and test pure-BCL C# SDK offline (zero NuGet)
@@ -50,14 +63,22 @@ jobs:
       - name: Build and test browser WASM kernel and JS runtime
         run: |
           (cd sdks/wasm-browser/kernel && cargo test --locked && cargo build --locked --target wasm32-unknown-unknown --release --target-dir target-wasm)
+          for f in sdks/wasm-browser/web/dagger-wasm.mjs sdks/wasm-browser/web/cockpit.mjs sdks/wasm-browser/web/test_wasm_browser.mjs; do
+            node --check "$f"
+          done
           node sdks/wasm-browser/web/test_wasm_browser.mjs
-      - name: Run ckx-verify governance, CNSA 2.0, zero-debt, SDK audit, and sanity gates
+      - name: Run ckx-verify governance, CNSA 2.0, FIPS, SLSA, OSCAL, manifest, DMZ, zero-debt, SDK audit, and sanity gates
         run: |
           cargo build --locked --manifest-path ci/ckx-verify/Cargo.toml
           cargo test --locked --manifest-path ci/ckx-verify/Cargo.toml
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- schema-diff-test
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sdk-coverage
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- audit-cnsa2
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- fips-audit
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- slsa-verify
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- oscal-check
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- validate-manifests --strict-enclave-release
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- dmz-stage --check --strict-enclave-release
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- zero-debt
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sdk-audit
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sanity-gates
@@ -66,12 +87,12 @@ jobs:
 
   enclave-supplemental-assurance:
     name: Enclave Supplemental Gate (Formal, DMZ Lockstep, Air-Gap Bundles)
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (vars.CKX_TOOLCHAIN_REGISTRY != '' || vars.CKX_ENCLAVE_RUNNER == 'true')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     container:
-      image: registry.internal.corp/toolchains/verify-formal@sha256:bceeea5048be0c419b382795118d8f82efcaf2bb96d8e5e7d96297b5a06fa5e9
+      image: ${{ vars.CKX_TOOLCHAIN_REGISTRY || 'registry.internal.corp' }}/toolchains/verify-formal@sha256:bceeea5048be0c419b382795118d8f82efcaf2bb96d8e5e7d96297b5a06fa5e9
     env:
       DO_NOT_TRACK: "1"
       CARGO_NET_OFFLINE: "true"

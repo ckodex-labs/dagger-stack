@@ -265,6 +265,7 @@ name = "dagger-lb-rs"
 version = "1.0.0-rc.2"
 dependencies = [
  "ckodex-gate",
+ "hex",
  "libdagger-adapters",
  "libdagger-domain",
  "rcgen",

@@ -227,7 +227,7 @@ impl<'a> ScopedDaggerClient<'a> {
         let _task_guard = self.scope.enter_task()?;
         let tok = Arc::new(CancelToken::new()?);
         let tok_hook = Arc::clone(&tok);
-        self.scope.on_cancel(Box::new(move |_| {
+        let _cancel_guard = self.scope.on_cancel_guarded(Box::new(move |_| {
             tok_hook.cancel();
         }));
 

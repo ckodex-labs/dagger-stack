@@ -205,12 +205,6 @@ const SharedCtx = struct {
         operation: []const u8,
         status_ok: bool,
     ) void {
-        if (self.events.items.len >= MAX_OBSERVABILITY_EVENTS) {
-            const old = self.events.orderedRemove(0);
-            self.allocator.free(old.lease_id);
-            self.allocator.free(old.scope_urn);
-            self.allocator.free(old.operation);
-        }
         const lid = self.allocator.dupe(u8, lease_id) catch return;
         const urn = self.allocator.dupe(u8, scope_urn) catch {
             self.allocator.free(lid);
@@ -221,7 +215,20 @@ const SharedCtx = struct {
             self.allocator.free(urn);
             return;
         };
-        self.events.append(self.allocator, .{
+        if (self.events.items.len < MAX_OBSERVABILITY_EVENTS) {
+            self.events.ensureUnusedCapacity(self.allocator, 1) catch {
+                self.allocator.free(lid);
+                self.allocator.free(urn);
+                self.allocator.free(op);
+                return;
+            };
+        } else {
+            const old = self.events.orderedRemove(0);
+            self.allocator.free(old.lease_id);
+            self.allocator.free(old.scope_urn);
+            self.allocator.free(old.operation);
+        }
+        self.events.appendAssumeCapacity(.{
             .seq = self.next_seq,
             .ts_ms = nowUnixMs(),
             .channel = channel,
@@ -231,12 +238,7 @@ const SharedCtx = struct {
             .phase = phaseName(phase),
             .operation = op,
             .status_ok = status_ok,
-        }) catch {
-            self.allocator.free(lid);
-            self.allocator.free(urn);
-            self.allocator.free(op);
-            return;
-        };
+        });
         self.next_seq += 1;
     }
 };
@@ -257,7 +259,7 @@ pub const ScopeNode = struct {
     effective_cause: c_int,
     cancel_level: c_int,
     cancelled: bool,
-    deadline_unix_ms: u64,
+    deadline_mono_ms: u64,
     evidence_deadline_ms: u64,
     heartbeat_interval_ms: u64,
     heartbeat_missed: u32,
@@ -291,9 +293,9 @@ pub const ScopeNode = struct {
     }
 
     pub fn remainingMs(self: *const ScopeNode) u64 {
-        const now = nowUnixMs();
-        if (now >= self.deadline_unix_ms) return 0;
-        return self.deadline_unix_ms - now;
+        const now = nowMonotonicMs();
+        if (now >= self.deadline_mono_ms) return 0;
+        return self.deadline_mono_ms - now;
     }
 
     pub fn traceparentAlloc(self: *const ScopeNode, allocator: std.mem.Allocator) ![]u8 {
@@ -492,6 +494,9 @@ pub const ScopeNode = struct {
     }
 
     pub fn shutdown(self: *ScopeNode, allocator: std.mem.Allocator) ![]u8 {
+        if (self.phase == PHASE_CLOSED) {
+            return error.AlreadyClosed;
+        }
         self.phase = PHASE_DRAINING;
         self.shared.emitEvent(
             "execution",
@@ -502,6 +507,7 @@ pub const ScopeNode = struct {
             "scope.shutdown.drain",
             true,
         );
+        var first_child_err: ?anyerror = null;
         for (self.children.items) |ch| {
             if (ch.phase != PHASE_CLOSED) {
                 if (!ch.cancelled) {
@@ -521,6 +527,7 @@ pub const ScopeNode = struct {
                         op,
                         false,
                     );
+                    if (first_child_err == null) first_child_err = err;
                 }
             }
         }
@@ -533,8 +540,12 @@ pub const ScopeNode = struct {
             self.scope_urn,
             self.phase,
             "scope.shutdown.release",
-            true,
+            first_child_err == null,
         );
+        if (first_child_err) |err| {
+            allocator.free(receipt);
+            return err;
+        }
         return receipt;
     }
 
@@ -654,7 +665,16 @@ fn nowUnixMs() u64 {
     if (ts.sec <= 0) return 0;
     const sec_u: u64 = @intCast(ts.sec);
     const nsec_u: u64 = if (ts.nsec > 0) @intCast(ts.nsec) else 0;
-    return sec_u * 1000 + (nsec_u / 1_000_000);
+    return sec_u *| 1000 +| (nsec_u / 1_000_000);
+}
+
+fn nowMonotonicMs() u64 {
+    var ts: c.timespec = .{ .sec = 0, .nsec = 0 };
+    if (c.clock_gettime(c.CLOCK.MONOTONIC, &ts) != 0) return 0;
+    if (ts.sec <= 0) return 0;
+    const sec_u: u64 = @intCast(ts.sec);
+    const nsec_u: u64 = if (ts.nsec > 0) @intCast(ts.nsec) else 0;
+    return sec_u *| 1000 +| (nsec_u / 1_000_000);
 }
 
 fn phaseName(phase: c_int) []const u8 {
@@ -685,9 +705,7 @@ fn causeSeverity(cause: c_int) u8 {
 
 fn isHumanOrSecops(actor: []const u8) bool {
     return std.mem.startsWith(u8, actor, "human:") or
-        std.mem.startsWith(u8, actor, "secops/") or
-        std.mem.indexOf(u8, actor, "/secops") != null or
-        std.mem.indexOf(u8, actor, "/human") != null;
+        std.mem.startsWith(u8, actor, "secops/");
 }
 
 fn jsonGetString(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
@@ -698,12 +716,14 @@ fn jsonGetString(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     };
 }
 
-fn jsonGetOptionalU64(obj: std.json.ObjectMap, key: []const u8) ?u64 {
-    const val = obj.get(key) orelse return 0;
-    return switch (val) {
-        .integer => |i| std.math.cast(u64, i),
-        else => null,
+fn jsonGetRequiredPositiveU64(obj: std.json.ObjectMap, key: []const u8) ?u64 {
+    const val = obj.get(key) orelse return null;
+    const parsed = switch (val) {
+        .integer => |i| std.math.cast(u64, i) orelse return null,
+        else => return null,
     };
+    if (parsed == 0) return null;
+    return parsed;
 }
 
 fn isPinnedResetAuthority(
@@ -713,7 +733,12 @@ fn isPinnedResetAuthority(
     pk_sha384: []const u8,
 ) bool {
     if (trusted_root_json.len == 0) return false;
-    const parsed = std.json.parseFromSlice(std.json.Value, allocator, trusted_root_json, .{}) catch return false;
+    const parsed = std.json.parseFromSlice(
+        std.json.Value,
+        allocator,
+        trusted_root_json,
+        .{ .duplicate_field_behavior = .@"error" },
+    ) catch return false;
     defer parsed.deinit();
     if (parsed.value != .object) return false;
     const auths = parsed.value.object.get("resetAuthorities") orelse return false;
@@ -761,7 +786,7 @@ pub fn verifyResetEvidenceJson(
     const q_sha = jsonGetString(obj, "quarantined_receipt_sha384") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
     const actor = jsonGetString(obj, "approved_by_actor") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
     const reason = jsonGetString(obj, "reason") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
-    const ts = jsonGetOptionalU64(obj, "issued_at_unix_ms") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
+    const ts = jsonGetRequiredPositiveU64(obj, "issued_at_unix_ms") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
     const reset_sha = jsonGetString(obj, "reset_sha384") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
     const vk_hex = jsonGetString(obj, "verifying_key_hex") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
     const sig_hex = jsonGetString(obj, "signature_hex") orelse return DAGGER_ERR_SCOPE_QUARANTINED;
@@ -857,7 +882,7 @@ pub fn bootScope(
         .effective_cause = CAUSE_NONE,
         .cancel_level = LEVEL_SOFT,
         .cancelled = false,
-        .deadline_unix_ms = now_ms +| opts.deadline_ms,
+        .deadline_mono_ms = nowMonotonicMs() +| opts.deadline_ms,
         .evidence_deadline_ms = opts.evidence_deadline_ms,
         .heartbeat_interval_ms = if (opts.heartbeat_interval_ms == 0) 1000 else opts.heartbeat_interval_ms,
         .heartbeat_missed = 0,
@@ -890,10 +915,19 @@ pub fn deriveScope(
         return .{ .err = DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION };
     }
     const parent_rem = parent.remainingMs();
+    if (parent_rem == 0) {
+        parent.shared.emitEvent("decision", "I2", parent.lease_id, parent.scope_urn, parent.phase, "scope.derive.denied", false);
+        return .{ .err = DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION };
+    }
     const child_dl_ms = if (opts.deadline_ms == 0) parent_rem else if (opts.deadline_ms > parent_rem) {
         parent.shared.emitEvent("decision", "I2", parent.lease_id, parent.scope_urn, parent.phase, "scope.derive.denied", false);
         return .{ .err = DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION };
     } else opts.deadline_ms;
+
+    const child_ev_dl_ms = if (opts.evidence_deadline_ms == 0) parent.evidence_deadline_ms else if (opts.evidence_deadline_ms > parent.evidence_deadline_ms) {
+        parent.shared.emitEvent("decision", "I2", parent.lease_id, parent.scope_urn, parent.phase, "scope.derive.denied", false);
+        return .{ .err = DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION };
+    } else opts.evidence_deadline_ms;
 
     if (opts.budget_steps > parent.budget_steps or
         opts.budget_wall_ms > parent.budget_wall_ms or
@@ -967,8 +1001,8 @@ pub fn deriveScope(
         .effective_cause = CAUSE_NONE,
         .cancel_level = LEVEL_SOFT,
         .cancelled = false,
-        .deadline_unix_ms = nowUnixMs() +| child_dl_ms,
-        .evidence_deadline_ms = if (opts.evidence_deadline_ms == 0) parent.evidence_deadline_ms else opts.evidence_deadline_ms,
+        .deadline_mono_ms = @min(parent.deadline_mono_ms, nowMonotonicMs() +| child_dl_ms),
+        .evidence_deadline_ms = child_ev_dl_ms,
         .heartbeat_interval_ms = parent.heartbeat_interval_ms,
         .heartbeat_missed = 0,
         .budget_wall_ms = opts.budget_wall_ms,
@@ -1062,6 +1096,98 @@ test "verifyResetEvidenceJson rejects duplicate keys, malformed JSON, and non-in
         DAGGER_ERR_SCOPE_QUARANTINED,
         verifyResetEvidenceJson(std.testing.allocator, bad_ts, "urn:ckx:s", null),
     );
+    const zero_ts =
+        "{\"algorithm\":\"ML-DSA-87\",\"scope_urn\":\"urn:ckx:s\",\"quarantined_receipt_sha384\":\"a\",\"approved_by_actor\":\"human:op\",\"reason\":\"ok\",\"issued_at_unix_ms\":0,\"reset_sha384\":\"b\",\"verifying_key_hex\":\"c\",\"signature_hex\":\"d\"}";
+    try std.testing.expectEqual(
+        DAGGER_ERR_SCOPE_QUARANTINED,
+        verifyResetEvidenceJson(std.testing.allocator, zero_ts, "urn:ckx:s", null),
+    );
+    const missing_ts =
+        "{\"algorithm\":\"ML-DSA-87\",\"scope_urn\":\"urn:ckx:s\",\"quarantined_receipt_sha384\":\"a\",\"approved_by_actor\":\"human:op\",\"reason\":\"ok\",\"reset_sha384\":\"b\",\"verifying_key_hex\":\"c\",\"signature_hex\":\"d\"}";
+    try std.testing.expectEqual(
+        DAGGER_ERR_SCOPE_QUARANTINED,
+        verifyResetEvidenceJson(std.testing.allocator, missing_ts, "urn:ckx:s", null),
+    );
+    try std.testing.expect(isHumanOrSecops("human:alice"));
+    try std.testing.expect(isHumanOrSecops("secops/oncall"));
+    try std.testing.expect(!isHumanOrSecops("agent/human:alice"));
+    try std.testing.expect(!isHumanOrSecops("bot/secops"));
+}
+
+test "deriveScope enforces monotonic deadlines, evidence deadline, and double-shutdown guard" {
+    const sopts: dagger_scope_options_t = .{
+        .struct_size = @sizeOf(dagger_scope_options_t),
+        .flags = 0,
+        .lease_id = "ls-root",
+        .scope_urn = "urn:ckx:scope:ls-root",
+        .capability_lock_sha384 = null,
+        .policy_bundle_sha384 = null,
+        .reset_evidence_json = null,
+        .deadline_ms = 5000,
+        .evidence_deadline_ms = 500,
+        .heartbeat_interval_ms = 500,
+        .budget_wall_ms = 5000,
+        .budget_output_bytes = 4096,
+        .budget_steps = 10,
+        .budget_checkpoints = 4,
+        .budget_branches = 2,
+        .allowed_pool = POOL_PROTECTED_RW,
+        .last_shutdown_cause = CAUSE_NONE,
+        .allow_network = false,
+    };
+    const node = try bootScope(std.testing.allocator, &sopts, "ls-root", "urn:ckx:scope:ls-root", "l", "p");
+    defer node.release();
+
+    const wider_ev: dagger_scope_derive_options_t = .{
+        .struct_size = @sizeOf(dagger_scope_derive_options_t),
+        .flags = 0,
+        .child_lease_id = "ls-child",
+        .child_scope_urn = "urn:ckx:scope:ls-child",
+        .deadline_ms = 1000,
+        .evidence_deadline_ms = 501,
+        .budget_wall_ms = 1000,
+        .budget_output_bytes = 1024,
+        .budget_steps = 2,
+        .budget_checkpoints = 1,
+        .budget_branches = 1,
+        .allowed_pool = POOL_ISOLATED_PR_RO,
+        .allow_network = false,
+    };
+    switch (deriveScope(node, &wider_ev, "ls-child", "urn:ckx:scope:ls-child")) {
+        .ok => |ch| {
+            ch.release();
+            return error.ExpectedEvidenceDeadlineRejection;
+        },
+        .err => |rc| try std.testing.expectEqual(DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION, rc),
+    }
+
+    node.deadline_mono_ms = nowMonotonicMs();
+    const zero_dl: dagger_scope_derive_options_t = .{
+        .struct_size = @sizeOf(dagger_scope_derive_options_t),
+        .flags = 0,
+        .child_lease_id = "ls-child-exp",
+        .child_scope_urn = "urn:ckx:scope:ls-child-exp",
+        .deadline_ms = 0,
+        .evidence_deadline_ms = 200,
+        .budget_wall_ms = 1000,
+        .budget_output_bytes = 1024,
+        .budget_steps = 2,
+        .budget_checkpoints = 1,
+        .budget_branches = 1,
+        .allowed_pool = POOL_ISOLATED_PR_RO,
+        .allow_network = false,
+    };
+    switch (deriveScope(node, &zero_dl, "ls-child-exp", "urn:ckx:scope:ls-child-exp")) {
+        .ok => |ch| {
+            ch.release();
+            return error.ExpectedExpiredParentRejection;
+        },
+        .err => |rc| try std.testing.expectEqual(DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION, rc),
+    }
+
+    const r1 = try node.shutdown(std.testing.allocator);
+    std.testing.allocator.free(r1);
+    try std.testing.expectError(error.AlreadyClosed, node.shutdown(std.testing.allocator));
 }
 
 test "exportObservabilityJson and emitFallbackInitFailedJson escape special JSON characters" {

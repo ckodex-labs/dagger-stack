@@ -11,8 +11,9 @@
 
 use std::collections::BTreeSet;
 
+use ckx_oci_contract::oci::FORBIDDEN_SYSCALLS;
 use ckx_oci_contract::oci::validation::validate_seccomp_spec;
-use oci_spec::runtime::{Arch, LinuxSeccomp, LinuxSeccompAction};
+use oci_spec::runtime::{Arch, LinuxSeccomp, LinuxSeccompAction, LinuxSyscall};
 
 use crate::ZygoteError;
 
@@ -39,30 +40,6 @@ const SECCOMP_RET_ALLOW: u32 = 0x7FFF_0000;
 
 /// Maximum jump distance kept safely inside `jt: u8` / `jf: u8`.
 const MAX_CHUNK_SYSCALLS: usize = 200;
-
-/// Syscalls that must never be allowlisted in a hardened `ckx-zygote` sandbox.
-const FORBIDDEN_ALLOW_SYSCALLS: &[&str] = &[
-    "ptrace",
-    "chroot",
-    "bpf",
-    "kexec_load",
-    "kexec_file_load",
-    "init_module",
-    "finit_module",
-    "delete_module",
-    "mount",
-    "umount2",
-    "pivot_root",
-    "reboot",
-    "swapon",
-    "swapoff",
-    "userfaultfd",
-    "perf_event_open",
-    "open_by_handle_at",
-    "io_uring_setup",
-    "process_vm_readv",
-    "process_vm_writev",
-];
 
 /// Linux `struct sock_filter` instruction representation.
 #[repr(C)]
@@ -191,6 +168,7 @@ fn resolve_syscall_nr(arch: TargetArch, name: &str) -> Result<Option<u32>, Zygot
             "getpgrp" => Some(111),
             "getgroups" => Some(115),
             "setgroups" => Some(116),
+            "getpgid" => Some(121),
             "capget" => Some(125),
             "capset" => Some(126),
             "sigaltstack" => Some(131),
@@ -335,13 +313,17 @@ fn resolve_syscall_nr(arch: TargetArch, name: &str) -> Result<Option<u32>, Zygot
     Ok(nr)
 }
 
-fn default_deny_return(seccomp: &LinuxSeccomp) -> Result<u32, ZygoteError> {
-    match seccomp.default_action() {
+fn deny_action_return(
+    action: LinuxSeccompAction,
+    errno_ret: Option<u32>,
+    label: &str,
+) -> Result<u32, ZygoteError> {
+    match action {
         LinuxSeccompAction::ScmpActErrno => {
-            let errno = seccomp.default_errno_ret().unwrap_or(1);
+            let errno = errno_ret.unwrap_or(1);
             if errno == 0 || errno > 4095 {
                 return Err(ZygoteError::InvalidEnvelope(format!(
-                    "seccomp defaultErrnoRet {errno} out of valid range 1..=4095"
+                    "seccomp {label} errno {errno} out of valid range 1..=4095"
                 )));
             }
             Ok(SECCOMP_RET_ERRNO | errno)
@@ -351,17 +333,29 @@ fn default_deny_return(seccomp: &LinuxSeccomp) -> Result<u32, ZygoteError> {
         }
         LinuxSeccompAction::ScmpActKillThread => Ok(SECCOMP_RET_KILL_THREAD),
         LinuxSeccompAction::ScmpActTrap => Ok(SECCOMP_RET_TRAP),
-        LinuxSeccompAction::ScmpActAllow => Err(ZygoteError::InvalidEnvelope(
-            "seccomp defaultAction MUST NOT be SCMP_ACT_ALLOW (default-deny required)".to_owned(),
-        )),
+        LinuxSeccompAction::ScmpActAllow => Err(ZygoteError::InvalidEnvelope(format!(
+            "seccomp {label} MUST NOT be SCMP_ACT_ALLOW (default-deny required)"
+        ))),
         other => Err(ZygoteError::InvalidEnvelope(format!(
-            "unsupported seccomp defaultAction {other:?}"
+            "unsupported seccomp {label} action {other:?}"
         ))),
     }
 }
 
-/// Strips forbidden escalation syscalls from an OCI `SCMP_ACT_ALLOW` rule set (matching
-/// `ckx-container`'s `filter_hardened_seccomp` semantics without linking LGPL `libseccomp`).
+fn default_deny_return(seccomp: &LinuxSeccomp) -> Result<u32, ZygoteError> {
+    deny_action_return(
+        seccomp.default_action(),
+        seccomp.default_errno_ret(),
+        "defaultAction",
+    )
+}
+
+fn rule_deny_return(rule: &LinuxSyscall) -> Result<u32, ZygoteError> {
+    deny_action_return(rule.action(), rule.errno_ret(), "rule")
+}
+
+/// Strips forbidden escalation syscalls from an OCI `SCMP_ACT_ALLOW` / `SCMP_ACT_LOG` rule set
+/// (matching `ckx-oci-contract`'s hardening semantics without linking LGPL `libseccomp`).
 pub fn strip_forbidden_seccomp_syscalls(
     seccomp: &LinuxSeccomp,
 ) -> Result<LinuxSeccomp, ZygoteError> {
@@ -369,11 +363,14 @@ pub fn strip_forbidden_seccomp_syscalls(
     if let Some(rules) = seccomp.syscalls() {
         let mut out_rules = Vec::with_capacity(rules.len());
         for rule in rules {
-            if rule.action() == LinuxSeccompAction::ScmpActAllow {
+            if matches!(
+                rule.action(),
+                LinuxSeccompAction::ScmpActAllow | LinuxSeccompAction::ScmpActLog
+            ) {
                 let kept: Vec<String> = rule
                     .names()
                     .iter()
-                    .filter(|n| !FORBIDDEN_ALLOW_SYSCALLS.contains(&n.as_str()))
+                    .filter(|n| !FORBIDDEN_SYSCALLS.contains(&n.as_str()))
                     .cloned()
                     .collect();
                 if kept.is_empty() {
@@ -410,14 +407,12 @@ pub fn compile_oci_seccomp_cbpf(
             for &entry in list {
                 parsed.push(TargetArch::from_oci(entry)?);
             }
-            let native = TargetArch::from_oci(Arch::ScmpArchNative).ok();
-            if let Some(n) = native
-                && parsed.contains(&n)
-            {
-                n
-            } else {
-                parsed[0]
+            if parsed.len() > 1 {
+                return Err(ZygoteError::InvalidEnvelope(
+                    "multi-architecture seccomp profiles are not yet supported by pure-Rust cBPF compiler (fail closed)".to_owned(),
+                ));
             }
+            parsed[0]
         }
         _ => TargetArch::from_oci(Arch::ScmpArchNative)?,
     };
@@ -434,7 +429,7 @@ pub fn compile_oci_seccomp_cbpf(
             match rule.action() {
                 LinuxSeccompAction::ScmpActAllow => {
                     for name in rule.names() {
-                        if FORBIDDEN_ALLOW_SYSCALLS.contains(&name.as_str()) {
+                        if FORBIDDEN_SYSCALLS.contains(&name.as_str()) {
                             return Err(ZygoteError::InvalidEnvelope(format!(
                                 "forbidden escalation syscall '{name}' in seccomp allowlist"
                             )));
@@ -453,6 +448,12 @@ pub fn compile_oci_seccomp_cbpf(
                     )));
                 }
                 _ => {
+                    let rule_ret = rule_deny_return(rule)?;
+                    if rule_ret != default_ret {
+                        return Err(ZygoteError::InvalidEnvelope(format!(
+                            "distinct non-default deny action {rule_ret:#x} != default {default_ret:#x} rejected (fail closed)"
+                        )));
+                    }
                     for name in rule.names() {
                         non_allow_names.insert(name.clone());
                     }
@@ -461,7 +462,7 @@ pub fn compile_oci_seccomp_cbpf(
         }
     }
     for name in &non_allow_names {
-        if let Some(nr) = resolve_syscall_nr(arch, name)?
+        if let Ok(Some(nr)) = resolve_syscall_nr(arch, name)
             && allowed_nrs.contains(&nr)
         {
             return Err(ZygoteError::InvalidEnvelope(format!(
@@ -485,7 +486,9 @@ pub fn compile_oci_seccomp_cbpf(
     for chunk in nrs.chunks(MAX_CHUNK_SYSCALLS) {
         let len = chunk.len();
         for (idx, &nr) in chunk.iter().enumerate() {
-            let dist_to_allow = (len - idx) as u8;
+            let dist_to_allow = u8::try_from(len - idx).map_err(|_| {
+                ZygoteError::InvalidEnvelope("seccomp chunk jump exceeds u8 range".to_owned())
+            })?;
             insns.push(SeccompBpfInsn::jump(BPF_JMP_JEQ_K, nr, dist_to_allow, 0));
         }
         // Unconditional jump over the chunk's ALLOW return on fall-through.
@@ -517,11 +520,12 @@ mod tests {
                     pc += 1;
                 }
                 BPF_JMP_JA => {
-                    pc += 1 + insn.k as usize;
+                    let step = usize::try_from(insn.k).unwrap_or(usize::MAX);
+                    pc += 1 + step;
                 }
                 BPF_JMP_JEQ_K => {
-                    let delta = if acc == insn.k { insn.jt } else { insn.jf } as usize;
-                    pc += 1 + delta;
+                    let delta = if acc == insn.k { insn.jt } else { insn.jf };
+                    pc += 1 + usize::from(delta);
                 }
                 BPF_RET_K => return insn.k,
                 other => panic!("unexpected BPF opcode {other:#x}"),
@@ -579,9 +583,65 @@ mod tests {
             None
         );
         assert_eq!(
+            resolve_syscall_nr(TargetArch::X86_64, "getpgid").unwrap(),
+            Some(121)
+        );
+        assert_eq!(
             resolve_syscall_nr(TargetArch::Aarch64, "getpgid").unwrap(),
             Some(155)
         );
+    }
+
+    #[test]
+    fn rejects_multi_arch_and_distinct_deny_action_and_skips_unknown_non_allow() {
+        use oci_spec::runtime::{LinuxSeccompBuilder, LinuxSyscallBuilder};
+
+        let multi_arch = LinuxSeccompBuilder::default()
+            .default_action(LinuxSeccompAction::ScmpActErrno)
+            .default_errno_ret(1u32)
+            .architectures(vec![Arch::ScmpArchX86_64, Arch::ScmpArchAarch64])
+            .build()
+            .unwrap();
+        assert!(compile_oci_seccomp_cbpf(&multi_arch).is_err());
+
+        let distinct_deny = LinuxSeccompBuilder::default()
+            .default_action(LinuxSeccompAction::ScmpActErrno)
+            .default_errno_ret(1u32)
+            .architectures(vec![Arch::ScmpArchX86_64])
+            .syscalls(vec![
+                LinuxSyscallBuilder::default()
+                    .names(vec!["ptrace".to_owned()])
+                    .action(LinuxSeccompAction::ScmpActKillProcess)
+                    .build()
+                    .unwrap(),
+            ])
+            .build()
+            .unwrap();
+        assert!(compile_oci_seccomp_cbpf(&distinct_deny).is_err());
+
+        let unknown_deny = LinuxSeccompBuilder::default()
+            .default_action(LinuxSeccompAction::ScmpActErrno)
+            .default_errno_ret(1u32)
+            .architectures(vec![Arch::ScmpArchX86_64])
+            .syscalls(vec![
+                LinuxSyscallBuilder::default()
+                    .names(vec!["read".to_owned()])
+                    .action(LinuxSeccompAction::ScmpActAllow)
+                    .build()
+                    .unwrap(),
+                LinuxSyscallBuilder::default()
+                    .names(vec![
+                        "io_uring_setup".to_owned(),
+                        "future_syscall".to_owned(),
+                    ])
+                    .action(LinuxSeccompAction::ScmpActErrno)
+                    .errno_ret(1u32)
+                    .build()
+                    .unwrap(),
+            ])
+            .build()
+            .unwrap();
+        assert!(compile_oci_seccomp_cbpf(&unknown_deny).is_ok());
     }
 
     #[test]

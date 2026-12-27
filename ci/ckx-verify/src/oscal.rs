@@ -1,4 +1,4 @@
-//! OSCAL 1.2.3 Complete 6-Document Suite Validator & Cross-Document Referential Integrity Gate.
+//! OSCAL 1.2.3 Complete 7-Document Suite Validator & Cross-Document Referential Integrity Gate.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -6,6 +6,13 @@ use std::path::Path;
 
 use regex::Regex;
 use serde_json::Value;
+
+fn title_matches_id(title: &str, id: &str) -> bool {
+    title == id
+        || title.starts_with(&format!("{id}:"))
+        || title.starts_with(&format!("{id} "))
+        || title.contains(&format!("({id})"))
+}
 
 const DOCS: &[(&str, &str)] = &[
     (
@@ -194,6 +201,10 @@ pub fn run(root: &Path) -> Result<(), String> {
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| root.join("compliance/profiles"));
+    let compliance_root = root
+        .join("compliance")
+        .canonicalize()
+        .map_err(|e| format!("canonicalize compliance dir: {e}"))?;
     if let Some(imports) = profile["imports"].as_array() {
         for imp in imports {
             let href = imp["href"].as_str().unwrap_or("").trim();
@@ -202,51 +213,69 @@ pub fn run(root: &Path) -> Result<(), String> {
                     "air-gap violation: profile import href must be offline local fragment, got '{href}'"
                 ));
             }
-            if let Some(frag_uuid) = href.strip_prefix('#') {
-                let res = profile["back-matter"]["resources"]
-                    .as_array()
-                    .and_then(|arr| arr.iter().find(|r| r["uuid"].as_str() == Some(frag_uuid)))
-                    .ok_or_else(|| {
-                        format!(
-                            "profile import fragment '#{frag_uuid}' missing from back-matter.resources"
-                        )
-                    })?;
-                let rlink = res["rlinks"]
-                    .as_array()
-                    .and_then(|a| a.first())
-                    .ok_or_else(|| {
-                        format!("profile back-matter resource '{frag_uuid}' missing rlinks[0]")
-                    })?;
-                let rel_href = rlink["href"].as_str().unwrap_or("");
-                let target_path = profile_dir.join(rel_href);
-                let target_bytes = fs::read(&target_path).map_err(|e| {
+            let frag_uuid = href.strip_prefix('#').ok_or_else(|| {
+                format!("profile import href must be offline '#<uuid>' fragment, got '{href}'")
+            })?;
+            let res = profile["back-matter"]["resources"]
+                .as_array()
+                .and_then(|arr| arr.iter().find(|r| r["uuid"].as_str() == Some(frag_uuid)))
+                .ok_or_else(|| {
                     format!(
-                        "read offline profile catalog '{}': {e}",
-                        target_path.display()
+                        "profile import fragment '#{frag_uuid}' missing from back-matter.resources"
                     )
                 })?;
-                let expected_sha384 = rlink["hashes"]
-                    .as_array()
-                    .and_then(|hs| {
-                        hs.iter().find(|h| {
-                            h["algorithm"]
-                                .as_str()
-                                .is_some_and(|a| a.eq_ignore_ascii_case("SHA-384"))
-                        })
+            let rlink = res["rlinks"]
+                .as_array()
+                .and_then(|a| a.first())
+                .ok_or_else(|| {
+                    format!("profile back-matter resource '{frag_uuid}' missing rlinks[0]")
+                })?;
+            let rel_href = rlink["href"].as_str().unwrap_or("").trim();
+            if rel_href.is_empty() || rel_href.contains("://") || Path::new(rel_href).is_absolute()
+            {
+                return Err(format!(
+                    "profile back-matter rlink href must be relative offline path, got '{rel_href}'"
+                ));
+            }
+            let target_path = profile_dir.join(rel_href);
+            let canon_target = target_path.canonicalize().map_err(|e| {
+                format!(
+                    "resolve offline profile catalog '{}': {e}",
+                    target_path.display()
+                )
+            })?;
+            if !canon_target.starts_with(&compliance_root) {
+                return Err(format!(
+                    "profile back-matter rlink '{rel_href}' escapes compliance directory"
+                ));
+            }
+            let target_bytes = fs::read(&canon_target).map_err(|e| {
+                format!(
+                    "read offline profile catalog '{}': {e}",
+                    canon_target.display()
+                )
+            })?;
+            let expected_sha384 = rlink["hashes"]
+                .as_array()
+                .and_then(|hs| {
+                    hs.iter().find(|h| {
+                        h["algorithm"]
+                            .as_str()
+                            .is_some_and(|a| a.eq_ignore_ascii_case("SHA-384"))
                     })
-                    .and_then(|h| h["value"].as_str())
-                    .unwrap_or("");
-                if expected_sha384.is_empty() {
-                    return Err(format!(
-                        "profile back-matter resource '{frag_uuid}' missing SHA-384 hash pin"
-                    ));
-                }
-                let actual_sha384 = crate::sha384_hex(&target_bytes);
-                if actual_sha384 != expected_sha384 {
-                    return Err(format!(
-                        "offline catalog SHA-384 mismatch for '{rel_href}': expected {expected_sha384}, got {actual_sha384}"
-                    ));
-                }
+                })
+                .and_then(|h| h["value"].as_str())
+                .unwrap_or("");
+            if expected_sha384.is_empty() {
+                return Err(format!(
+                    "profile back-matter resource '{frag_uuid}' missing SHA-384 hash pin"
+                ));
+            }
+            let actual_sha384 = crate::sha384_hex(&target_bytes);
+            if actual_sha384 != expected_sha384 {
+                return Err(format!(
+                    "offline catalog SHA-384 mismatch for '{rel_href}': expected {expected_sha384}, got {actual_sha384}"
+                ));
             }
             if let Some(incs) = imp["include-controls"].as_array() {
                 for ic in incs {
@@ -327,7 +356,12 @@ pub fn run(root: &Path) -> Result<(), String> {
     }
 
     // 3. Assessment results: resolve observation/risk UUIDs and pin required open derogations
-    const REQUIRED_OPEN_IDS: &[&str] = &["DER-2026-01", "POAM-2026-02", "POAM-2026-03"];
+    const REQUIRED_OPEN_IDS: &[&str] = &[
+        "DER-2026-01",
+        "POAM-2026-02",
+        "POAM-2026-03",
+        "POAM-2026-04",
+    ];
     let mut has_not_satisfied_sc13 = false;
     let mut ar_open_risk_titles: Vec<String> = Vec::new();
     for res in ar["results"]
@@ -382,7 +416,10 @@ pub fn run(root: &Path) -> Result<(), String> {
         );
     }
     for req_id in REQUIRED_OPEN_IDS {
-        if !ar_open_risk_titles.iter().any(|t| t.contains(req_id)) {
+        if !ar_open_risk_titles
+            .iter()
+            .any(|t| title_matches_id(t, req_id))
+        {
             return Err(format!(
                 "assessment-results missing open risk entry for '{req_id}'"
             ));
@@ -432,11 +469,17 @@ pub fn run(root: &Path) -> Result<(), String> {
                         "POA&M milestone task missing timing.within-date-range.end".to_string()
                     );
                 }
+                libdagger_adapters::receipt::parse_rfc3339_utc_seconds(end).map_err(|e| {
+                    format!("POA&M milestone task invalid RFC 3339 end '{end}': {e}")
+                })?;
             }
         }
     }
     for req_id in REQUIRED_OPEN_IDS {
-        if !p_open_risk_titles.iter().any(|t| t.contains(req_id)) {
+        if !p_open_risk_titles
+            .iter()
+            .any(|t| title_matches_id(t, req_id))
+        {
             return Err(format!("POA&M missing open risk entry for '{req_id}'"));
         }
     }
@@ -510,7 +553,7 @@ mod tests {
 
     #[test]
     fn oscal_check_rejects_deleted_poam_closed_risk_milestones_and_missing_uuid() {
-        let base = std::env::temp_dir().join(format!("ckx-oscal-test-{}", std::process::id()));
+        let base = crate::unique_temp_dir("ckx-oscal-test");
         let _ = fs::remove_dir_all(&base);
         copy_compliance(&base);
         run(&base).unwrap();

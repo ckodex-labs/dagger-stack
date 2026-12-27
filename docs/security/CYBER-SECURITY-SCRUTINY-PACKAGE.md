@@ -1,10 +1,13 @@
 # Cyber Security Scrutiny & Red-Team Readiness Package
 
+> **Version Banner:** `1.0.0-rc.2 (Pre-GA)` — Offline & CI-verified release candidate; bare-metal Linux GA `v1.0.0` re-qualification is tracked under `POAM-2026-05`.
+
 **Platform:** `ckodex-dagger-platform` (`dagger-stack`)
-**Assurance Profile:** CNSA 2.0 Sovereign Strict / FedRAMP High / NIST SP 800-53 Rev. 5 / SLSA Level 3
+**Version:** `1.0.0-rc.2` (Pre-GA)
+**Assurance Profile:** CNSA 2.0 Sovereign Strict / FedRAMP High / NIST SP 800-53 Rev. 5 / SLSA Level 3 (target; `SLSA_SOURCE_LEVEL_2_BOOTSTRAP` currently enforced)
 **ABI Version:** `LIBDAGGER_1.1` (`0x00010100`, 32 C11 exports)
-**Date:** 2026-12-24
-**Status:** Offline & Bare-Metal Verified — Ready for Independent External Assessment
+**Date:** 2026-12-26
+**Status:** Offline & CI Verified (Pre-GA) — Ready for Independent External Assessment (`POAM-2026-01..05` open)
 
 This document provides an external cyber security assessor, penetration tester, or red team with the complete system boundary, Cryptographic Bill of Materials (CBOM), derogation register, closed findings ledger, adversarial test traceability matrix, and reproducible offline verification runbook.
 
@@ -14,7 +17,7 @@ This document provides an external cyber security assessor, penetration tester, 
 
 ```text
 Z0 Normative Contracts (specs/)        — C11 ABI, Protobufs, Lean 4 + Z3 proofs, OPA/Rego gates
-Z1 Runtime Substrate (ckx-zygote)      — ../ckodex-libcontainer ckx-oci/ckx-dagger-shim + AF_UNIX
+Z1 Runtime Substrate (ckx-zygote)      — runtime/rust/ckx-oci-contract + ckx-zygote (Linux shim: ckx-dagger-shim) + AF_UNIX
 Z2 FIPS Client Core (libdagger-rs/zig) — AWS-LC FIPS #5314, TLS 1.3 MLKEM1024, ML-DSA-87 receipts
 Z3 Polyglot SDKs & L7 Services         — Rust, Zig, Go, Swift, Python, WASM, C# (.NET) + L7 proxies
 Z4 Enclave Infrastructure & CI         — Kata CLH microVMs, SPIRE/Vault, 6 offline Go CI modules
@@ -60,9 +63,11 @@ Enforced by `deny.toml` and `ckx-verify audit-cnsa2` across all Rust workspaces,
 
 | ID | Failed Requirement | Scope | Authority | Compensating Controls | Expiry | Re-evaluation Trigger |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `DER-2026-01` | Native `ML-DSA-87` X.509 certificate verification in `AWS-LC FIPS #5314` / external IdPs | `TransitionalX509` X.509 & OIDC auth only (`trusted-root.json`) | CKODEX Security Architecture Board | `ECDSA-P384-SHA384` / `RSA >= 3072` roots in offline FIPS 140-3 L3 HSM; `ML-DSA-87` dual-signed receipts; `TLS 1.3 + MLKEM1024 / SecP384r1MLKEM1024` KEX | `2027-12-31T00:00:00Z` | Next `AWS-LC FIPS` / OpenSSL 3.5+ native ML-DSA-87 X.509 OID GA release |
+| `POAM-2026-01` (`DER-2026-01`) | Native `ML-DSA-87` X.509 certificate verification in `AWS-LC FIPS #5314` / external IdPs | `TransitionalX509` X.509 & OIDC auth only (`trusted-root.json`) | CKODEX Security Architecture Board | `ECDSA-P384-SHA384` / `RSA >= 3072` roots in offline FIPS 140-3 L3 HSM; `ML-DSA-87` dual-signed receipts; `TLS 1.3 + MLKEM1024 / SecP384r1MLKEM1024` KEX | `2027-12-31T00:00:00Z` | Next `AWS-LC FIPS` / OpenSSL 3.5+ native ML-DSA-87 X.509 OID GA release |
 | `POAM-2026-02` | `ML-DSA-87` inside CMVP #5314 boundary | Receipt & DSSE SLSA v1.0 signing adapter (`ml-dsa 0.1.3`) | CKODEX Security Architecture Board | Zeroized 32-byte seed, domain-separated context strings, FIPS 204 conformance | `2027-09-30T00:00:00Z` | CMVP-validated `ML-DSA-87` in AWS-LC FIPS successor certificate |
 | `POAM-2026-03` | OpenSSL FIPS provider in Zig container images | `libdagger-zig` / `dagger-lb-zig` `-Dfips=true` runtime | CKODEX Security Architecture Board | Primary TLS termination runs on `dagger-lb-rs` (`--features fips`); Zig fails closed if provider absent | `2027-03-31T00:00:00Z` | Enclave image ships verified `openssl.cnf` FIPS provider |
+| `POAM-2026-04` | Live enclave registry-side `ML-DSA-87` image signature enforcement (`CM-14`) | Operator enclave registry admission hook | CKODEX Security Architecture Board | Offline build/manifest attestation verification via `ckx-verify` and `OciLayoutStore` | `2027-06-30T00:00:00Z` | Registry-side `ML-DSA-87` admission gate deployed and verified |
+| `POAM-2026-05` | Bare-metal Linux GA `v1.0.0` runtime re-qualification | Kata CLH + `ckx-dagger-shim` bare-metal proof | CKODEX Security Architecture Board | Historical RC1 proof ran on `v1.0.0-beta.32`; offline `v1.0.0` parity and `ckx-oci-contract` checks pass | Pre-GA | Live bare-metal Linux run against Dagger `v1.0.0` GA |
 
 ---
 
@@ -95,7 +100,7 @@ Every SDK consumes the identical `LIBDAGGER_1.1` C11 ABI (`specs/abi/dagger.h`) 
 | **SLSA L3 Offline Supply-Chain Tampering** | Missing bundle, wrong `artifact_digest_ref`, mutated signature hex, `Ed25519` downgrade bundle (`ckx-verify negative-tamper` + C#/Python/Swift tests) | `CM-14`, `SI-7`, `SR-11` |
 | **Leased Scope `I1–I12` Adversarial Suite** | `I1` pool/network escalation, `I2` deadline extension, `I3` budget over-carve, `I4` derive-while-draining/closed, `I5` `heartbeat_missed > 3` & push revoke, `I6` first-cause + Quarantine severity escalation (no downgrade), `I9` Quarantine reboot without reset evidence & forged reset evidence, `I11` signed shutdown receipt | `AC-6`, `AU-12`, `SC-39` |
 | **FFI Boundary, Injection & Lifetime** | Corrupted `struct_size`, unknown `flags`, `NULL` pointers, embedded `\0` rejected before FFI, GraphQL injection escaping (`\r\n\u0007`, quotes), use-after-dispose (`ObjectDisposedException`), double-dispose idempotency, 16-task concurrency stress | `SI-10`, `SI-16` |
-| **Formal & Policy Proofs** | Lean 4 (`37/37` theorems), Z3 (`10/10` SMT checks), OPA/Rego (`19/19` policy tests), `buf lint` | `SA-11`, `SC-13`, `CM-7` |
+| **Formal & Policy Proofs** | Lean 4 (`56/56` theorems), Z3 (`12/12` SMT checks), OPA/Rego (`27/27` policy tests), `buf lint` | `SA-11`, `SC-13`, `CM-7` |
 | **SDK Resilience & Sandbox Containment (`CKX-SBX-001`)** | `ckx-verify sdk-audit` (`31` checks across all 7 SDKs); `RetryPolicy` (`DAGGER_ERR_IO=12` only) + `CircuitBreaker`; `CKX-SBX-001` process containment regression verified on both Rust `1.100.1` and `1.101.0` | `SC-39`, `SI-16`, `CM-7` |
 | **Toolchain Qualification (`CKX-TSC-001` / `ADR-0011`)** | Side-by-side Rust `1.100.1` vs `1.101.0` across 12/12 workspaces (`+0` clippy warning delta), `git-fetch-with-cli = false`, dual-path `trim-paths = "object"` scan, standalone Go stdlib custodian verdict (`QUALIFIED_CANDIDATE`) | `CM-2`, `CM-14`, `SA-11` |
 | **Bare-Metal Linux Runtime Proof (Historical RC1 Baseline)** | Historical RC1 baseline (pending `v1.0.0` GA re-qualification): `linux-dev` (`kernel 7.0.0-44-generic`) live `engine:v1.0.0-beta.32` with `ckx-dagger-shim`, `CapEff=0`, `CapBnd=0`, `NoNewPrivs=1`, `Seccomp=2`, Dagger-in-Dagger blocked, `64/64` `MLKEM1024` mTLS, `64/64` sandbox + `8/8` breakouts quarantined, `16/16` revoke `403`s, `84/84` `ML-DSA-87` receipts verified | `AC-6(4)`, `SC-39`, `AU-12` |
@@ -150,7 +155,7 @@ cargo run --offline --locked --manifest-path ci/ckx-verify/Cargo.toml -- dmz-sta
 - `compliance/ssp/ckodex-dagger-ssp-oscal.json` (System Security Plan, 22/22 controls mapped)
 - `compliance/assessment/ckodex-assessment-plan-oscal.json` (Assessment Plan)
 - `compliance/assessment/ckodex-assessment-results-oscal.json` (Assessment Results, truthful `not-satisfied` derogations)
-- `compliance/assessment/ckodex-poam-oscal.json` (POA&M, `POAM-2026-01..03`)
+- `compliance/assessment/ckodex-poam-oscal.json` (POA&M, `POAM-2026-01..05`)
 
 Expected terminal signals:
 - `SDK SCHEMA COVERAGE PASSED` (`rust`, `zig`, `swift`, `csharp` 100%, `c_abi_header=EXACT`)

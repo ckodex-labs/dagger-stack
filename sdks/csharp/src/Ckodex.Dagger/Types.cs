@@ -156,8 +156,12 @@ namespace Ckodex.Dagger
         public DaggerStatus Status { get; }
         public string? ReceiptJson { get; }
 
-        public DaggerException(DaggerStatus status, string message, string? receiptJson = null)
-            : base(message)
+        public DaggerException(
+            DaggerStatus status,
+            string message,
+            string? receiptJson = null,
+            Exception? innerException = null)
+            : base(message, innerException)
         {
             Status = status;
             ReceiptJson = receiptJson;

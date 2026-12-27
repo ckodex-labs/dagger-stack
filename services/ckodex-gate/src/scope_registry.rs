@@ -8,8 +8,8 @@
 //! - `POST /v1/scope/reset`: human/secops-only `ML-DSA-87` `ResetEvidence` issuance (I9)
 //! - `GET /v1/scope/status` & `GET /v1/scope/status/<lease_id>`: live tree status introspection
 
-use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use libdagger_adapters::{MlDsa87Signer, RESET_EVIDENCE_CONTEXT, SignedResetEvidence};
 use libdagger_domain::{ResetEvidence, sha384_hex};
@@ -20,8 +20,21 @@ use crate::{GATE_SCOPE_EVENT_CONTEXT, GateFlightRecorder};
 /// Bounded registry ceiling (CKODEX §31).
 pub const MAX_REGISTERED_SCOPES: usize = 2_048;
 
+/// Bounded quarantine history ceiling (I9).
+pub const MAX_QUARANTINED_URNS: usize = 2_048;
+
 /// Maximum ancestor traversal depth for cycle protection.
 const MAX_ANCESTOR_DEPTH: usize = 64;
+
+/// Strict charset & length check for scope `lease_id` identifiers.
+#[must_use]
+pub fn is_valid_lease_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 128
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()
@@ -51,8 +64,17 @@ fn format_cause(kind: &str, detail: &str) -> String {
     }
 }
 
+fn is_valid_actor_suffix(actor: &str, prefix: &str) -> bool {
+    let Some(suffix) = actor.strip_prefix(prefix) else {
+        return false;
+    };
+    !suffix.is_empty() && suffix.trim() == suffix && !actor.bytes().any(|b| b.is_ascii_control())
+}
+
 fn is_human_or_secops(actor: &str) -> bool {
-    actor.starts_with("human:") || actor.starts_with("spiffe://ckodex.internal/secops/")
+    is_valid_actor_suffix(actor, "human:")
+        || is_valid_actor_suffix(actor, "secops/")
+        || is_valid_actor_suffix(actor, "spiffe://ckodex.internal/secops/")
 }
 
 /// Wire representation of `ML-DSA-87` signed [`ResetEvidence`].
@@ -70,7 +92,8 @@ pub struct SignedResetEvidenceDto {
 }
 
 impl SignedResetEvidenceDto {
-    fn from_signed(s: &SignedResetEvidence) -> Self {
+    #[must_use]
+    pub fn from_signed(s: &SignedResetEvidence) -> Self {
         Self {
             scope_urn: s.evidence.scope_urn.clone(),
             quarantined_receipt_sha384: s.evidence.quarantined_receipt_sha384.clone(),
@@ -97,7 +120,10 @@ impl SignedResetEvidenceDto {
             ));
         }
         if !is_human_or_secops(&self.approved_by_actor) {
-            return Err("reset evidence actor must be human:* or secops/*".to_string());
+            return Err(
+                "reset evidence actor must be human:<id>, secops/<id>, or spiffe://ckodex.internal/secops/<id>"
+                    .to_string(),
+            );
         }
         if self.scope_urn != expected_scope_urn {
             return Err(format!(
@@ -182,6 +208,7 @@ pub struct ScopeRegisterResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScopeHeartbeatRequest {
     pub lease_id: String,
+    #[cfg(test)]
     #[serde(default)]
     pub now_unix_ms: Option<u64>,
 }
@@ -244,6 +271,7 @@ pub struct ScopeResetRequest {
     pub quarantined_receipt_sha384: String,
     pub approved_by_actor: String,
     pub reason: String,
+    pub reset_evidence: SignedResetEvidenceDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +321,7 @@ pub struct RegisteredScopeRecord {
     pub deadline_remaining_ms: u64,
     pub traceparent: String,
     pub registered_at_unix_ms: u64,
+    pub registered_mono: Instant,
     pub last_heartbeat_unix_ms: u64,
     pub revoked: bool,
     pub quarantined: bool,
@@ -305,6 +334,14 @@ pub struct RegisteredScopeRecord {
 }
 
 impl RegisteredScopeRecord {
+    fn elapsed_mono_ms(&self) -> u64 {
+        u64::try_from(self.registered_mono.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn is_expired(&self) -> bool {
+        self.elapsed_mono_ms() >= self.deadline_remaining_ms
+    }
+
     fn to_summary(&self) -> ScopeStatusSummary {
         ScopeStatusSummary {
             lease_id: self.lease_id.clone(),
@@ -346,11 +383,11 @@ impl RegisteredScopeRecord {
     }
 }
 
-fn sign_scope_msg(signer: &MlDsa87Signer, payload: &str) -> String {
+fn sign_scope_msg(signer: &MlDsa87Signer, payload: &[u8]) -> Result<String, String> {
     signer
-        .sign_with_context(payload.as_bytes(), GATE_SCOPE_EVENT_CONTEXT)
+        .sign_with_context(payload, GATE_SCOPE_EVENT_CONTEXT)
         .map(hex::encode)
-        .unwrap_or_default()
+        .map_err(|e| format!("ML-DSA-87 scope event signing failed: {e}"))
 }
 
 /// Thread-safe registry of live cross-process Leased Scopes backed by `GateFlightRecorder`.
@@ -359,6 +396,7 @@ pub struct ScopeRegistry {
     scopes: BTreeMap<String, RegisteredScopeRecord>,
     quarantined_urns: BTreeMap<String, String>,
     authorized_reset_keys: BTreeMap<String, String>,
+    quarantine_overflow: bool,
 }
 
 impl ScopeRegistry {
@@ -378,33 +416,117 @@ impl ScopeRegistry {
             .insert(actor.into(), vk_sha384.into().to_ascii_lowercase());
     }
 
-    fn has_ancestor(&self, lease_id: &str, target_ancestor: &str) -> bool {
+    #[must_use]
+    pub fn quarantined_urn_count(&self) -> usize {
+        self.quarantined_urns.len()
+    }
+
+    #[must_use]
+    pub fn is_quarantine_overflowed(&self) -> bool {
+        self.quarantine_overflow
+    }
+
+    fn has_ancestor(&self, lease_id: &str, target_ancestor: &str) -> Result<bool, String> {
+        let mut visited = BTreeSet::new();
+        visited.insert(lease_id);
         let mut cur = self
             .scopes
             .get(lease_id)
             .and_then(|r| r.parent_lease_id.as_deref());
         for _ in 0..MAX_ANCESTOR_DEPTH {
             let Some(pid) = cur else {
-                return false;
+                return Ok(false);
             };
+            if !visited.insert(pid) {
+                return Err(format!("ancestor cycle detected at scope '{pid}'"));
+            }
             if pid == target_ancestor {
-                return true;
+                return Ok(true);
             }
             cur = self
                 .scopes
                 .get(pid)
                 .and_then(|r| r.parent_lease_id.as_deref());
         }
-        false
+        if cur.is_some() {
+            return Err(format!(
+                "ancestor depth exceeded MAX_ANCESTOR_DEPTH ({MAX_ANCESTOR_DEPTH})"
+            ));
+        }
+        Ok(false)
     }
 
-    /// Checks whether `lease_id` or any ancestor is revoked or quarantined.
+    fn chain_depth(&self, lease_id: &str) -> Result<usize, String> {
+        let mut visited = BTreeSet::new();
+        let mut cur: Option<&str> = Some(lease_id);
+        let mut depth = 0usize;
+        for _ in 0..MAX_ANCESTOR_DEPTH {
+            let Some(id) = cur else {
+                return Ok(depth);
+            };
+            if !visited.insert(id) {
+                return Err(format!("ancestor cycle detected at scope '{id}'"));
+            }
+            let Some(rec) = self.scopes.get(id) else {
+                return Err(format!("unknown or unregistered leased scope '{id}'"));
+            };
+            depth += 1;
+            cur = rec.parent_lease_id.as_deref();
+        }
+        if cur.is_some() {
+            return Err(format!(
+                "ancestor depth exceeded MAX_ANCESTOR_DEPTH ({MAX_ANCESTOR_DEPTH})"
+            ));
+        }
+        Ok(depth)
+    }
+
+    /// Reaps expired non-quarantined leaf scopes to free registry capacity.
+    fn reap_expired_leaf_scopes(&mut self) -> usize {
+        let parents: BTreeSet<String> = self
+            .scopes
+            .values()
+            .filter_map(|r| r.parent_lease_id.clone())
+            .collect();
+        let expired_leaves: Vec<String> = self
+            .scopes
+            .iter()
+            .filter(|(id, rec)| !rec.quarantined && rec.is_expired() && !parents.contains(*id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let count = expired_leaves.len();
+        for id in expired_leaves {
+            self.scopes.remove(&id);
+        }
+        count
+    }
+
+    fn record_quarantined_urn(&mut self, scope_urn: &str, receipt_sha384: &str) {
+        if self.quarantined_urns.contains_key(scope_urn) {
+            return;
+        }
+        if self.quarantined_urns.len() >= MAX_QUARANTINED_URNS {
+            self.quarantine_overflow = true;
+            return;
+        }
+        self.quarantined_urns
+            .insert(scope_urn.to_string(), receipt_sha384.to_string());
+    }
+
+    /// Checks whether `lease_id` or any ancestor is revoked, quarantined, expired, cyclic, or too deep.
     pub fn check_scope_active(&self, lease_id: &str) -> Result<(), (bool, String)> {
+        if !is_valid_lease_id(lease_id) {
+            return Err((false, format!("invalid leased scope id '{lease_id}'")));
+        }
+        let mut visited = BTreeSet::new();
         let mut cur: Option<&str> = Some(lease_id);
         for _ in 0..MAX_ANCESTOR_DEPTH {
             let Some(id) = cur else {
                 return Ok(());
             };
+            if !visited.insert(id) {
+                return Err((true, format!("ancestor cycle detected at scope '{id}'")));
+            }
             let Some(rec) = self.scopes.get(id) else {
                 return Err((
                     false,
@@ -425,7 +547,16 @@ impl ScopeRegistry {
                     .unwrap_or_else(|| "revoked".to_string());
                 return Err((false, reason));
             }
+            if rec.is_expired() {
+                return Err((false, format!("leased scope '{id}' deadline expired")));
+            }
             cur = rec.parent_lease_id.as_deref();
+        }
+        if cur.is_some() {
+            return Err((
+                true,
+                format!("ancestor depth exceeded MAX_ANCESTOR_DEPTH ({MAX_ANCESTOR_DEPTH})"),
+            ));
         }
         Ok(())
     }
@@ -435,16 +566,22 @@ impl ScopeRegistry {
         req: &ScopeRegisterRequest,
         signer: &MlDsa87Signer,
         recorder: &mut GateFlightRecorder,
-    ) -> (&'static str, ScopeRegisterResponse) {
+    ) -> Result<(&'static str, ScopeRegisterResponse), String> {
         let now_ms = now_unix_ms();
-        let deny = |rec: &mut GateFlightRecorder, msg: String| {
-            let payload = format!(
-                "scope.register.deny|{}|{}|{msg}",
-                req.lease_id, req.scope_urn
-            );
+        let now_mono = Instant::now();
+        let deny = |rec: &mut GateFlightRecorder,
+                    msg: String|
+         -> Result<(&'static str, ScopeRegisterResponse), String> {
+            let payload = serde_json::json!({
+                "event": "scope.register.deny",
+                "lease_id": req.lease_id,
+                "reason": msg,
+                "scope_urn": req.scope_urn,
+            })
+            .to_string();
             let (idx, root) = rec.record_raw_leaf(payload.as_bytes());
-            let sig = sign_scope_msg(signer, &payload);
-            (
+            let sig = sign_scope_msg(signer, payload.as_bytes())?;
+            Ok((
                 "403 Forbidden",
                 ScopeRegisterResponse {
                     admitted: false,
@@ -458,13 +595,14 @@ impl ScopeRegistry {
                     verifying_key_hex: signer.verifying_key_hex(),
                     signature_hex: sig,
                 },
-            )
+            ))
         };
 
-        if req.lease_id.trim().is_empty() || req.scope_urn.trim().is_empty() {
+        if !is_valid_lease_id(&req.lease_id) || req.scope_urn.trim().is_empty() {
             return deny(
                 recorder,
-                "lease_id and scope_urn must be non-empty".to_string(),
+                "lease_id must match [A-Za-z0-9._:-]{1,128} and scope_urn must be non-empty"
+                    .to_string(),
             );
         }
         if !req
@@ -476,11 +614,64 @@ impl ScopeRegistry {
                 "subject_spiffe_id must be under spiffe://ckodex.internal/".to_string(),
             );
         }
-        if req.parent_lease_id.as_deref() == Some(req.lease_id.as_str()) {
-            return deny(recorder, "scope cannot be its own parent".to_string());
+        if let Some(ref pid) = req.parent_lease_id {
+            if !is_valid_lease_id(pid) {
+                return deny(
+                    recorder,
+                    "parent_lease_id must match [A-Za-z0-9._:-]{1,128}".to_string(),
+                );
+            }
+            if pid == &req.lease_id {
+                return deny(recorder, "scope cannot be its own parent".to_string());
+            }
         }
-        if !self.scopes.contains_key(&req.lease_id) && self.scopes.len() >= MAX_REGISTERED_SCOPES {
-            return deny(recorder, "scope registry capacity reached".to_string());
+        if self.scopes.contains_key(&req.lease_id) {
+            return deny(
+                recorder,
+                format!("lease_id '{}' already registered", req.lease_id),
+            );
+        }
+        if self.quarantine_overflow {
+            return deny(
+                recorder,
+                "quarantined URN registry overflowed; fail-closed until reset".to_string(),
+            );
+        }
+        if self.scopes.len() >= MAX_REGISTERED_SCOPES {
+            self.reap_expired_leaf_scopes();
+            if self.scopes.len() >= MAX_REGISTERED_SCOPES {
+                return deny(recorder, "scope registry capacity reached".to_string());
+            }
+        }
+        if self.quarantined_urns.len() >= MAX_QUARANTINED_URNS
+            && !self.quarantined_urns.contains_key(&req.scope_urn)
+        {
+            return deny(
+                recorder,
+                "quarantined URN capacity reached; secops reset required".to_string(),
+            );
+        }
+
+        // Reject registration under an inactive, revoked, quarantined, cyclic, or too-deep parent
+        // before mutating quarantine state for req.scope_urn.
+        if let Some(parent_id) = &req.parent_lease_id {
+            if let Err((is_q, reason)) = self.check_scope_active(parent_id) {
+                let tag = if is_q { "QUARANTINED" } else { "REVOKED" };
+                return deny(
+                    recorder,
+                    format!("parent scope '{parent_id}' is {tag}: {reason}"),
+                );
+            }
+            let parent_depth = match self.chain_depth(parent_id) {
+                Ok(d) => d,
+                Err(e) => return deny(recorder, format!("invalid parent chain: {e}")),
+            };
+            if parent_depth >= MAX_ANCESTOR_DEPTH {
+                return deny(
+                    recorder,
+                    format!("scope ancestor depth would exceed {MAX_ANCESTOR_DEPTH}"),
+                );
+            }
         }
 
         // I9: Quarantine History Gate on scope_urn.
@@ -500,17 +691,6 @@ impl ScopeRegistry {
                 return deny(recorder, format!("QUARANTINE_RESET_INVALID: {err}"));
             }
             self.quarantined_urns.remove(&req.scope_urn);
-        }
-
-        // Reject registration under a revoked or quarantined parent.
-        if let Some(parent_id) = &req.parent_lease_id
-            && let Err((is_q, reason)) = self.check_scope_active(parent_id)
-        {
-            let tag = if is_q { "QUARANTINED" } else { "REVOKED" };
-            return deny(
-                recorder,
-                format!("parent scope '{parent_id}' is {tag}: {reason}"),
-            );
         }
 
         let hb_ms = if req.heartbeat_interval_ms == 0 {
@@ -536,6 +716,7 @@ impl ScopeRegistry {
                 deadline_remaining_ms: dl_ms,
                 traceparent: req.traceparent.clone(),
                 registered_at_unix_ms: now_ms,
+                registered_mono: now_mono,
                 last_heartbeat_unix_ms: now_ms,
                 revoked: false,
                 quarantined: false,
@@ -548,16 +729,17 @@ impl ScopeRegistry {
             },
         );
 
-        let payload = format!(
-            "scope.register.ok|{}|{}|parent={}|tp={}",
-            req.lease_id,
-            req.scope_urn,
-            req.parent_lease_id.as_deref().unwrap_or("ROOT"),
-            req.traceparent
-        );
+        let payload = serde_json::json!({
+            "event": "scope.register.ok",
+            "lease_id": req.lease_id,
+            "parent_lease_id": req.parent_lease_id.as_deref().unwrap_or("ROOT"),
+            "scope_urn": req.scope_urn,
+            "traceparent": req.traceparent,
+        })
+        .to_string();
         let (idx, root) = recorder.record_raw_leaf(payload.as_bytes());
-        let sig = sign_scope_msg(signer, &payload);
-        (
+        let sig = sign_scope_msg(signer, payload.as_bytes())?;
+        Ok((
             "200 OK",
             ScopeRegisterResponse {
                 admitted: true,
@@ -571,7 +753,7 @@ impl ScopeRegistry {
                 verifying_key_hex: signer.verifying_key_hex(),
                 signature_hex: sig,
             },
-        )
+        ))
     }
 
     pub fn heartbeat(
@@ -579,12 +761,21 @@ impl ScopeRegistry {
         req: &ScopeHeartbeatRequest,
         signer: &MlDsa87Signer,
         recorder: &GateFlightRecorder,
-    ) -> (&'static str, ScopeHeartbeatResponse) {
+    ) -> Result<(&'static str, ScopeHeartbeatResponse), String> {
+        #[cfg(test)]
         let now_ms = req.now_unix_ms.unwrap_or_else(now_unix_ms);
+        #[cfg(not(test))]
+        let now_ms = now_unix_ms();
         let merkle_root = recorder.root_hex();
-        if !self.scopes.contains_key(&req.lease_id) {
-            let payload = format!("scope.hb.missing|{}|{now_ms}", req.lease_id);
-            return (
+        if !is_valid_lease_id(&req.lease_id) || !self.scopes.contains_key(&req.lease_id) {
+            let payload = serde_json::json!({
+                "event": "scope.hb.missing",
+                "lease_id": req.lease_id,
+                "now_ms": now_ms,
+            })
+            .to_string();
+            let sig = sign_scope_msg(signer, payload.as_bytes())?;
+            return Ok((
                 "404 Not Found",
                 ScopeHeartbeatResponse {
                     lease_id: req.lease_id.clone(),
@@ -597,9 +788,32 @@ impl ScopeRegistry {
                     merkle_root_sha384: merkle_root,
                     algorithm: "ML-DSA-87".to_string(),
                     verifying_key_hex: signer.verifying_key_hex(),
-                    signature_hex: sign_scope_msg(signer, &payload),
+                    signature_hex: sig,
                 },
-            );
+            ));
+        }
+
+        // Check target's own deadline first so expiry transitions the record atomically.
+        let (target_expired, elapsed) = match self.scopes.get(&req.lease_id) {
+            Some(rec) => {
+                #[cfg(test)]
+                let el = if let Some(override_ms) = req.now_unix_ms {
+                    override_ms.saturating_sub(rec.registered_at_unix_ms)
+                } else {
+                    rec.elapsed_mono_ms()
+                };
+                #[cfg(not(test))]
+                let el = rec.elapsed_mono_ms();
+                (el >= rec.deadline_remaining_ms, el)
+            }
+            None => (false, 0),
+        };
+        if target_expired
+            && let Some(rec) = self.scopes.get_mut(&req.lease_id)
+            && !rec.quarantined
+            && !rec.revoked
+        {
+            rec.apply_cause("deadline", "", "hard", "gate-deadline");
         }
 
         if let Err((is_q, reason)) = self.check_scope_active(&req.lease_id) {
@@ -607,8 +821,15 @@ impl ScopeRegistry {
                 .scopes
                 .get(&req.lease_id)
                 .and_then(|r| r.revoked_by.clone());
-            let payload = format!("scope.hb.revoked|{}|{is_q}|{reason}", req.lease_id);
-            return (
+            let payload = serde_json::json!({
+                "event": "scope.hb.revoked",
+                "lease_id": req.lease_id,
+                "quarantined": is_q,
+                "reason": reason,
+            })
+            .to_string();
+            let sig = sign_scope_msg(signer, payload.as_bytes())?;
+            return Ok((
                 "200 OK",
                 ScopeHeartbeatResponse {
                     lease_id: req.lease_id.clone(),
@@ -621,57 +842,25 @@ impl ScopeRegistry {
                     merkle_root_sha384: merkle_root,
                     algorithm: "ML-DSA-87".to_string(),
                     verifying_key_hex: signer.verifying_key_hex(),
-                    signature_hex: sign_scope_msg(signer, &payload),
+                    signature_hex: sig,
                 },
-            );
+            ));
         }
 
         let Some(rec) = self.scopes.get_mut(&req.lease_id) else {
-            let payload = format!("scope.hb.missing|{}|{now_ms}", req.lease_id);
-            return (
-                "404 Not Found",
-                ScopeHeartbeatResponse {
-                    lease_id: req.lease_id.clone(),
-                    alive: false,
-                    revoked: true,
-                    quarantined: false,
-                    effective_cause: Some("not_found".to_string()),
-                    revoked_by: None,
-                    remaining_ms: 0,
-                    merkle_root_sha384: merkle_root,
-                    algorithm: "ML-DSA-87".to_string(),
-                    verifying_key_hex: signer.verifying_key_hex(),
-                    signature_hex: sign_scope_msg(signer, &payload),
-                },
-            );
+            return Err("scope record vanished during heartbeat".to_string());
         };
-
-        let elapsed = now_ms.saturating_sub(rec.registered_at_unix_ms);
-        if elapsed >= rec.deadline_remaining_ms {
-            rec.apply_cause("deadline", "", "hard", "gate-deadline");
-            let payload = format!("scope.hb.expired|{}|{elapsed}", req.lease_id);
-            return (
-                "200 OK",
-                ScopeHeartbeatResponse {
-                    lease_id: req.lease_id.clone(),
-                    alive: false,
-                    revoked: true,
-                    quarantined: rec.quarantined,
-                    effective_cause: rec.effective_cause.clone(),
-                    revoked_by: rec.revoked_by.clone(),
-                    remaining_ms: 0,
-                    merkle_root_sha384: merkle_root,
-                    algorithm: "ML-DSA-87".to_string(),
-                    verifying_key_hex: signer.verifying_key_hex(),
-                    signature_hex: sign_scope_msg(signer, &payload),
-                },
-            );
-        }
 
         rec.last_heartbeat_unix_ms = now_ms;
         let rem = rec.deadline_remaining_ms.saturating_sub(elapsed);
-        let payload = format!("scope.hb.alive|{}|{rem}", req.lease_id);
-        (
+        let payload = serde_json::json!({
+            "event": "scope.hb.alive",
+            "lease_id": req.lease_id,
+            "remaining_ms": rem,
+        })
+        .to_string();
+        let sig = sign_scope_msg(signer, payload.as_bytes())?;
+        Ok((
             "200 OK",
             ScopeHeartbeatResponse {
                 lease_id: req.lease_id.clone(),
@@ -684,9 +873,9 @@ impl ScopeRegistry {
                 merkle_root_sha384: merkle_root,
                 algorithm: "ML-DSA-87".to_string(),
                 verifying_key_hex: signer.verifying_key_hex(),
-                signature_hex: sign_scope_msg(signer, &payload),
+                signature_hex: sig,
             },
-        )
+        ))
     }
 
     pub fn revoke(
@@ -694,15 +883,22 @@ impl ScopeRegistry {
         req: &ScopeRevokeRequest,
         signer: &MlDsa87Signer,
         recorder: &mut GateFlightRecorder,
-    ) -> (&'static str, ScopeRevokeResponse) {
+    ) -> Result<(&'static str, ScopeRevokeResponse), String> {
         let now_ms = now_unix_ms();
-        let deny = |rec: &mut GateFlightRecorder, status: &'static str, msg: String| {
-            let payload = format!(
-                "scope.revoke.deny|{}|{}|{msg}",
-                req.lease_id, req.actor_spiffe_id
-            );
+        let deny = |rec: &mut GateFlightRecorder,
+                    status: &'static str,
+                    msg: String|
+         -> Result<(&'static str, ScopeRevokeResponse), String> {
+            let payload = serde_json::json!({
+                "actor": req.actor_spiffe_id,
+                "event": "scope.revoke.deny",
+                "lease_id": req.lease_id,
+                "reason": msg,
+            })
+            .to_string();
             let (idx, root) = rec.record_raw_leaf(payload.as_bytes());
-            (
+            let sig = sign_scope_msg(signer, payload.as_bytes())?;
+            Ok((
                 status,
                 ScopeRevokeResponse {
                     revoked: false,
@@ -719,9 +915,9 @@ impl ScopeRegistry {
                     merkle_root_sha384: root,
                     algorithm: "ML-DSA-87".to_string(),
                     verifying_key_hex: signer.verifying_key_hex(),
-                    signature_hex: sign_scope_msg(signer, &payload),
+                    signature_hex: sig,
                 },
-            )
+            ))
         };
 
         if !req.actor_spiffe_id.starts_with("spiffe://ckodex.internal/") {
@@ -729,6 +925,13 @@ impl ScopeRegistry {
                 recorder,
                 "403 Forbidden",
                 "actor_spiffe_id must be under spiffe://ckodex.internal/".to_string(),
+            );
+        }
+        if !is_valid_lease_id(&req.lease_id) {
+            return deny(
+                recorder,
+                "400 Bad Request",
+                "invalid scope lease_id".to_string(),
             );
         }
         let Some(target) = self.scopes.get(&req.lease_id).cloned() else {
@@ -766,43 +969,83 @@ impl ScopeRegistry {
             );
         }
         let level = req.level.as_deref().unwrap_or("hard");
+        if level != "soft" && level != "hard" {
+            return deny(
+                recorder,
+                "400 Bad Request",
+                format!("invalid cancel level '{level}' (expected 'soft' or 'hard')"),
+            );
+        }
         let is_q = cause_kind == "quarantine";
         let q_sha = if is_q {
-            Some(sha384_hex(
-                format!(
-                    "quarantine|{}|{}|{}|{now_ms}",
-                    target.lease_id, target.scope_urn, req.detail
-                )
-                .as_bytes(),
-            ))
+            if let Some(existing) = target.quarantine_receipt_sha384.clone() {
+                Some(existing)
+            } else {
+                Some(sha384_hex(
+                    serde_json::json!({
+                        "detail": req.detail,
+                        "kind": "quarantine",
+                        "lease_id": target.lease_id,
+                        "scope_urn": target.scope_urn,
+                        "ts_ms": now_ms,
+                    })
+                    .to_string()
+                    .as_bytes(),
+                ))
+            }
         } else {
             None
         };
 
-        let descendants: Vec<String> = self
-            .scopes
-            .keys()
-            .filter(|id| *id != &req.lease_id && self.has_ancestor(id, &req.lease_id))
-            .cloned()
-            .collect();
-
-        if let Some(rec) = self.scopes.get_mut(&req.lease_id) {
-            rec.apply_cause(&cause_kind, &req.detail, level, &req.actor_spiffe_id);
-            if let Some(ref q) = q_sha {
-                rec.quarantine_receipt_sha384 = Some(q.clone());
-                self.quarantined_urns
-                    .insert(rec.scope_urn.clone(), q.clone());
+        let mut descendants = Vec::new();
+        for id in self.scopes.keys() {
+            if id == &req.lease_id {
+                continue;
+            }
+            match self.has_ancestor(id, &req.lease_id) {
+                Ok(true) => descendants.push(id.clone()),
+                Ok(false) => {}
+                Err(err) => {
+                    return deny(
+                        recorder,
+                        "500 Internal Server Error",
+                        format!("scope ancestor graph corrupted: {err}"),
+                    );
+                }
             }
         }
 
+        let mut target_urn_to_record: Option<(String, String)> = None;
+        if let Some(rec) = self.scopes.get_mut(&req.lease_id) {
+            rec.apply_cause(&cause_kind, &req.detail, level, &req.actor_spiffe_id);
+            if let Some(ref q) = q_sha {
+                if rec.quarantine_receipt_sha384.is_none() {
+                    rec.quarantine_receipt_sha384 = Some(q.clone());
+                }
+                let active_q = rec
+                    .quarantine_receipt_sha384
+                    .clone()
+                    .unwrap_or_else(|| q.clone());
+                target_urn_to_record = Some((rec.scope_urn.clone(), active_q));
+            }
+        }
+        if let Some((urn, q)) = target_urn_to_record {
+            self.record_quarantined_urn(&urn, &q);
+        }
+
+        let mut desc_urns_to_record: Vec<(String, String)> = Vec::new();
         for desc_id in &descendants {
             if let Some(drec) = self.scopes.get_mut(desc_id) {
                 if is_q {
                     drec.apply_cause("quarantine", &req.detail, level, &req.actor_spiffe_id);
                     if let Some(ref q) = q_sha {
-                        drec.quarantine_receipt_sha384 = Some(q.clone());
-                        self.quarantined_urns
-                            .insert(drec.scope_urn.clone(), q.clone());
+                        // Never overwrite an already-distinct descendant quarantine receipt SHA-384.
+                        if drec.quarantine_receipt_sha384.is_none() {
+                            drec.quarantine_receipt_sha384 = Some(q.clone());
+                        }
+                        if let Some(ref dq) = drec.quarantine_receipt_sha384 {
+                            desc_urns_to_record.push((drec.scope_urn.clone(), dq.clone()));
+                        }
                     }
                 } else {
                     drec.apply_cause(
@@ -814,8 +1057,11 @@ impl ScopeRegistry {
                 }
             }
         }
+        for (urn, q) in desc_urns_to_record {
+            self.record_quarantined_urn(&urn, &q);
+        }
 
-        let (scope_urn, first_cause, effective_cause, quarantined) = self
+        let (scope_urn, first_cause, effective_cause, quarantined, active_q_sha) = self
             .scopes
             .get(&req.lease_id)
             .map(|r| {
@@ -824,20 +1070,24 @@ impl ScopeRegistry {
                     r.first_cause.clone(),
                     r.effective_cause.clone(),
                     r.quarantined,
+                    r.quarantine_receipt_sha384.clone(),
                 )
             })
             .unwrap_or_default();
 
-        let payload = format!(
-            "scope.revoke.ok|{}|{}|q={quarantined}|eff={}|cascaded={}",
-            req.lease_id,
-            scope_urn,
-            effective_cause.as_deref().unwrap_or(""),
-            descendants.join(",")
-        );
+        let payload = serde_json::json!({
+            "cascaded_descendants": descendants,
+            "effective_cause": effective_cause.as_deref().unwrap_or(""),
+            "event": "scope.revoke.ok",
+            "lease_id": req.lease_id,
+            "quarantine_overflow": self.quarantine_overflow,
+            "quarantined": quarantined,
+            "scope_urn": scope_urn,
+        })
+        .to_string();
         let (idx, root) = recorder.record_raw_leaf(payload.as_bytes());
-        let sig = sign_scope_msg(signer, &payload);
-        (
+        let sig = sign_scope_msg(signer, payload.as_bytes())?;
+        Ok((
             "200 OK",
             ScopeRevokeResponse {
                 revoked: true,
@@ -847,7 +1097,7 @@ impl ScopeRegistry {
                 first_cause,
                 effective_cause,
                 quarantined,
-                quarantine_receipt_sha384: q_sha,
+                quarantine_receipt_sha384: if is_q { active_q_sha } else { None },
                 error: None,
                 bridge_notified_cell_ids: Vec::new(),
                 merkle_leaf_index: idx,
@@ -856,22 +1106,26 @@ impl ScopeRegistry {
                 verifying_key_hex: signer.verifying_key_hex(),
                 signature_hex: sig,
             },
-        )
+        ))
     }
 
     pub fn reset(
         &mut self,
         req: &ScopeResetRequest,
-        signer: &MlDsa87Signer,
         recorder: &mut GateFlightRecorder,
-    ) -> (&'static str, ScopeResetResponse) {
-        let deny = |rec: &mut GateFlightRecorder, msg: String| {
-            let payload = format!(
-                "scope.reset.deny|{}|{}|{msg}",
-                req.scope_urn, req.approved_by_actor
-            );
+    ) -> Result<(&'static str, ScopeResetResponse), String> {
+        let deny = |rec: &mut GateFlightRecorder,
+                    msg: String|
+         -> Result<(&'static str, ScopeResetResponse), String> {
+            let payload = serde_json::json!({
+                "actor": req.approved_by_actor,
+                "event": "scope.reset.deny",
+                "reason": msg,
+                "scope_urn": req.scope_urn,
+            })
+            .to_string();
             let (idx, root) = rec.record_raw_leaf(payload.as_bytes());
-            (
+            Ok((
                 "403 Forbidden",
                 ScopeResetResponse {
                     cleared: false,
@@ -880,16 +1134,16 @@ impl ScopeRegistry {
                     merkle_leaf_index: idx,
                     merkle_root_sha384: root,
                 },
-            )
+            ))
         };
 
         if !is_human_or_secops(&req.approved_by_actor) {
             return deny(
                 recorder,
-                "only human:* or spiffe://ckodex.internal/secops/* may issue Quarantine reset evidence (I9)".to_string(),
+                "only human:<id>, secops/<id>, or spiffe://ckodex.internal/secops/<id> may issue Quarantine reset evidence (I9)".to_string(),
             );
         }
-        let Some(expected_q) = self.quarantined_urns.get(&req.scope_urn) else {
+        let Some(expected_q) = self.quarantined_urns.get(&req.scope_urn).cloned() else {
             return deny(
                 recorder,
                 format!(
@@ -898,7 +1152,7 @@ impl ScopeRegistry {
                 ),
             );
         };
-        if expected_q != &req.quarantined_receipt_sha384 {
+        if expected_q != req.quarantined_receipt_sha384 {
             return deny(
                 recorder,
                 format!(
@@ -907,38 +1161,40 @@ impl ScopeRegistry {
                 ),
             );
         }
-
-        let evidence = match ResetEvidence::new(
-            &req.scope_urn,
-            &req.quarantined_receipt_sha384,
-            &req.approved_by_actor,
-            &req.reason,
-            now_unix_ms(),
-        ) {
-            Ok(ev) => ev,
-            Err(e) => return deny(recorder, e.to_string()),
-        };
-        let signed = match SignedResetEvidence::sign(signer, evidence) {
-            Ok(s) => s,
-            Err(e) => return deny(recorder, e.to_string()),
-        };
+        if req.reset_evidence.approved_by_actor != req.approved_by_actor
+            || req.reset_evidence.reason != req.reason
+        {
+            return deny(
+                recorder,
+                "reset_evidence actor/reason does not match request".to_string(),
+            );
+        }
+        if let Err(err) =
+            req.reset_evidence
+                .verify_for(&req.scope_urn, &expected_q, &self.authorized_reset_keys)
+        {
+            return deny(recorder, format!("QUARANTINE_RESET_INVALID: {err}"));
+        }
 
         self.quarantined_urns.remove(&req.scope_urn);
-        let payload = format!(
-            "scope.reset.ok|{}|{}|{}",
-            req.scope_urn, req.approved_by_actor, signed.evidence.reset_sha384
-        );
+        let payload = serde_json::json!({
+            "actor": req.approved_by_actor,
+            "event": "scope.reset.ok",
+            "reset_sha384": req.reset_evidence.reset_sha384,
+            "scope_urn": req.scope_urn,
+        })
+        .to_string();
         let (idx, root) = recorder.record_raw_leaf(payload.as_bytes());
-        (
+        Ok((
             "200 OK",
             ScopeResetResponse {
                 cleared: true,
-                reset_evidence: Some(SignedResetEvidenceDto::from_signed(&signed)),
+                reset_evidence: Some(req.reset_evidence.clone()),
                 error: None,
                 merkle_leaf_index: idx,
                 merkle_root_sha384: root,
             },
-        )
+        ))
     }
 
     #[must_use]
@@ -1004,5 +1260,242 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn reset_actor_contract_matches_rego_policy() {
+        for ok in [
+            "human:operator",
+            "secops/oncall-1",
+            "spiffe://ckodex.internal/secops/oncall-1",
+        ] {
+            assert!(is_human_or_secops(ok), "expected valid actor {ok:?}");
+        }
+        for bad in [
+            "",
+            "human:",
+            "secops/",
+            "spiffe://ckodex.internal/secops/",
+            "human:   ",
+            "human: op",
+            "secops/oncall ",
+            "spiffe://ckodex.internal/secops/  ",
+            "human:operator\n",
+            "human:operator\r",
+            "secops/oncall\x00",
+            "spiffe://ckodex.internal/secops/oncall\x1f",
+            "human:op\x7f",
+            "bot:operator",
+            "fake-human:operator",
+        ] {
+            assert!(!is_human_or_secops(bad), "expected rejected actor {bad:?}");
+        }
+    }
+
+    #[test]
+    fn detects_ancestor_cycles_depth_exhaustion_and_reaps_expired_leaves() {
+        let signer = MlDsa87Signer::from_seed([0x77; 32]);
+        let mut rec = GateFlightRecorder::new();
+        let mut reg = ScopeRegistry::new();
+
+        // Inject synthetic 2-node cycle into private map and confirm check_scope_active & revoke fail closed
+        let mk = |id: &str, parent: Option<&str>, urn: &str, dl_ms: u64| RegisteredScopeRecord {
+            lease_id: id.to_string(),
+            parent_lease_id: parent.map(str::to_string),
+            scope_urn: urn.to_string(),
+            subject_spiffe_id: "spiffe://ckodex.internal/agents/a".to_string(),
+            revocable_by: vec!["spiffe://ckodex.internal/secops/s".to_string()],
+            heartbeat_interval_ms: 100,
+            deadline_remaining_ms: dl_ms,
+            traceparent: String::new(),
+            registered_at_unix_ms: now_unix_ms(),
+            registered_mono: Instant::now(),
+            last_heartbeat_unix_ms: now_unix_ms(),
+            revoked: false,
+            quarantined: false,
+            first_cause: None,
+            effective_cause: None,
+            effective_severity: 0,
+            cancel_level: None,
+            revoked_by: None,
+            quarantine_receipt_sha384: None,
+        };
+        reg.scopes.insert(
+            "cyc-a".to_string(),
+            mk("cyc-a", Some("cyc-b"), "urn:a", 60_000),
+        );
+        reg.scopes.insert(
+            "cyc-b".to_string(),
+            mk("cyc-b", Some("cyc-a"), "urn:b", 60_000),
+        );
+        reg.scopes
+            .insert("node-c".to_string(), mk("node-c", None, "urn:c", 60_000));
+        assert!(reg.check_scope_active("cyc-a").is_err());
+        assert!(reg.has_ancestor("cyc-a", "missing").is_err());
+        let (st, resp) = reg
+            .revoke(
+                &ScopeRevokeRequest {
+                    lease_id: "node-c".to_string(),
+                    actor_spiffe_id: "spiffe://ckodex.internal/secops/s".to_string(),
+                    cause_kind: "revoked".to_string(),
+                    detail: "test".to_string(),
+                    level: Some("hard".to_string()),
+                },
+                &signer,
+                &mut rec,
+            )
+            .unwrap();
+        assert_eq!(st, "500 Internal Server Error");
+        assert!(!resp.revoked);
+
+        // Chain exceeding MAX_ANCESTOR_DEPTH must fail closed (never Ok(()))
+        let mut deep = ScopeRegistry::new();
+        for i in 0..=MAX_ANCESTOR_DEPTH {
+            let parent = if i == 0 {
+                None
+            } else {
+                Some(format!("d-{}", i - 1))
+            };
+            let id = format!("d-{i}");
+            deep.scopes.insert(
+                id.clone(),
+                mk(&id, parent.as_deref(), &format!("urn:d:{i}"), 60_000),
+            );
+        }
+        assert!(
+            deep.check_scope_active(&format!("d-{MAX_ANCESTOR_DEPTH}"))
+                .is_err()
+        );
+        assert!(
+            deep.chain_depth(&format!("d-{MAX_ANCESTOR_DEPTH}"))
+                .is_err()
+        );
+
+        // Reaping removes only expired non-quarantined leaves
+        let mut cap = ScopeRegistry::new();
+        let mut expired_leaf = mk("exp-leaf", Some("live-parent"), "urn:exp", 0);
+        expired_leaf.deadline_remaining_ms = 0;
+        let mut expired_q_leaf = mk("exp-q-leaf", None, "urn:exp-q", 0);
+        expired_q_leaf.quarantined = true;
+        cap.scopes.insert(
+            "live-parent".to_string(),
+            mk("live-parent", None, "urn:lp", 60_000),
+        );
+        cap.scopes.insert("exp-leaf".to_string(), expired_leaf);
+        cap.scopes.insert("exp-q-leaf".to_string(), expired_q_leaf);
+        assert_eq!(cap.reap_expired_leaf_scopes(), 1);
+        assert!(!cap.scopes.contains_key("exp-leaf"));
+        assert!(cap.scopes.contains_key("live-parent"));
+        assert!(cap.scopes.contains_key("exp-q-leaf"));
+    }
+
+    #[test]
+    fn quarantine_overflow_flag_and_distinct_descendant_receipt_preserved() {
+        let signer = MlDsa87Signer::from_seed([0x88; 32]);
+        let mut rec = GateFlightRecorder::new();
+        let mut reg = ScopeRegistry::new();
+
+        // Register parent + child
+        let _ = reg
+            .register(
+                &ScopeRegisterRequest {
+                    lease_id: "p-q".to_string(),
+                    parent_lease_id: None,
+                    scope_urn: "urn:ckx:p-q".to_string(),
+                    subject_spiffe_id: "spiffe://ckodex.internal/agents/p".to_string(),
+                    revocable_by: vec!["spiffe://ckodex.internal/secops/s".to_string()],
+                    heartbeat_interval_ms: 100,
+                    deadline_remaining_ms: 60_000,
+                    traceparent: String::new(),
+                    reset_evidence: None,
+                },
+                &signer,
+                &mut rec,
+            )
+            .unwrap();
+        let _ = reg
+            .register(
+                &ScopeRegisterRequest {
+                    lease_id: "c-q".to_string(),
+                    parent_lease_id: Some("p-q".to_string()),
+                    scope_urn: "urn:ckx:c-q".to_string(),
+                    subject_spiffe_id: "spiffe://ckodex.internal/agents/c".to_string(),
+                    revocable_by: vec!["spiffe://ckodex.internal/secops/s".to_string()],
+                    heartbeat_interval_ms: 100,
+                    deadline_remaining_ms: 60_000,
+                    traceparent: String::new(),
+                    reset_evidence: None,
+                },
+                &signer,
+                &mut rec,
+            )
+            .unwrap();
+
+        // Quarantine child first so it gets its own distinct receipt SHA-384
+        let (_, child_rev) = reg
+            .revoke(
+                &ScopeRevokeRequest {
+                    lease_id: "c-q".to_string(),
+                    actor_spiffe_id: "spiffe://ckodex.internal/secops/s".to_string(),
+                    cause_kind: "quarantine".to_string(),
+                    detail: "child-incident".to_string(),
+                    level: Some("hard".to_string()),
+                },
+                &signer,
+                &mut rec,
+            )
+            .unwrap();
+        let child_q_sha = child_rev.quarantine_receipt_sha384.unwrap();
+
+        // Now quarantine parent; child's distinct receipt SHA-384 must NOT be overwritten
+        let (_, parent_rev) = reg
+            .revoke(
+                &ScopeRevokeRequest {
+                    lease_id: "p-q".to_string(),
+                    actor_spiffe_id: "spiffe://ckodex.internal/secops/s".to_string(),
+                    cause_kind: "quarantine".to_string(),
+                    detail: "parent-incident".to_string(),
+                    level: Some("hard".to_string()),
+                },
+                &signer,
+                &mut rec,
+            )
+            .unwrap();
+        let parent_q_sha = parent_rev.quarantine_receipt_sha384.unwrap();
+        assert_ne!(child_q_sha, parent_q_sha);
+        assert_eq!(
+            reg.get_status("c-q")
+                .and_then(|s| s.quarantine_receipt_sha384),
+            Some(child_q_sha.clone())
+        );
+        assert_eq!(reg.quarantined_urns.get("urn:ckx:c-q"), Some(&child_q_sha));
+        assert_eq!(reg.quarantined_urns.get("urn:ckx:p-q"), Some(&parent_q_sha));
+
+        // Fill quarantined_urns to MAX_QUARANTINED_URNS and confirm overflow fails closed
+        for i in reg.quarantined_urns.len()..MAX_QUARANTINED_URNS {
+            reg.record_quarantined_urn(&format!("urn:fill:{i}"), "aa");
+        }
+        assert!(!reg.is_quarantine_overflowed());
+        reg.record_quarantined_urn("urn:overflow", "bb");
+        assert!(reg.is_quarantine_overflowed());
+        let (st, over_resp) = reg
+            .register(
+                &ScopeRegisterRequest {
+                    lease_id: "after-overflow".to_string(),
+                    parent_lease_id: None,
+                    scope_urn: "urn:ckx:new".to_string(),
+                    subject_spiffe_id: "spiffe://ckodex.internal/agents/p".to_string(),
+                    revocable_by: vec![],
+                    heartbeat_interval_ms: 100,
+                    deadline_remaining_ms: 60_000,
+                    traceparent: String::new(),
+                    reset_evidence: None,
+                },
+                &signer,
+                &mut rec,
+            )
+            .unwrap();
+        assert_eq!(st, "403 Forbidden");
+        assert!(!over_resp.admitted);
     }
 }

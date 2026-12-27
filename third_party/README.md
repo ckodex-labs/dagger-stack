@@ -7,7 +7,22 @@ Populated across the DMZ transfer boundary using six artifact classes:
 3. **Audited Git Forks & SDKs:** Internal Git forge locked by immutable commit SHA in `dagger.lock`.
 4. **Committed Bindings & Lockfiles:** `dagger generate` run in staging, committed before air-gap transfer.
 5. **Offline Language Stores:**
-   - Rust: `cargo vendor` (`vendor-rust/`) + offline RustSec advisory DB clone.
+   - Rust: `cargo vendor` (`vendor-rust/vendor/`, gitignored via `third_party/vendor-*/vendor/`) + offline RustSec advisory DB clone. Stage using the template at `third_party/vendor-rust/.cargo/config.toml`:
+     ```toml
+     [source.crates-io]
+     replace-with = "vendored-sources"
+
+     [source.vendored-sources]
+     directory = "vendor"
+
+     [net]
+     offline = true
+     git-fetch-with-cli = false
+
+     [cache]
+     auto-clean-frequency = "never"
+     ```
+     Or generate per-workspace staged configs and checksums via `make airgap-bundle` (outputs under `artifacts/airgap-bundle/vendors/` with `SHA384SUMS`).
    - Zig: `zig build --fetch` (`$ZIG_GLOBAL_CACHE_DIR/p`) staged with exact Zig version (`0.17.1`) into `vendor-zig/`.
-   - Go: `go mod vendor` (`vendor-go/`) for FIPS engine/CLI source builds (`GOFIPS140=v1.26.0`).
-6. **AWS-LC FIPS Source:** Exact source tarball + SHA-256 manifest verified against NIST CMVP #5314 (`aws-lc-fips/`).
+   - Go: `go mod vendor` (`vendor-go/vendor/`, gitignored) for FIPS engine/CLI source builds (`GOFIPS140=v1.26.0`).
+6. **AWS-LC FIPS Source:** Exact source crate tarball + SHA-384 manifest (`aws-lc-fips/MANIFEST.json`, `tarball_sha384`, `status: VERIFIED_SHA384`) verified against NIST CMVP #5314.

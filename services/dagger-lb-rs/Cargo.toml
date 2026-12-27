@@ -10,6 +10,7 @@ default = []
 fips = ["libdagger-adapters/fips"]
 
 [dependencies]
+hex = "0.4.3"
 libdagger-domain = { path = "../../client-core/rust/libdagger-domain" }
 libdagger-adapters = { path = "../../client-core/rust/libdagger-adapters" }
 serde = { version = "1.0.230", features = ["derive"] }

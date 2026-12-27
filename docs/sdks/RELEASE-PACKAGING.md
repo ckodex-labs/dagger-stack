@@ -64,7 +64,7 @@ artifacts/sdk-packages/
 | `release_version` | Exact contents of [RELEASE_VERSION](../../RELEASE_VERSION) (`1.0.0-rc.2`) |
 | `git_commit` | `git rev-parse HEAD` |
 | `git_tree_clean` | Working-tree cleanliness boolean |
-| `source_date_epoch` | Deterministic archive epoch (`1704067200`) |
+| `source_date_epoch` | Deterministic archive epoch resolved from `SOURCE_DATE_EPOCH` env var, then `git log -1 --format=%ct`, then fallback `1735689600` (`resolve_source_date_epoch`) |
 | `bundle_root_sha384` | Root SHA-384 digest over packaged archives and ABI headers |
 | `abi_headers` | Map of `specs/abi/dagger.h` and `specs/abi/libdagger.map` to their SHA-384 digests |
 | `cnsa2_posture` | `{ profile, tls_min_version, signature_algorithm, hash_algorithm, zero_256bit_ecc }` |
@@ -88,7 +88,7 @@ SDK packaging complements the full self-hosting SSDLC pipeline (`make release-do
 - **SBOM & OSCAL Verification:** `make sbom-audit` runs `sbom-tools` quality (`standard >= 80`, `cbom >= 85`) and compliance checks plus `ckx-verify oscal-check` offline.
 - **Provenance:** SLSA v1.0 DSSE attestation signed with `ML-DSA-87` (`ml-dsa 0.1.3`, zeroized seed).
 - **Transparency Log:** `RFC 9162` SHA-384 Merkle inclusion proof verified offline by `ckx-verify`, C#, Swift 6, and Browser WASM (`sdks/wasm-browser/web/test_wasm_browser.mjs --verify-release`).
-- **Assessor Bundle:** `make scrutiny-bundle` exports `artifacts/scrutiny-bundle` (OSCAL `v1.2.3` 6-doc suite + `sbom-platform.cdx.json` + `sbom-assessment-results-oscal.json`, formal proofs, CBOM, and `SHA384SUMS`).
+- **Assessor Bundle:** `make scrutiny-bundle` exports `artifacts/scrutiny-bundle` (OSCAL `v1.2.3` 7-doc suite + `sbom-platform.cdx.json` + `sbom-assessment-results-oscal.json`, formal proofs, CBOM, `oci-layout/`, and `SHA384SUMS`).
 
 ---
 

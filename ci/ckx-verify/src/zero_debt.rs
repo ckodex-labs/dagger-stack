@@ -5,27 +5,7 @@ use std::path::Path;
 
 use regex::Regex;
 
-use crate::{rel_posix, strip_rust_cfg_test_blocks, walk_files};
-
-const SKIP_DIRS: &[&str] = &[
-    "target",
-    "target-cabi",
-    "target-cabi-fips",
-    "target-wasm",
-    ".win-target",
-    ".build",
-    "bin",
-    "obj",
-    ".zig-cache",
-    "zig-out",
-    "zig-out-fips",
-    ".git",
-    ".cache",
-    "artifacts",
-    "__pycache__",
-    "node_modules",
-    "engineering-audit",
-];
+use crate::{SKIP_DIRS, rel_posix, strip_rust_cfg_test_blocks, walk_files};
 
 const SCAN_EXTS: &[&str] = &[
     "rs", "zig", "go", "py", "mjs", "swift", "cs", "c", "h", "sh", "yaml", "yml", "toml",
@@ -123,7 +103,7 @@ pub fn audit(root: &Path) -> Result<ZeroDebtReport, String> {
             continue;
         }
         files_scanned += 1;
-        let text = fs::read_to_string(&path).unwrap_or_default();
+        let text = fs::read_to_string(&path).map_err(|e| format!("read '{rel}': {e}"))?;
 
         for (idx, line) in text.lines().enumerate() {
             if let Some(m) = debt_re.find(line) {

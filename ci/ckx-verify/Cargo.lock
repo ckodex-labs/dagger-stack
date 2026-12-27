@@ -130,6 +130,7 @@ dependencies = [
  "aws-lc-rs",
  "hex",
  "libdagger-adapters",
+ "libdagger-domain",
  "regex",
  "serde_json",
 ]

@@ -17,6 +17,9 @@ func IsRetryableStatus(status Status) bool {
 	return status == StatusErrIO
 }
 
+// MaxRetryAttempts bounds the maximum number of attempts allowed by RetryPolicy.
+const MaxRetryAttempts = 32
+
 // RetryPolicy configures bounded exponential backoff with deterministic jitter.
 type RetryPolicy struct {
 	MaxAttempts   int
@@ -51,7 +54,7 @@ func (p RetryPolicy) DelayForAttempt(attempt int) time.Duration {
 	}
 	delay := base
 	for i := 0; i < attempt; i++ {
-		if delay >= maxDelay/2 {
+		if delay > maxDelay/2 {
 			delay = maxDelay
 			break
 		}
@@ -68,20 +71,21 @@ func (p RetryPolicy) DelayForAttempt(attempt int) time.Duration {
 		pct = 100
 	}
 	// Deterministic LCG/splitmix64 mixing of attempt index.
-	h := uint64(attempt+1)*0x9e3779b97f4a7c15 + 0xbf58476d1ce4e5b9
+	h := (uint64(attempt)+1)*0x9e3779b97f4a7c15 + 0xbf58476d1ce4e5b9
 	h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9
 	h = (h ^ (h >> 27)) * 0x94d049bb133111eb
 	h = h ^ (h >> 31)
-	span := (uint64(delay) * pct) / 100
+	d := uint64(delay)
+	span := (d/100)*pct + ((d%100)*pct)/100
 	if span == 0 {
 		return delay
 	}
-	jitter := time.Duration(h % (span + 1))
-	out := delay + jitter
-	if out > maxDelay {
-		out = maxDelay
+	jitter := h % (span + 1)
+	maxJitter := uint64(maxDelay - delay)
+	if jitter > maxJitter {
+		return maxDelay
 	}
-	return out
+	return delay + time.Duration(jitter)
 }
 
 // CircuitState represents the circuit breaker state machine.
@@ -229,33 +233,56 @@ func ExecuteResilient(
 	maxAttempts := policy.MaxAttempts
 	if maxAttempts <= 0 {
 		maxAttempts = 1
+	} else if maxAttempts > MaxRetryAttempts {
+		maxAttempts = MaxRetryAttempts
 	}
-	var lastErr error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	runAttempt := func() ([]byte, bool, error) {
 		if breaker != nil && !breaker.Allow() {
-			return nil, ErrCircuitOpen
+			return nil, false, ErrCircuitOpen
+		}
+		probeSettled := false
+		if breaker != nil {
+			defer func() {
+				if !probeSettled {
+					breaker.ReleaseProbe()
+				}
+			}()
 		}
 		res, err := fn()
 		if err == nil {
 			if breaker != nil {
 				breaker.RecordSuccess()
 			}
-			return res, nil
+			probeSettled = true
+			return res, false, nil
 		}
-		lastErr = err
 		var abiErr *AbiError
 		if !errors.As(err, &abiErr) || !IsRetryableStatus(abiErr.Status) {
 			if breaker != nil {
 				breaker.ReleaseProbe()
 			}
-			return nil, err
+			probeSettled = true
+			return nil, false, err
 		}
 		if breaker != nil {
 			breaker.RecordFailure()
 		}
+		probeSettled = true
+		return nil, true, err
+	}
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		res, retryable, err := runAttempt()
+		if err == nil {
+			return res, nil
+		}
+		if !retryable {
+			return nil, err
+		}
+		lastErr = err
 		if attempt+1 < maxAttempts {
 			if err := sleepWithContext(ctx, policy.DelayForAttempt(attempt)); err != nil {
 				return nil, err

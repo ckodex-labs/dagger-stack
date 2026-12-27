@@ -90,6 +90,20 @@ unsafe extern "C" {
     fn _read(fd: c_int, buf: *mut c_void, count: u32) -> c_int;
     fn _write(fd: c_int, buf: *const c_void, count: u32) -> c_int;
     fn _close(fd: c_int) -> c_int;
+    fn _get_osfhandle(fd: c_int) -> isize;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn PeekNamedPipe(
+        h: *mut c_void,
+        lp_buf: *mut c_void,
+        n_buf_size: u32,
+        lp_bytes_read: *mut u32,
+        lp_total_bytes_avail: *mut u32,
+        lp_bytes_left: *mut u32,
+    ) -> i32;
 }
 
 #[cfg(unix)]
@@ -110,17 +124,29 @@ unsafe fn sys_read(fd: c_int, buf: *mut c_void, count: usize) -> isize {
 
 #[cfg(windows)]
 unsafe fn sys_read(fd: c_int, buf: *mut c_void, count: usize) -> isize {
-    unsafe { _read(fd, buf, count as u32) as isize }
+    let Ok(n) = u32::try_from(count) else {
+        return -1;
+    };
+    unsafe { _read(fd, buf, n) as isize }
 }
 
 #[cfg(unix)]
 unsafe fn sys_write(fd: c_int, buf: *const c_void, count: usize) -> isize {
-    unsafe { write(fd, buf, count) }
+    loop {
+        let rc = unsafe { write(fd, buf, count) };
+        if rc == -1 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        return rc;
+    }
 }
 
 #[cfg(windows)]
 unsafe fn sys_write(fd: c_int, buf: *const c_void, count: usize) -> isize {
-    unsafe { _write(fd, buf, count as u32) as isize }
+    let Ok(n) = u32::try_from(count) else {
+        return -1;
+    };
+    unsafe { _write(fd, buf, n) as isize }
 }
 
 #[cfg(unix)]
@@ -142,7 +168,30 @@ unsafe fn sys_drain_one_nonblocking(fd: c_int) {
 }
 
 #[cfg(windows)]
-unsafe fn sys_drain_one_nonblocking(_fd: c_int) {}
+unsafe fn sys_drain_one_nonblocking(fd: c_int) {
+    if fd < 0 {
+        return;
+    }
+    let handle = unsafe { _get_osfhandle(fd) };
+    if handle == -1isize {
+        return;
+    }
+    let mut avail: u32 = 0;
+    let ok = unsafe {
+        PeekNamedPipe(
+            handle as *mut c_void,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut avail,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 && avail > 0 {
+        let mut byte = 0u8;
+        let _ = unsafe { _read(fd, (&mut byte as *mut u8).cast::<c_void>(), 1) };
+    }
+}
 
 #[cfg(unix)]
 unsafe fn sys_close(fd: c_int) -> c_int {
@@ -427,7 +476,7 @@ unsafe fn safe_slice<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], DaggerS
     if len == 0 {
         return Ok(&[]);
     }
-    if ptr.is_null() || len > isize::MAX as usize || (ptr as usize).checked_add(len).is_none() {
+    if ptr.is_null() || len > isize::MAX as usize || ptr.addr().checked_add(len).is_none() {
         return Err(DaggerStatus::ErrInvalidArg);
     }
     // SAFETY: Caller guarantees `ptr` is valid for `len` readable bytes when non-null and `len > 0`.
@@ -566,44 +615,37 @@ pub unsafe extern "C" fn dagger_init(
         let env_root = std::env::var("CKX_TRUSTED_ROOT_PATH")
             .ok()
             .filter(|s| !s.trim().is_empty());
-        if let Some(root_path) = explicit_root.as_deref().or(env_root.as_deref()) {
-            let raw = match std::fs::read_to_string(root_path) {
-                Ok(r) => r,
-                Err(e) => {
-                    unsafe {
-                        set_err(
-                            err_out,
-                            &format!(
-                                "dagger_init: unreadable trusted_root_path '{root_path}': {e}"
-                            ),
-                        )
-                    };
-                    return DaggerStatus::ErrSlsaUnverified as c_int;
+        let pending_reset_authorities =
+            if let Some(root_path) = explicit_root.as_deref().or(env_root.as_deref()) {
+                let raw = match std::fs::read_to_string(root_path) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        unsafe {
+                            set_err(
+                                err_out,
+                                &format!(
+                                    "dagger_init: unreadable trusted_root_path '{root_path}': {e}"
+                                ),
+                            )
+                        };
+                        return DaggerStatus::ErrSlsaUnverified as c_int;
+                    }
+                };
+                match parse_reset_authorities(&raw) {
+                    Ok(map) => map,
+                    Err(e) => {
+                        unsafe {
+                            set_err(
+                                err_out,
+                                &format!("dagger_init: invalid trusted_root.json: {e}"),
+                            )
+                        };
+                        return map_domain_error(&e) as c_int;
+                    }
                 }
+            } else {
+                BTreeMap::new()
             };
-            match parse_reset_authorities(&raw) {
-                Ok(map) => {
-                    let mut ra_guard = RESET_AUTHORITIES
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    *ra_guard = map;
-                }
-                Err(e) => {
-                    unsafe {
-                        set_err(
-                            err_out,
-                            &format!("dagger_init: invalid trusted_root.json: {e}"),
-                        )
-                    };
-                    return map_domain_error(&e) as c_int;
-                }
-            }
-        } else {
-            let mut ra_guard = RESET_AUTHORITIES
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            ra_guard.clear();
-        }
 
         let mut guard = GLOBAL_FIPS
             .lock()
@@ -615,14 +657,21 @@ pub unsafe extern "C" fn dagger_init(
                     CString::new(att.module_name.as_str())
                         .unwrap_or_else(|_| c"AWS-LC FIPS".to_owned()),
                 );
+                let mut ra_guard = RESET_AUTHORITIES
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *ra_guard = pending_reset_authorities;
                 guard.initialized = true;
                 guard.post_verified = true;
                 guard.fips_version = att.fips_version;
                 guard.active_profile = opts_ref.crypto_profile;
                 DaggerStatus::Ok as c_int
             }
-            Ok(att) if !require_live => {
-                let _ = att;
+            Ok(_att) if !require_live => {
+                let mut ra_guard = RESET_AUTHORITIES
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *ra_guard = pending_reset_authorities;
                 guard.initialized = true;
                 guard.post_verified = false;
                 guard.fips_version = 0;
@@ -756,7 +805,16 @@ pub unsafe extern "C" fn dagger_client_open(
         let ca_pem_path = match unsafe { cstr_opt(opts_ref.ca_pem_path) } {
             Ok(Some(s)) if !s.is_empty() => Some(s.to_string()),
             Ok(_) => None,
-            Err(status) => return status as c_int,
+            Err(status) => {
+                // SAFETY: Caller contract for `err_out`.
+                unsafe {
+                    set_err(
+                        err_out,
+                        "dagger_client_open: ca_pem_path must be valid UTF-8",
+                    )
+                };
+                return status as c_int;
+            }
         };
 
         if engine_uri.starts_with("tcp://") {
@@ -938,9 +996,24 @@ pub unsafe extern "C" fn dagger_client_drain_events(
                 break;
             };
             let mut byte = 0u8;
-            // SAFETY: Reading 1 wake byte from valid pipe read fd.
-            let n = unsafe { sys_read(c.pipe_read_fd, (&mut byte as *mut u8).cast::<c_void>(), 1) };
-            if n < 0 {
+            let n = loop {
+                // SAFETY: Reading 1 wake byte from valid pipe read fd.
+                let r =
+                    unsafe { sys_read(c.pipe_read_fd, (&mut byte as *mut u8).cast::<c_void>(), 1) };
+                if r < 0
+                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                {
+                    continue;
+                }
+                break r;
+            };
+            if n <= 0 {
+                inner.pending_events.push_front(ev);
+                // SAFETY: Free any already-populated payloads so callers never leak on error.
+                for idx in 0..drained {
+                    unsafe { dagger_bytes_free(&raw mut (*events_out.add(idx)).payload) };
+                }
+                unsafe { *count_out = 0 };
                 // SAFETY: Caller contract for `err_out`.
                 unsafe { set_err(err_out, "dagger_client_drain_events: read pipe failed") };
                 return DaggerStatus::ErrIo as c_int;
@@ -1020,7 +1093,16 @@ pub unsafe extern "C" fn dagger_client_set_secret(
         // SAFETY: `cache_key` checked inside `cstr_opt`.
         let explicit_cache_key = match unsafe { cstr_opt(opts_ref.cache_key) } {
             Ok(opt) => opt,
-            Err(status) => return status as c_int,
+            Err(status) => {
+                // SAFETY: Caller contract for `err_out`.
+                unsafe {
+                    set_err(
+                        err_out,
+                        "dagger_client_set_secret: cache_key must be valid UTF-8",
+                    )
+                };
+                return status as c_int;
+            }
         };
 
         // SAFETY: `safe_slice` returns `Ok(&[])` when `len == 0` and rejects null with `len > 0`.
@@ -1065,7 +1147,17 @@ pub unsafe extern "C" fn dagger_client_set_secret(
                 return DaggerStatus::ErrInternal as c_int;
             }
             let id = inner.next_request_id;
-            inner.next_request_id += 1;
+            let Some(next_id) = id.checked_add(1) else {
+                // SAFETY: Caller contract for `err_out`.
+                unsafe {
+                    set_err(
+                        err_out,
+                        "dagger_client_set_secret: request identifier space exhausted",
+                    )
+                };
+                return DaggerStatus::ErrInternal as c_int;
+            };
+            inner.next_request_id = next_id;
             inner.secrets.insert(id, stored);
             id
         };
@@ -1451,19 +1543,18 @@ pub unsafe extern "C" fn dagger_eval_async(
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let req_id = inner.next_request_id;
-                    inner.next_request_id += 1;
-                    if inner.pending_events.len() >= MAX_PENDING_EVENTS {
-                        let _ = inner.pending_events.pop_front();
-                        // SAFETY: Drain one pending wake byte non-blockingly before pushing the replacement.
-                        unsafe { sys_drain_one_nonblocking(c.pipe_read_fd) };
-                    }
-                    inner.pending_events.push_back(PendingEvent {
-                        request_id: req_id,
-                        status: DaggerStatus::Ok as c_int,
-                        payload: resp_bytes.clone(),
-                    });
+                    let Some(next_id) = req_id.checked_add(1) else {
+                        // SAFETY: Caller contract for `err_out`.
+                        unsafe {
+                            set_err(
+                                err_out,
+                                "dagger_eval_async: request identifier space exhausted",
+                            )
+                        };
+                        return DaggerStatus::ErrInternal as c_int;
+                    };
                     let wake: u8 = 1;
-                    // SAFETY: Valid pipe write fd.
+                    // SAFETY: Write wake byte before mutating/evicting queued events.
                     if unsafe {
                         sys_write(
                             inner.pipe_write_fd,
@@ -1472,11 +1563,21 @@ pub unsafe extern "C" fn dagger_eval_async(
                         )
                     } != 1
                     {
-                        let _ = inner.pending_events.pop_back();
                         // SAFETY: Caller contract for `err_out`.
                         unsafe { set_err(err_out, "dagger_eval_async: pipe write failed") };
                         return DaggerStatus::ErrIo as c_int;
                     }
+                    inner.next_request_id = next_id;
+                    if inner.pending_events.len() >= MAX_PENDING_EVENTS {
+                        let _ = inner.pending_events.pop_front();
+                        // SAFETY: Drain one pending wake byte non-blockingly for the evicted item.
+                        unsafe { sys_drain_one_nonblocking(c.pipe_read_fd) };
+                    }
+                    inner.pending_events.push_back(PendingEvent {
+                        request_id: req_id,
+                        status: DaggerStatus::Ok as c_int,
+                        payload: resp_bytes.clone(),
+                    });
                 }
                 if let Some(cb) = on_complete {
                     cb(
@@ -1819,21 +1920,21 @@ fn emit_cabi_init_failed_json(
     reason: &str,
     signer: &MlDsa87Signer,
     recorder: &Mutex<MerkleFlightRecorder>,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, DomainError> {
     let ts_ms = scope_now_unix_ms();
     let receipt_sha384 = sha384_hex(
         format!("init_failed|scope={scope_urn}|lease={lease_id}|reason={reason}|ts={ts_ms}")
             .as_bytes(),
     );
     let msg = format!("init_failed|{scope_urn}|{lease_id}|{receipt_sha384}");
-    let sig_hex = signer
-        .sign_with_context(msg.as_bytes(), libdagger_adapters::SCOPE_RECEIPT_CONTEXT)
-        .map(hex::encode)
-        .unwrap_or_default();
+    let sig =
+        signer.sign_with_context(msg.as_bytes(), libdagger_adapters::SCOPE_RECEIPT_CONTEXT)?;
+    let sig_hex = hex::encode(&sig);
+    let leaf_bytes = format!("{msg}|{sig_hex}").into_bytes();
     let (leaf_idx, root_hex) = recorder
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .append(msg.as_bytes());
+        .append(&leaf_bytes);
     serde_json::to_vec(&json!({
         "receipt_kind": "init_failed",
         "scope_urn": scope_urn,
@@ -1846,14 +1947,18 @@ fn emit_cabi_init_failed_json(
         "verifying_key_hex": signer.verifying_key_hex(),
         "signature_hex": sig_hex,
     }))
-    .unwrap_or_else(|_| b"{}".to_vec())
+    .map_err(|e| DomainError::Io(format!("serialize init_failed receipt: {e}")))
 }
 
 fn is_human_or_secops(actor: &str) -> bool {
-    actor.starts_with("human:")
-        || actor.starts_with("secops/")
-        || actor.contains("/secops")
-        || actor.contains("/human")
+    if actor.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let suffix = actor
+        .strip_prefix("human:")
+        .or_else(|| actor.strip_prefix("spiffe://ckodex.internal/secops/"))
+        .or_else(|| actor.strip_prefix("secops/"));
+    suffix.is_some_and(|s| !s.is_empty() && s.trim() == s)
 }
 
 fn verify_reset_evidence_json(
@@ -2207,12 +2312,27 @@ pub unsafe extern "C" fn dagger_scope_boot(
                 Some(raw) => verify_reset_evidence_json(raw, &scope_urn),
             };
             if let Err((status, reason)) = err_check {
-                if !receipt_json_out.is_null() {
-                    let bytes = emit_cabi_init_failed_json(
+                if is_valid_mut_ptr(receipt_json_out) {
+                    match emit_cabi_init_failed_json(
                         &lease_id, &scope_urn, &reason, &signer, &recorder,
-                    );
-                    // SAFETY: `receipt_json_out` is non-null.
-                    unsafe { *receipt_json_out = alloc_dagger_bytes(&bytes) };
+                    ) {
+                        Ok(bytes) => {
+                            // SAFETY: `receipt_json_out` is non-null and aligned.
+                            unsafe { *receipt_json_out = alloc_dagger_bytes(&bytes) };
+                        }
+                        Err(sign_err) => {
+                            // SAFETY: Caller contract for `err_out`.
+                            unsafe {
+                                set_err(
+                                    err_out,
+                                    &format!(
+                                        "dagger_scope_boot: init_failed receipt signing failed: {sign_err}"
+                                    ),
+                                )
+                            };
+                            return DaggerStatus::ErrInternal as c_int;
+                        }
+                    }
                 }
                 // SAFETY: Caller contract for `err_out`.
                 unsafe { set_err(err_out, &reason) };
@@ -2296,9 +2416,9 @@ pub unsafe extern "C" fn dagger_scope_boot(
             Arc::clone(&recorder),
         ) {
             Ok((live, receipt)) => {
-                if !receipt_json_out.is_null() {
+                if is_valid_mut_ptr(receipt_json_out) {
                     let bytes = receipt_to_json_bytes(&receipt);
-                    // SAFETY: `receipt_json_out` is non-null.
+                    // SAFETY: `receipt_json_out` is non-null and aligned.
                     unsafe { *receipt_json_out = alloc_dagger_bytes(&bytes) };
                 }
                 let boxed = Box::new(DaggerScope {
@@ -2317,9 +2437,9 @@ pub unsafe extern "C" fn dagger_scope_boot(
             }
             Err(boxed_err) => {
                 let (scope_err, receipt) = *boxed_err;
-                if !receipt_json_out.is_null() {
+                if is_valid_mut_ptr(receipt_json_out) {
                     let bytes = receipt_to_json_bytes(&receipt);
-                    // SAFETY: `receipt_json_out` is non-null.
+                    // SAFETY: `receipt_json_out` is non-null and aligned.
                     unsafe { *receipt_json_out = alloc_dagger_bytes(&bytes) };
                 }
                 // SAFETY: Caller contract for `err_out`.
@@ -2420,7 +2540,8 @@ pub unsafe extern "C" fn dagger_scope_derive(
             return DaggerStatus::ErrScopeAuthorityViolation as c_int;
         }
         // I2: Strict deadline bound (no extension past parent remaining)
-        let parent_rem_ms = u64::try_from(p.inner.deadline_remaining().as_millis()).unwrap_or(0);
+        let parent_rem_ms =
+            u64::try_from(p.inner.deadline_remaining().as_millis()).unwrap_or(u64::MAX);
         let child_dl_ms = if o.deadline_ms == 0 {
             parent_rem_ms
         } else if o.deadline_ms > parent_rem_ms {
@@ -2520,7 +2641,14 @@ pub unsafe extern "C" fn dagger_scope_cancel(
             unsafe { set_err(err_out, "dagger_scope_cancel: NULL or misaligned scope") };
             return DaggerStatus::ErrInvalidArg as c_int;
         }
-        let detail_str = unsafe { cstr_opt(detail) }.ok().flatten().unwrap_or("");
+        let detail_str = match unsafe { cstr_opt(detail) } {
+            Ok(opt) => opt.unwrap_or(""),
+            Err(status) => {
+                // SAFETY: Caller contract for `err_out`.
+                unsafe { set_err(err_out, "dagger_scope_cancel: detail must be valid UTF-8") };
+                return status as c_int;
+            }
+        };
         let parsed_cause = match cancel_cause_from_c(cause, detail_str) {
             Ok(c) => c,
             Err(st) => {
@@ -2778,13 +2906,13 @@ pub unsafe extern "C" fn dagger_execute_graphql_scoped(
             if let Ok(ev_lease) = s.inner.evidence_lease(ev_dur)
                 && let Some(rec) = s.inner.cancel_record()
                 && let Ok(signed) = ev_lease.emit_cancelled_action(&op_digest, rec)
-                && !cancel_receipt_out.is_null()
+                && is_valid_mut_ptr(cancel_receipt_out)
             {
                 let bytes = receipt_to_json_bytes(&signed);
-                // SAFETY: `cancel_receipt_out` is non-null.
+                // SAFETY: `cancel_receipt_out` is non-null and aligned.
                 unsafe { *cancel_receipt_out = alloc_dagger_bytes(&bytes) };
             }
-            let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+            let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             s.inner.record_action_event(
                 &op_digest,
                 false,
@@ -2808,7 +2936,7 @@ pub unsafe extern "C" fn dagger_execute_graphql_scoped(
 
         match scoped_execute_for_client(c, q_str, &wire) {
             Ok(bytes) => {
-                let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 s.inner
                     .record_action_event(&op_digest, true, dur_ms, false, None);
                 // SAFETY: `response_out` is non-null.
@@ -2816,7 +2944,7 @@ pub unsafe extern "C" fn dagger_execute_graphql_scoped(
                 DaggerStatus::Ok as c_int
             }
             Err(e) => {
-                let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let scrubbed = scrub_client_error(c, e.to_string());
                 s.inner.record_action_event(
                     &op_digest,
@@ -2892,9 +3020,9 @@ pub unsafe extern "C" fn dagger_scope_shutdown(
         }
         match s.inner.shutdown(plan, |_dep| {}) {
             Ok(receipt) => {
-                if !receipt_json_out.is_null() {
+                if is_valid_mut_ptr(receipt_json_out) {
                     let bytes = receipt_to_json_bytes(&receipt);
-                    // SAFETY: `receipt_json_out` is non-null.
+                    // SAFETY: `receipt_json_out` is non-null and aligned.
                     unsafe { *receipt_json_out = alloc_dagger_bytes(&bytes) };
                 }
                 DaggerStatus::Ok as c_int
@@ -2967,6 +3095,64 @@ mod tests {
 
     static TEST_FIPS_LOCK: Mutex<()> = Mutex::new(());
 
+    struct EnvGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, val: &str) -> Self {
+            let prev = std::env::var_os(key);
+            unsafe { std::env::set_var(key, val) };
+            Self { key, prev }
+        }
+
+        fn remove(key: &'static str) -> Self {
+            let prev = std::env::var_os(key);
+            unsafe { std::env::remove_var(key) };
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            if let Some(prev) = self.prev.take() {
+                unsafe { std::env::set_var(self.key, prev) };
+            } else {
+                unsafe { std::env::remove_var(self.key) };
+            }
+        }
+    }
+
+    fn drain_http_req<S: Read>(stream: &mut S) {
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 2048];
+        let header_end = loop {
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                }
+            }
+        };
+        let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+        let cl = head
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+            .and_then(|l| l.split_once(':'))
+            .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        while raw.len().saturating_sub(header_end) < cl {
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => raw.extend_from_slice(&buf[..n]),
+            }
+        }
+    }
+
     fn init_transitional() {
         let init_opts = DaggerInitOptions {
             struct_size: size_of::<DaggerInitOptions>(),
@@ -2988,15 +3174,13 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         init_transitional();
 
-        let prev_tok = std::env::var_os("DAGGER_SESSION_TOKEN");
-        unsafe { std::env::remove_var("DAGGER_SESSION_TOKEN") };
+        let _env = EnvGuard::remove("DAGGER_SESSION_TOKEN");
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let srv = thread::spawn(move || {
             let (mut sock, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 2048];
-            let _ = sock.read(&mut buf).unwrap();
+            drain_http_req(&mut sock);
             let body = r#"{"data":{"ffi":"loopback-ok"}}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -3004,6 +3188,10 @@ mod tests {
                 body
             );
             sock.write_all(resp.as_bytes()).unwrap();
+            let _ = sock.flush();
+            let _ = sock.shutdown(std::net::Shutdown::Write);
+            let mut drain = [0u8; 256];
+            let _ = sock.read(&mut drain);
         });
 
         let uri = CString::new(format!("http://{addr}/query")).unwrap();
@@ -3059,11 +3247,7 @@ mod tests {
             },
             0
         );
-        if let Some(prev) = prev_tok {
-            unsafe { std::env::set_var("DAGGER_SESSION_TOKEN", prev) };
-        } else {
-            unsafe { std::env::remove_var("DAGGER_SESSION_TOKEN") };
-        }
+        drop(_env);
         let slice = unsafe { std::slice::from_raw_parts(resp.data, resp.len) };
         assert_eq!(
             std::str::from_utf8(slice).unwrap(),
@@ -3081,6 +3265,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn ffi_executes_real_unix_domain_socket_and_concurrent_async_eval() {
+        let _guard = TEST_FIPS_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         init_transitional();
 
         let sock_path =
@@ -3091,8 +3278,7 @@ mod tests {
         let srv = thread::spawn(move || {
             for idx in 0..2 {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf).unwrap();
+                drain_http_req(&mut stream);
                 let body = format!("{{\"data\":{{\"uds_call\":{idx}}}}}");
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -3100,6 +3286,10 @@ mod tests {
                     body
                 );
                 stream.write_all(resp.as_bytes()).unwrap();
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let mut drain = [0u8; 256];
+                let _ = stream.read(&mut drain);
             }
         });
 
@@ -3120,15 +3310,20 @@ mod tests {
             0
         );
 
-        let ptr_addr = client as usize;
+        #[derive(Clone, Copy)]
+        struct SendClientPtr(*mut DaggerClient);
+        // SAFETY: `DaggerClient` synchronizes mutable state via `Mutex` and outlives worker joins.
+        unsafe impl Send for SendClientPtr {}
+
+        let shared_cli = SendClientPtr(client);
         let t1 = thread::spawn(move || {
-            let cli = ptr_addr as *mut DaggerClient;
+            let cli = shared_cli;
             let q = CString::new("{uds}").unwrap();
             let mut e: *mut DaggerError = std::ptr::null_mut();
             assert_eq!(
                 unsafe {
                     dagger_eval_async(
-                        cli,
+                        cli.0,
                         q.as_ptr(),
                         q.as_bytes().len(),
                         std::ptr::null(),
@@ -3143,13 +3338,13 @@ mod tests {
             unsafe { dagger_error_free(e) };
         });
         let t2 = thread::spawn(move || {
-            let cli = ptr_addr as *mut DaggerClient;
+            let cli = shared_cli;
             let q = CString::new("{uds}").unwrap();
             let mut e: *mut DaggerError = std::ptr::null_mut();
             assert_eq!(
                 unsafe {
                     dagger_eval_async(
-                        cli,
+                        cli.0,
                         q.as_ptr(),
                         q.as_bytes().len(),
                         std::ptr::null(),
@@ -3259,8 +3454,7 @@ mod tests {
             let conn = rustls::ServerConnection::new(Arc::new(srv_cfg)).unwrap();
             let mut tls = rustls::StreamOwned::new(conn, tcp);
             tls.conn.complete_io(&mut tls.sock).unwrap();
-            let mut buf = [0u8; 2048];
-            let _ = tls.read(&mut buf).unwrap();
+            drain_http_req(&mut tls);
             let body = r#"{"data":{"tls_ffi":"mlkem1024-ok"}}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -3268,6 +3462,14 @@ mod tests {
                 body
             );
             tls.write_all(resp.as_bytes()).unwrap();
+            let _ = tls.flush();
+            tls.conn.send_close_notify();
+            let _ = tls.conn.complete_io(&mut tls.sock);
+            let _ = tls
+                .sock
+                .set_read_timeout(Some(std::time::Duration::from_millis(100)));
+            let mut drain = [0u8; 256];
+            let _ = tls.read(&mut drain);
         });
 
         let uri = CString::new(format!(
@@ -3383,8 +3585,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         init_transitional();
 
-        let prev_tok = std::env::var_os("DAGGER_SESSION_TOKEN");
-        unsafe { std::env::set_var("DAGGER_SESSION_TOKEN", "tls-unit-test") };
+        let _env = EnvGuard::set("DAGGER_SESSION_TOKEN", "tls-unit-test");
 
         // 1. Missing ca_path file on tls:// must fail closed with ErrIo
         let bad_ca_uri = CString::new("tls://127.0.0.1:9?ca_path=/nonexistent/ckx-ca.pem").unwrap();
@@ -3418,11 +3619,7 @@ mod tests {
                 &mut err,
             )
         };
-        if let Some(prev) = prev_tok {
-            unsafe { std::env::set_var("DAGGER_SESSION_TOKEN", prev) };
-        } else {
-            unsafe { std::env::remove_var("DAGGER_SESSION_TOKEN") };
-        }
+        drop(_env);
         assert_eq!(status_missing_ca, DaggerStatus::ErrIo as c_int);
         unsafe {
             dagger_error_free(err);
@@ -3492,8 +3689,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         init_transitional();
 
-        let prev_tok = std::env::var_os("DAGGER_SESSION_TOKEN");
-        unsafe { std::env::remove_var("DAGGER_SESSION_TOKEN") };
+        let _env = EnvGuard::remove("DAGGER_SESSION_TOKEN");
 
         let cases = [
             "tls://127.0.0.1:9?ca_path=/nonexistent/ca.pem&cert_path=",
@@ -3542,10 +3738,6 @@ mod tests {
                 "URI {raw_uri} must not bypass DAGGER_SESSION_TOKEN enforcement"
             );
         }
-
-        if let Some(prev) = prev_tok {
-            unsafe { std::env::set_var("DAGGER_SESSION_TOKEN", prev) };
-        }
     }
 
     #[test]
@@ -3580,7 +3772,8 @@ mod tests {
             "test",
             &rogue,
             &Arc::new(Mutex::new(MerkleFlightRecorder::new())),
-        );
+        )
+        .unwrap();
         let _ = ev_bytes;
         let q_sha = sha384_hex(b"quarantine-receipt");
         let reset_ev = ResetEvidence::new(
@@ -3614,6 +3807,12 @@ mod tests {
             verify_reset_evidence_json(&self_signed_reset, "urn:ckx:scope:rust-ffi-test").is_err(),
             "self-signed unpinned ML-DSA-87 reset evidence must fail closed"
         );
+        assert!(!is_human_or_secops("human:alice "));
+        assert!(!is_human_or_secops("secops/ oncall"));
+        assert!(!is_human_or_secops("spiffe://ckodex.internal/secops/ ops"));
+        assert!(is_human_or_secops("human:alice"));
+        assert!(is_human_or_secops("secops/oncall"));
+        assert!(is_human_or_secops("spiffe://ckodex.internal/secops/ops"));
 
         let lease_id = CString::new("rust-ffi-root").unwrap();
         let scope_urn = CString::new("urn:ckx:scope:rust-ffi-test").unwrap();
@@ -3718,6 +3917,23 @@ mod tests {
             data: std::ptr::null(),
             len: 0,
         };
+        // Invalid UTF-8 detail must fail closed with ErrInvalidArg
+        let bad_detail: [u8; 3] = [0xff, 0xfe, 0x00];
+        let mut bad_err: *mut DaggerError = std::ptr::null_mut();
+        assert_eq!(
+            unsafe {
+                dagger_scope_cancel(
+                    root_scope,
+                    1,
+                    1,
+                    bad_detail.as_ptr() as *const c_char,
+                    &mut bad_err,
+                )
+            },
+            DaggerStatus::ErrInvalidArg as c_int
+        );
+        unsafe { dagger_error_free(bad_err) };
+
         assert_eq!(
             unsafe { dagger_scope_shutdown(root_scope, &sd_opts, &mut sd_receipt, &mut err) },
             DaggerStatus::Ok as c_int
@@ -3726,6 +3942,31 @@ mod tests {
             dagger_bytes_free(&mut sd_receipt);
             dagger_scope_free(root_scope);
         }
+
+        // Failed dagger_init must not clobber existing RESET_AUTHORITIES
+        let ra_before = RESET_AUTHORITIES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let fail_init = DaggerInitOptions {
+            struct_size: size_of::<DaggerInitOptions>(),
+            flags: 0,
+            crypto_profile: CRYPTO_PROFILE_CNSA2_STRICT,
+            require_fips_post: false,
+            simulate_post_failure: true,
+            trusted_root_path: std::ptr::null(),
+        };
+        let mut fail_err: *mut DaggerError = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { dagger_init(&fail_init, &mut fail_err) },
+            DaggerStatus::ErrFipsPostFailed as c_int
+        );
+        unsafe { dagger_error_free(fail_err) };
+        let ra_after = RESET_AUTHORITIES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(ra_before, ra_after);
     }
 
     #[test]

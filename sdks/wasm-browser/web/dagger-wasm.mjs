@@ -157,6 +157,7 @@ export async function executeWithResilience(
     circuitBreaker = null,
     signal = null,
     timeoutMs = 0,
+    idempotent = false,
     sleepFn = defaultSleep,
   } = {}
 ) {
@@ -174,12 +175,18 @@ export async function executeWithResilience(
 
     let timeoutController = null;
     let timerId = null;
+    let onOuterAbort = null;
     let attemptSignal = signal;
     if (timeoutMs > 0) {
       timeoutController = new AbortController();
       timerId = setTimeout(() => timeoutController.abort(), timeoutMs);
       if (signal) {
-        signal.addEventListener("abort", () => timeoutController.abort(), { once: true });
+        if (signal.aborted) {
+          timeoutController.abort();
+        } else {
+          onOuterAbort = () => timeoutController.abort();
+          signal.addEventListener("abort", onOuterAbort, { once: true });
+        }
       }
       attemptSignal = timeoutController.signal;
     }
@@ -200,7 +207,7 @@ export async function executeWithResilience(
       if (circuitBreaker) {
         circuitBreaker.recordFailure();
       }
-      if (attempt >= retryPolicy.maxAttempts) {
+      if (!idempotent || attempt >= retryPolicy.maxAttempts) {
         throw err;
       }
       const delayMs = retryPolicy.computeDelayMs(attempt);
@@ -209,8 +216,68 @@ export async function executeWithResilience(
       if (timerId !== null) {
         clearTimeout(timerId);
       }
+      if (signal && onOuterAbort) {
+        signal.removeEventListener("abort", onOuterAbort);
+      }
     }
   }
+}
+
+async function readResponseBytesBounded(resp, maxResponseBytes) {
+  const lenHeader = resp.headers && typeof resp.headers.get === "function"
+    ? resp.headers.get("content-length")
+    : null;
+  if (lenHeader) {
+    const declared = Number(lenHeader);
+    if (Number.isFinite(declared) && declared > maxResponseBytes) {
+      const err = new Error(
+        `bridge response Content-Length exceeds MAX_RESPONSE_BYTES (${declared} > ${maxResponseBytes})`
+      );
+      err.nonRetryable = true;
+      throw err;
+    }
+  }
+  if (resp.body && typeof resp.body.getReader === "function") {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        total += value.byteLength;
+        if (total > maxResponseBytes) {
+          await reader.cancel().catch(() => {});
+          const err = new Error(
+            `bridge response exceeds MAX_RESPONSE_BYTES (${total} > ${maxResponseBytes})`
+          );
+          err.nonRetryable = true;
+          throw err;
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return out;
+  }
+  const rawBuf = await resp.arrayBuffer();
+  if (rawBuf.byteLength > maxResponseBytes) {
+    const err = new Error(
+      `bridge response exceeds MAX_RESPONSE_BYTES (${rawBuf.byteLength} > ${maxResponseBytes})`
+    );
+    err.nonRetryable = true;
+    throw err;
+  }
+  return new Uint8Array(rawBuf);
 }
 
 /**
@@ -232,28 +299,54 @@ export class DaggerWasmKernel {
   }
 
   static async loadFromUrl(url) {
-    if (typeof WebAssembly.instantiateStreaming === "function") {
-      try {
-        const resp = await fetch(url);
-        if (!resp.ok) {
-          throw new Error(`failed loading WASM from ${url}: HTTP ${resp.status}`);
-        }
-        const { instance } = await WebAssembly.instantiateStreaming(resp, {});
-        return new DaggerWasmKernel(instance);
-      } catch {
-        // Fallback if server MIME type or local test host lacks application/wasm
-      }
-    }
     const resp = await fetch(url);
     if (!resp.ok) {
       throw new Error(`failed loading WASM from ${url}: HTTP ${resp.status}`);
+    }
+    const contentType =
+      resp.headers && typeof resp.headers.get === "function"
+        ? resp.headers.get("content-type") || ""
+        : "";
+    if (
+      typeof WebAssembly.instantiateStreaming === "function" &&
+      /\bapplication\/wasm\b/i.test(contentType)
+    ) {
+      try {
+        const { instance } = await WebAssembly.instantiateStreaming(resp, {});
+        return new DaggerWasmKernel(instance);
+      } catch (err) {
+        const isMimeOrStreaming =
+          err instanceof TypeError ||
+          (err instanceof Error && /mime|streaming|application\/wasm/i.test(err.message));
+        if (!isMimeOrStreaming || resp.bodyUsed) {
+          throw err;
+        }
+      }
     }
     const buf = await resp.arrayBuffer();
     return DaggerWasmKernel.loadFromBytes(buf);
   }
 
   call(op, payload = {}) {
+    if (typeof op !== "string") {
+      return {
+        ok: false,
+        verified: false,
+        valid: false,
+        admitted: false,
+        error: "WASM op must be a string",
+      };
+    }
     const opBytes = encoder.encode(op);
+    if (opBytes.length === 0 || opBytes.length > 128) {
+      return {
+        ok: false,
+        verified: false,
+        valid: false,
+        admitted: false,
+        error: `WASM op byte length must be in 1..=128 (got ${opBytes.length})`,
+      };
+    }
     const inStr = typeof payload === "string" ? payload : JSON.stringify(payload);
     const inBytes = encoder.encode(inStr);
     if (inBytes.length > MAX_WASM_INPUT_BYTES) {
@@ -267,16 +360,30 @@ export class DaggerWasmKernel {
     }
 
     const opPtr = this.wasmAlloc(opBytes.length);
-    const inPtr = this.wasmAlloc(inBytes.length);
+    if (opPtr === 0) {
+      throw new Error(`wasm_alloc failed for op (${opBytes.length} bytes)`);
+    }
+    let inPtr = 0;
     try {
+      if (inBytes.length > 0) {
+        inPtr = this.wasmAlloc(inBytes.length);
+        if (inPtr === 0) {
+          throw new Error(`wasm_alloc failed for input (${inBytes.length} bytes)`);
+        }
+      }
       // Refresh memory view after each allocation in case WASM grew linear memory.
       new Uint8Array(this.memory.buffer, opPtr, opBytes.length).set(opBytes);
-      new Uint8Array(this.memory.buffer, inPtr, inBytes.length).set(inBytes);
+      if (inBytes.length > 0) {
+        new Uint8Array(this.memory.buffer, inPtr, inBytes.length).set(inBytes);
+      }
 
       const packed = BigInt.asUintN(
         64,
         this.wasmCall(opPtr, opBytes.length, inPtr, inBytes.length)
       );
+      if (packed === 0n) {
+        throw new Error("wasm_call returned null/overflowed response handle");
+      }
       const outPtr = Number((packed >> 32n) & 0xffffffffn);
       const outLen = Number(packed & 0xffffffffn);
       try {
@@ -287,8 +394,10 @@ export class DaggerWasmKernel {
         this.wasmDealloc(outPtr, outLen);
       }
     } finally {
+      if (inPtr !== 0) {
+        this.wasmDealloc(inPtr, inBytes.length);
+      }
       this.wasmDealloc(opPtr, opBytes.length);
-      this.wasmDealloc(inPtr, inBytes.length);
     }
   }
 
@@ -343,6 +452,7 @@ export class DaggerWasmKernel {
       circuitBreaker = null,
       signal = null,
       timeoutMs = 15000,
+      idempotent = false,
       maxResponseBytes = MAX_RESPONSE_BYTES,
     } = {}
   ) {
@@ -364,23 +474,25 @@ export class DaggerWasmKernel {
           signal: attemptSignal || undefined,
         });
         if (!resp.ok) {
-          const body = await resp.text();
+          let body = "";
+          try {
+            const errBytes = await readResponseBytesBounded(
+              resp,
+              Math.min(maxResponseBytes, 16384)
+            );
+            body = decoder.decode(errBytes);
+          } catch {
+            body = "<error body omitted or exceeds cap>";
+          }
           const err = new Error(`bridge HTTP ${resp.status}: ${body}`);
           err.status = resp.status;
           err.nonRetryable = !isRetryableHttpStatus(resp.status);
           throw err;
         }
-        const rawBuf = await resp.arrayBuffer();
-        if (rawBuf.byteLength > maxResponseBytes) {
-          const err = new Error(
-            `bridge response exceeds MAX_RESPONSE_BYTES (${rawBuf.byteLength} > ${maxResponseBytes})`
-          );
-          err.nonRetryable = true;
-          throw err;
-        }
-        return JSON.parse(decoder.decode(rawBuf));
+        const rawBytes = await readResponseBytesBounded(resp, maxResponseBytes);
+        return JSON.parse(decoder.decode(rawBytes));
       },
-      { retryPolicy, circuitBreaker, signal, timeoutMs }
+      { retryPolicy, circuitBreaker, signal, timeoutMs, idempotent }
     );
     return {
       graphql: built.graphql,

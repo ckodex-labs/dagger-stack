@@ -10,8 +10,8 @@ pub mod lifecycle_ci;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use aws_lc_rs::digest::{SHA256, digest};
 use ckodex_gate::EmbeddedPolicyEngine;
@@ -28,10 +28,100 @@ use libdagger_adapters::receipt::{
 };
 use libdagger_domain::{
     Coherence, EvidenceStatus, LifecycleState, MerkleFlightRecorder, Presence, StateVector,
-    Valence, sha384_hex, verify_merkle_inclusion_proof,
+    Valence, format_rfc3339_utc, is_synthetic_digest, sha384_hex, verify_merkle_inclusion_proof,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use zeroize::Zeroizing;
+
+static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn unique_temp_dir(prefix: &str) -> PathBuf {
+    let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()))
+}
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn create(prefix: &str) -> Result<Self, String> {
+        let dir = unique_temp_dir(prefix);
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("create temp dir '{}': {e}", dir.display()))?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn read_release_version(repo_root: &Path) -> Result<String, String> {
+    let path = repo_root.join("RELEASE_VERSION");
+    let raw = fs::read_to_string(&path).map_err(|e| format!("read '{}': {e}", path.display()))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("RELEASE_VERSION is empty".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub(crate) fn read_upstream_tag(repo_root: &Path) -> Result<String, String> {
+    let path = repo_root.join("specs/upstream/UPSTREAM_PROVENANCE.json");
+    let raw = fs::read_to_string(&path).map_err(|e| format!("read '{}': {e}", path.display()))?;
+    let val: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("parse '{}': {e}", path.display()))?;
+    let tag = val["upstream_tag"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "UPSTREAM_PROVENANCE.json missing non-empty upstream_tag".to_string())?;
+    Ok(tag.to_string())
+}
+
+pub(crate) fn git_commit_and_clean(repo_root: &Path) -> Result<(String, bool), String> {
+    let rev = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| format!("spawn git rev-parse: {e}"))?;
+    if !rev.status.success() {
+        return Err(format!(
+            "git rev-parse HEAD failed ({}): {}",
+            rev.status,
+            String::from_utf8_lossy(&rev.stderr).trim()
+        ));
+    }
+    let commit = String::from_utf8_lossy(&rev.stdout).trim().to_string();
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("invalid git HEAD commit '{commit}'"));
+    }
+    if commit.bytes().all(|b| b == b'0') {
+        return Err("git HEAD commit must not be all-zero".to_string());
+    }
+    let st = Command::new("git")
+        .args(["status", "--short"])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| format!("spawn git status: {e}"))?;
+    if !st.status.success() {
+        return Err(format!(
+            "git status --short failed ({}): {}",
+            st.status,
+            String::from_utf8_lossy(&st.stderr).trim()
+        ));
+    }
+    Ok((
+        commit,
+        String::from_utf8_lossy(&st.stdout).trim().is_empty(),
+    ))
+}
 
 /// Configuration for running the governed 7-stage SSDLC/SLSA/Release pipeline.
 #[derive(Debug, Clone)]
@@ -53,15 +143,37 @@ pub struct PipelineConfig {
     pub deterministic_seed: Option<[u8; 32]>,
 }
 
+impl PipelineConfig {
+    /// Builds a pipeline configuration loading `RELEASE_VERSION` and `UPSTREAM_PROVENANCE.json`
+    /// dynamically from `repo_root`.
+    pub fn for_repo(repo_root: &Path) -> Result<Self, String> {
+        let release_version = read_release_version(repo_root)?;
+        let expected_dagger_version = read_upstream_tag(repo_root)?;
+        Ok(Self {
+            repo_root: repo_root.to_path_buf(),
+            out_dir: repo_root.join("artifacts/release"),
+            engine_uri: "http://127.0.0.1:8080/query".to_string(),
+            release_version,
+            source_date_epoch: 1_735_689_600,
+            expected_dagger_version,
+            signer_spiffe_id: "spiffe://ckodex.internal/ci/signer/platform".to_string(),
+            release_mode: "local-dogfood".to_string(),
+            signing_key_seed_file: None,
+            extra_artifacts: Vec::new(),
+            deterministic_seed: None,
+        })
+    }
+}
+
 impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
             repo_root: PathBuf::from("."),
             out_dir: PathBuf::from("artifacts/release"),
             engine_uri: "http://127.0.0.1:8080/query".to_string(),
-            release_version: "1.0.0-rc.2".to_string(),
+            release_version: String::new(),
             source_date_epoch: 1_735_689_600,
-            expected_dagger_version: "v1.0.0".to_string(),
+            expected_dagger_version: String::new(),
             signer_spiffe_id: "spiffe://ckodex.internal/ci/signer/platform".to_string(),
             release_mode: "local-dogfood".to_string(),
             signing_key_seed_file: None,
@@ -155,33 +267,6 @@ fn record_stage(
     records.push((stage_id.to_string(), payload, summary));
 }
 
-fn is_synthetic_sha256_digest(digest: &str) -> bool {
-    let low = digest.trim().to_ascii_lowercase();
-    let Some(hex_part) = low.strip_prefix("sha256:") else {
-        return true;
-    };
-    let Some(first) = hex_part.as_bytes().first() else {
-        return true;
-    };
-    hex_part.len() != 64 || hex_part.bytes().all(|b| b == *first)
-}
-
-fn load_slsa_source_enforced_level(repo_root: &Path) -> Result<String, String> {
-    let policy_path = repo_root.join("compliance/slsa-source-policy.json");
-    let raw = fs::read_to_string(&policy_path)
-        .map_err(|e| format!("read compliance/slsa-source-policy.json: {e}"))?;
-    let val: serde_json::Value = serde_json::from_str(&raw)
-        .map_err(|e| format!("parse compliance/slsa-source-policy.json: {e}"))?;
-    match val["current_enforced_level"].as_str().map(str::trim) {
-        Some(lvl @ ("SLSA_SOURCE_LEVEL_2_BOOTSTRAP" | "SLSA_SOURCE_LEVEL_3")) => {
-            Ok(lvl.to_string())
-        }
-        other => Err(format!(
-            "compliance/slsa-source-policy.json invalid current_enforced_level: {other:?}"
-        )),
-    }
-}
-
 fn load_promoted_image_ref(repo_root: &Path, key: &str) -> Result<(String, String), String> {
     let lock_path = repo_root.join("deploy/image-digests.lock.json");
     let raw =
@@ -194,7 +279,7 @@ fn load_promoted_image_ref(repo_root: &Path, key: &str) -> Result<(String, Strin
     let repo = entry["repository"].as_str().unwrap_or("");
     let tag = entry["tag"].as_str().unwrap_or("");
     let digest = entry["digest"].as_str().unwrap_or("");
-    if repo.is_empty() || tag.is_empty() || is_synthetic_sha256_digest(digest) {
+    if repo.is_empty() || tag.is_empty() || is_synthetic_digest(digest) {
         return Err(format!(
             "image '{key}' has missing or synthetic digest in image-digests.lock.json"
         ));
@@ -202,193 +287,154 @@ fn load_promoted_image_ref(repo_root: &Path, key: &str) -> Result<(String, Strin
     Ok((format!("{repo}:{tag}@{digest}"), digest.to_string()))
 }
 
-fn format_rfc3339_utc(epoch_s: u64) -> String {
-    let secs_in_day = epoch_s % 86_400;
-    let hour = secs_in_day / 3_600;
-    let min = (secs_in_day % 3_600) / 60;
-    let sec = secs_in_day % 60;
-    // Howard Hinnant civil_from_days algorithm (exact UTC, zero external deps).
-    let z = (epoch_s / 86_400) as i64 + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
-}
-
 fn build_cyclonedx_1_7(
     cfg: &PipelineConfig,
     artifacts: &[InventoriedArtifact],
-) -> serde_json::Value {
+    toolchain_digest: &str,
+) -> Result<serde_json::Value, String> {
     const ORG_NAME: &str = "CKODEX Sovereign Platform Engineering";
     const ORG_EMAIL: &str = "security@ckodex.internal";
     const VCS_URL: &str = "https://git.internal.corp/ckodex/dagger-stack";
     let timestamp = format_rfc3339_utc(cfg.source_date_epoch);
     let root_ref = format!("pkg:ckodex/ckodex-dagger-stack@{}", cfg.release_version);
 
-    let hash_for_manifest = |manifest_rel: &str, canonical_name: &str| -> (String, String) {
+    let hash_for_manifest = |manifest_rel: &str| -> Result<(String, String), String> {
         let p = cfg.repo_root.join(manifest_rel);
-        if let Ok(bytes) = fs::read(&p) {
-            (sha256_hex(&bytes), sha384_hex(&bytes))
-        } else {
-            let fallback = format!("ckodex-component:{canonical_name}@{}", cfg.release_version);
-            (
-                sha256_hex(fallback.as_bytes()),
-                sha384_hex(fallback.as_bytes()),
-            )
-        }
+        let bytes = fs::read(&p)
+            .map_err(|e| format!("missing required SBOM manifest '{manifest_rel}': {e}"))?;
+        Ok((sha256_hex(&bytes), sha384_hex(&bytes)))
     };
 
-    let internal_specs: &[(&str, &str, &str, &str, &str)] = &[
+    let ver = cfg.release_version.as_str();
+    let pkg_ref = |name: &str| format!("pkg:ckodex/{name}@{ver}");
+
+    let internal_specs: &[(&str, &str, &str, &str)] = &[
         (
             "ckx-zygote",
-            "0.1.0",
             "Z1-runtime",
             "Apache-2.0",
             "runtime/rust/ckx-zygote/Cargo.toml",
         ),
         (
             "libdagger-domain",
-            "0.1.0",
             "Z2-client-core",
             "Apache-2.0",
             "client-core/rust/libdagger-domain/Cargo.toml",
         ),
         (
             "libdagger-adapters",
-            "0.1.0",
             "Z2-client-core",
             "Apache-2.0",
             "client-core/rust/libdagger-adapters/Cargo.toml",
         ),
         (
             "libdagger-ffi",
-            "0.1.0",
             "Z2-client-core",
             "Apache-2.0",
             "client-core/rust/libdagger-ffi/Cargo.toml",
         ),
         (
             "libdagger-zig",
-            "0.1.0",
             "Z2-client-core",
             "Apache-2.0",
             "client-core/zig/libdagger-zig/build.zig",
         ),
         (
             "dagger-client",
-            "0.1.0",
             "Z3-sdks-services",
             "Apache-2.0",
             "sdks/rust/dagger-client/Cargo.toml",
         ),
         (
             "DaggerClient-swift",
-            "0.1.0",
             "Z3-sdks-services",
             "Apache-2.0",
             "sdks/swift/Package.swift",
         ),
         (
             "Ckodex.Dagger",
-            "0.1.0",
             "Z3-sdks-services",
             "Apache-2.0",
             "sdks/csharp/src/Ckodex.Dagger/Ckodex.Dagger.csproj",
         ),
         (
             "go-purego",
-            "0.1.0",
             "Z3-sdks-services",
             "Apache-2.0",
             "sdks/go-purego/go.mod",
         ),
         (
             "dagger-wasm",
-            "0.1.0",
             "Z3-sdks-services",
             "Apache-2.0",
             "sdks/wasm-browser/kernel/Cargo.toml",
         ),
         (
             "ckodex-gate",
-            "0.1.0",
             "Z3-sdks-services",
             "Apache-2.0",
             "services/ckodex-gate/Cargo.toml",
         ),
         (
             "dagger-lb-rs",
-            "0.1.0",
             "Z3-sdks-services",
             "Apache-2.0",
             "services/dagger-lb-rs/Cargo.toml",
         ),
         (
             "dagger-lb-zig",
-            "0.1.0",
             "Z3-sdks-services",
             "Apache-2.0",
             "services/dagger-lb-zig/build.zig",
         ),
         (
             "ckx-cas-proxy",
-            "0.1.0",
             "Z3-sdks-services",
             "Apache-2.0",
             "services/ckx-cas-proxy/Cargo.toml",
         ),
         (
             "ckx-agent-sandbox",
-            "0.1.0",
             "Z3-sdks-services",
             "Apache-2.0",
             "services/ckx-agent-sandbox/Cargo.toml",
         ),
         (
             "ckx-dagger",
-            "0.1.0",
             "Z3-sdks-services",
             "Apache-2.0",
             "services/ckx-dagger/Cargo.toml",
         ),
         (
             "ckx-release",
-            "0.1.0",
             "Z4-ci-deploy",
             "Apache-2.0",
             "ci/ssdlc-pipeline/Cargo.toml",
         ),
     ];
 
-    let mut components: Vec<serde_json::Value> = internal_specs
-        .iter()
-        .map(|(name, ver, zone, lic, manifest_rel)| {
-            let (s256, s384) = hash_for_manifest(manifest_rel, name);
-            json!({
-                "type": "library",
-                "bom-ref": format!("pkg:ckodex/{name}@{ver}"),
-                "name": name,
-                "version": ver,
-                "purl": format!("pkg:ckodex/{name}@{ver}"),
-                "supplier": { "name": ORG_NAME },
-                "licenses": [{ "license": { "id": lic } }],
-                "hashes": [
-                    { "alg": "SHA-256", "content": s256 },
-                    { "alg": "SHA-384", "content": s384 }
-                ],
-                "externalReferences": [
-                    { "type": "vcs", "url": VCS_URL }
-                ],
-                "properties": [{ "name": "cdx:ckodex:zone", "value": zone }]
-            })
-        })
-        .collect();
+    let mut components: Vec<serde_json::Value> = Vec::with_capacity(internal_specs.len() + 6);
+    for (name, zone, lic, manifest_rel) in internal_specs {
+        let (s256, s384) = hash_for_manifest(manifest_rel)?;
+        let ref_id = pkg_ref(name);
+        components.push(json!({
+            "type": "library",
+            "bom-ref": ref_id,
+            "name": name,
+            "version": ver,
+            "purl": ref_id,
+            "supplier": { "name": ORG_NAME },
+            "licenses": [{ "license": { "id": lic } }],
+            "hashes": [
+                { "alg": "SHA-256", "content": s256 },
+                { "alg": "SHA-384", "content": s384 }
+            ],
+            "externalReferences": [
+                { "type": "vcs", "url": VCS_URL }
+            ],
+            "properties": [{ "name": "cdx:ckodex:zone", "value": zone }]
+        }));
+    }
 
     // Official CycloneDX 1.7 CBOM (Cryptographic Bill of Materials) entries
     let crypto_assets = [
@@ -462,8 +508,7 @@ fn build_cyclonedx_1_7(
             ]
         }));
     }
-    let (fips_s256, fips_s384) =
-        hash_for_manifest("third_party/aws-lc-fips/MANIFEST.json", "AWS-LC-FIPS-v3");
+    let (fips_s256, fips_s384) = hash_for_manifest("third_party/aws-lc-fips/MANIFEST.json")?;
     components.push(json!({
         "type": "library",
         "bom-ref": "pkg:aws/aws-lc-fips@v3",
@@ -487,7 +532,7 @@ fn build_cyclonedx_1_7(
 
     let mut root_depends_on: Vec<String> = internal_specs
         .iter()
-        .map(|(name, ver, _, _, _)| format!("pkg:ckodex/{name}@{ver}"))
+        .map(|(name, _, _, _)| pkg_ref(name))
         .collect();
     root_depends_on.push("pkg:aws/aws-lc-fips@v3".to_string());
 
@@ -518,9 +563,9 @@ fn build_cyclonedx_1_7(
             "dependsOn": root_depends_on
         }),
         json!({
-            "ref": "pkg:ckodex/libdagger-adapters@0.1.0",
+            "ref": pkg_ref("libdagger-adapters"),
             "dependsOn": [
-                "pkg:ckodex/libdagger-domain@0.1.0",
+                pkg_ref("libdagger-domain"),
                 "pkg:aws/aws-lc-fips@v3",
                 "cbom:ML-KEM-1024",
                 "cbom:ML-DSA-87",
@@ -529,55 +574,55 @@ fn build_cyclonedx_1_7(
             ]
         }),
         json!({
-            "ref": "pkg:ckodex/libdagger-ffi@0.1.0",
-            "dependsOn": ["pkg:ckodex/libdagger-adapters@0.1.0"]
+            "ref": pkg_ref("libdagger-ffi"),
+            "dependsOn": [pkg_ref("libdagger-adapters")]
         }),
         json!({
-            "ref": "pkg:ckodex/dagger-client@0.1.0",
-            "dependsOn": ["pkg:ckodex/libdagger-ffi@0.1.0"]
+            "ref": pkg_ref("dagger-client"),
+            "dependsOn": [pkg_ref("libdagger-ffi")]
         }),
         json!({
-            "ref": "pkg:ckodex/DaggerClient-swift@0.1.0",
-            "dependsOn": ["pkg:ckodex/libdagger-ffi@0.1.0"]
+            "ref": pkg_ref("DaggerClient-swift"),
+            "dependsOn": [pkg_ref("libdagger-ffi")]
         }),
         json!({
-            "ref": "pkg:ckodex/Ckodex.Dagger@0.1.0",
-            "dependsOn": ["pkg:ckodex/libdagger-ffi@0.1.0"]
+            "ref": pkg_ref("Ckodex.Dagger"),
+            "dependsOn": [pkg_ref("libdagger-ffi")]
         }),
         json!({
-            "ref": "pkg:ckodex/go-purego@0.1.0",
-            "dependsOn": ["pkg:ckodex/libdagger-ffi@0.1.0"]
+            "ref": pkg_ref("go-purego"),
+            "dependsOn": [pkg_ref("libdagger-ffi")]
         }),
         json!({
-            "ref": "pkg:ckodex/dagger-wasm@0.1.0",
+            "ref": pkg_ref("dagger-wasm"),
             "dependsOn": ["cbom:ML-DSA-87", "cbom:SHA-384"]
         }),
         json!({
-            "ref": "pkg:ckodex/ckodex-gate@0.1.0",
-            "dependsOn": ["pkg:ckodex/libdagger-adapters@0.1.0"]
+            "ref": pkg_ref("ckodex-gate"),
+            "dependsOn": [pkg_ref("libdagger-adapters")]
         }),
         json!({
-            "ref": "pkg:ckodex/dagger-lb-rs@0.1.0",
-            "dependsOn": ["pkg:ckodex/libdagger-adapters@0.1.0", "pkg:ckodex/ckodex-gate@0.1.0"]
+            "ref": pkg_ref("dagger-lb-rs"),
+            "dependsOn": [pkg_ref("libdagger-adapters"), pkg_ref("ckodex-gate")]
         }),
         json!({
-            "ref": "pkg:ckodex/ckx-release@0.1.0",
-            "dependsOn": ["pkg:ckodex/dagger-client@0.1.0", "pkg:ckodex/ckodex-gate@0.1.0"]
+            "ref": pkg_ref("ckx-release"),
+            "dependsOn": [pkg_ref("dagger-client"), pkg_ref("ckodex-gate")]
         }),
     ];
     for leaf_ref in [
-        "pkg:ckodex/ckx-zygote@0.1.0",
-        "pkg:ckodex/libdagger-domain@0.1.0",
-        "pkg:ckodex/libdagger-zig@0.1.0",
-        "pkg:ckodex/dagger-lb-zig@0.1.0",
-        "pkg:ckodex/ckx-cas-proxy@0.1.0",
-        "pkg:ckodex/ckx-agent-sandbox@0.1.0",
-        "pkg:ckodex/ckx-dagger@0.1.0",
-        "pkg:aws/aws-lc-fips@v3",
-        "cbom:ML-KEM-1024",
-        "cbom:ML-DSA-87",
-        "cbom:AES-256-GCM",
-        "cbom:SHA-384",
+        pkg_ref("ckx-zygote"),
+        pkg_ref("libdagger-domain"),
+        pkg_ref("libdagger-zig"),
+        pkg_ref("dagger-lb-zig"),
+        pkg_ref("ckx-cas-proxy"),
+        pkg_ref("ckx-agent-sandbox"),
+        pkg_ref("ckx-dagger"),
+        "pkg:aws/aws-lc-fips@v3".to_string(),
+        "cbom:ML-KEM-1024".to_string(),
+        "cbom:ML-DSA-87".to_string(),
+        "cbom:AES-256-GCM".to_string(),
+        "cbom:SHA-384".to_string(),
     ] {
         dependencies.push(json!({ "ref": leaf_ref, "dependsOn": [] }));
     }
@@ -585,8 +630,8 @@ fn build_cyclonedx_1_7(
         dependencies.push(json!({ "ref": format!("file:{}", a.path), "dependsOn": [] }));
     }
 
-    let (root_s256, root_s384) = hash_for_manifest("RELEASE_VERSION", "ckodex-dagger-stack");
-    json!({
+    let (root_s256, root_s384) = hash_for_manifest("RELEASE_VERSION")?;
+    Ok(json!({
         "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
         "bomFormat": "CycloneDX",
         "specVersion": "1.7",
@@ -600,6 +645,9 @@ fn build_cyclonedx_1_7(
                 "name": ORG_NAME,
                 "contact": [{ "email": ORG_EMAIL }]
             },
+            "properties": [
+                { "name": "cdx:ckodex:toolchain-digest", "value": toolchain_digest }
+            ],
             "tools": {
                 "components": [
                     {
@@ -613,7 +661,7 @@ fn build_cyclonedx_1_7(
                         "type": "application",
                         "bom-ref": "tool:sbom-tools",
                         "name": "sbom-tools",
-                        "version": "0.4.0",
+                        "version": "0.5.0",
                         "supplier": { "name": ORG_NAME }
                     }
                 ]
@@ -646,7 +694,7 @@ fn build_cyclonedx_1_7(
                 "assemblies": [root_ref]
             }
         ]
-    })
+    }))
 }
 
 fn build_spdx_2_3(cfg: &PipelineConfig, artifacts: &[InventoriedArtifact]) -> serde_json::Value {
@@ -683,24 +731,85 @@ fn build_spdx_2_3(cfg: &PipelineConfig, artifacts: &[InventoriedArtifact]) -> se
     })
 }
 
-fn git_commit_and_clean(repo_root: &Path) -> (String, bool) {
-    let commit = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(repo_root)
+fn load_slsa_source_enforced_level(repo_root: &Path) -> Result<String, String> {
+    let policy_path = repo_root.join("compliance/slsa-source-policy.json");
+    let raw = fs::read_to_string(&policy_path)
+        .map_err(|e| format!("read compliance/slsa-source-policy.json: {e}"))?;
+    let val: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("parse compliance/slsa-source-policy.json: {e}"))?;
+    match val["current_enforced_level"].as_str().map(str::trim) {
+        Some(lvl @ ("SLSA_SOURCE_LEVEL_2_BOOTSTRAP" | "SLSA_SOURCE_LEVEL_3")) => {
+            Ok(lvl.to_string())
+        }
+        other => Err(format!(
+            "compliance/slsa-source-policy.json invalid current_enforced_level: {other:?}"
+        )),
+    }
+}
+
+fn validate_cdx_with_sbom_tools(cdx_path: &Path, oscal_out: &Path) -> Result<(), String> {
+    let ver = Command::new("sbom-tools")
+        .arg("--version")
         .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .unwrap_or_else(|| "unknown".to_string());
-    let clean = Command::new("git")
-        .args(["status", "--short"])
-        .current_dir(repo_root)
+        .map_err(|e| format!("sbom-tools binary required on PATH but unavailable: {e}"))?;
+    if !ver.status.success() {
+        return Err(format!("sbom-tools --version failed ({})", ver.status));
+    }
+    let val = Command::new("sbom-tools")
+        .args([
+            "--offline",
+            "validate",
+            "--standard",
+            "cnsa2,pqc,cisa-2026,ntia,ssdf",
+            "-o",
+            "oscal-json",
+            "-O",
+        ])
+        .arg(oscal_out)
+        .arg(cdx_path)
         .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim().is_empty());
-    (commit, clean)
+        .map_err(|e| format!("exec sbom-tools validate: {e}"))?;
+    if !val.status.success() {
+        return Err(format!(
+            "sbom-tools validate failed on {} (exit {}): {}",
+            cdx_path.display(),
+            val.status,
+            String::from_utf8_lossy(&val.stderr).trim()
+        ));
+    }
+    for (profile, min_score) in [("standard", "80"), ("cbom", "85")] {
+        let q = Command::new("sbom-tools")
+            .args([
+                "--offline",
+                "quality",
+                "--profile",
+                profile,
+                "--min-score",
+                min_score,
+                "-o",
+                "summary",
+            ])
+            .arg(cdx_path)
+            .output()
+            .map_err(|e| format!("exec sbom-tools quality {profile}: {e}"))?;
+        if !q.status.success() {
+            return Err(format!(
+                "sbom-tools quality ({profile} >= {min_score}) failed on {}",
+                cdx_path.display()
+            ));
+        }
+    }
+    let ar_raw = fs::read_to_string(oscal_out)
+        .map_err(|e| format!("read OSCAL output '{}': {e}", oscal_out.display()))?;
+    let ar_val: serde_json::Value =
+        serde_json::from_str(&ar_raw).map_err(|e| format!("parse OSCAL output: {e}"))?;
+    if ar_val["assessment-results"]["metadata"]["oscal-version"].as_str() != Some("1.2.3") {
+        return Err(format!(
+            "sbom-tools OSCAL output '{}' missing oscal-version '1.2.3'",
+            oscal_out.display()
+        ));
+    }
+    Ok(())
 }
 
 fn inventory_workspace_files(
@@ -763,7 +872,7 @@ pub fn evaluate_release_rego_gates(
     fips_post_verified: bool,
     fips_version: u32,
 ) -> Result<(), String> {
-    let crypto_input = json!({
+    let mut crypto_obj = json!({
         "zone": "Z4-ci-deploy",
         "tls_version": "TLSv1.3",
         "tls_ciphers": ["TLS_AES_256_GCM_SHA384"],
@@ -772,11 +881,15 @@ pub fn evaluate_release_rego_gates(
             { "algorithm": "ML-DSA-87", "usage": "slsa_provenance_and_receipt" }
         ],
         "hash_algorithms": ["SHA-384", "SHA-512", "HKDF-SHA384"],
-        "dependencies": ["aws-lc-rs", "rustls", "ml-dsa", "ml-kem", "regorus"],
-        "fips_post_verified": fips_post_verified,
-        "fips_version": fips_version
-    })
-    .to_string();
+        "dependencies": ["aws-lc-rs", "rustls", "ml-dsa", "ml-kem", "regorus"]
+    });
+    if (fips_post_verified || fips_version > 0)
+        && let Some(map) = crypto_obj.as_object_mut()
+    {
+        map.insert("fips_post_verified".to_string(), json!(fips_post_verified));
+        map.insert("fips_version".to_string(), json!(fips_version));
+    }
+    let crypto_input = crypto_obj.to_string();
     let crypto_denies = policy_engine
         .evaluate_fips_crypto(&crypto_input)
         .map_err(|e| format!("regorus crypto eval failed: {e}"))?;
@@ -837,8 +950,11 @@ pub fn evaluate_release_rego_gates(
                 .find(|p| p["name"] == "cdx:ckodex:toolchain-digest")
         })
         .and_then(|p| p["value"].as_str())
-        .filter(|d| !is_synthetic_sha256_digest(d))
-        .unwrap_or("sha256:8c98557c192e5af26f32fc971516ebec17d9cf3e8ccfe7db3683ca34db8e1756");
+        .filter(|d| !is_synthetic_digest(d))
+        .ok_or_else(|| {
+            "CycloneDX metadata missing non-synthetic 'cdx:ckodex:toolchain-digest' property"
+                .to_string()
+        })?;
 
     let sc_input = json!({
         "build": { "offline": true },
@@ -883,8 +999,19 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
             cfg.release_mode
         ));
     }
-    let (git_commit, git_tree_clean) = git_commit_and_clean(&cfg.repo_root);
+    let release_version = if cfg.release_version.trim().is_empty() {
+        read_release_version(&cfg.repo_root)?
+    } else {
+        cfg.release_version.clone()
+    };
+    let expected_dagger_version = if cfg.expected_dagger_version.trim().is_empty() {
+        read_upstream_tag(&cfg.repo_root)?
+    } else {
+        cfg.expected_dagger_version.clone()
+    };
+    let (git_commit, git_tree_clean) = git_commit_and_clean(&cfg.repo_root)?;
     let external_key_used = cfg.signing_key_seed_file.is_some();
+    let (rust_img_ref, rust_img_digest) = load_promoted_image_ref(&cfg.repo_root, "rust-hardened")?;
 
     // Stage 0: Proof-Before-Execution (FIPS 140-3 POST + Rego preflight)
     let require_live_fips = cfg!(feature = "fips") || is_enclave_release;
@@ -896,7 +1023,7 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         return Err("FIPS 140-3 POST self-test not verified".to_string());
     }
     let fips_enforced = fips_info.post_verified && fips_info.fips_version > 0;
-    let empty_cdx = build_cyclonedx_1_7(cfg, &[]);
+    let empty_cdx = build_cyclonedx_1_7(cfg, &[], &rust_img_digest)?;
     evaluate_release_rego_gates(
         &policy_engine,
         &empty_cdx,
@@ -929,10 +1056,9 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
     let engine_ver = q
         .version()
         .map_err(|e| format!("Dagger query().version() failed: {e}"))?;
-    if !engine_ver.starts_with(&cfg.expected_dagger_version) {
+    if !engine_ver.starts_with(&expected_dagger_version) {
         return Err(format!(
-            "unexpected Dagger engine version '{engine_ver}', expected prefix '{}'",
-            cfg.expected_dagger_version
+            "unexpected Dagger engine version '{engine_ver}', expected prefix '{expected_dagger_version}'"
         ));
     }
 
@@ -941,14 +1067,13 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         .id()
         .map_err(|e| format!("Dagger cache_volume().id() failed: {e}"))?;
 
-    let (rust_img_ref, rust_img_digest) = load_promoted_image_ref(&cfg.repo_root, "rust-hardened")?;
     let (fips_img_ref, fips_img_digest) = load_promoted_image_ref(&cfg.repo_root, "fips-builder")?;
     let (engine_img_ref, engine_img_digest) =
         load_promoted_image_ref(&cfg.repo_root, "engine-fips")?;
     let (runtime_img_ref, runtime_img_digest) =
         load_promoted_image_ref(&cfg.repo_root, "runtime-base")?;
 
-    let release_tag = format!("ckodex-release-{}-cnsa2", cfg.release_version);
+    let release_tag = format!("ckodex-release-{release_version}-cnsa2");
     let materialized_tag = q
         .directory()
         .with_new_file("RELEASE_ID", &release_tag)
@@ -977,7 +1102,7 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
     );
 
     // Stage 3: Dual SBOMs (CycloneDX 1.7 + SPDX 2.3) + live regorus supply-chain gate
-    let cdx_doc = build_cyclonedx_1_7(cfg, &artifacts);
+    let cdx_doc = build_cyclonedx_1_7(cfg, &artifacts, &rust_img_digest)?;
     let spdx_doc = build_spdx_2_3(cfg, &artifacts);
     evaluate_release_rego_gates(
         &policy_engine,
@@ -998,27 +1123,8 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
     fs::write(&spdx_path, &spdx_bytes)
         .map_err(|e| format!("write {} failed: {e}", spdx_path.display()))?;
 
-    // Optional offline sbom-tools CycloneDX 1.7 -> OSCAL 1.2.3 validation gate
-    if let Ok(status) = Command::new("sbom-tools")
-        .args([
-            "--offline",
-            "validate",
-            "--standard",
-            "cnsa2,pqc,cisa-2026,ntia,ssdf",
-            "--output",
-            "oscal-json",
-            "--output-file",
-        ])
-        .arg(cfg.out_dir.join("sbom-oscal-1.2.3-ar.json"))
-        .arg(&cdx_path)
-        .status()
-        && !status.success()
-    {
-        return Err(format!(
-            "sbom-tools validation failed on {} (exit {status})",
-            cdx_path.display()
-        ));
-    }
+    // Mandatory offline sbom-tools CycloneDX 1.7 -> OSCAL 1.2.3 validation & quality gate
+    validate_cdx_with_sbom_tools(&cdx_path, &cfg.out_dir.join("sbom-oscal-1.2.3-ar.json"))?;
 
     record_stage(
         &mut recorder,
@@ -1080,11 +1186,12 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
     } else {
         "local-dogfood-signer"
     };
-    let achieved_slsa_level: u8 = if is_enclave_release && external_key_used && fips_enforced {
-        3
-    } else {
-        1
-    };
+    let achieved_slsa_level: u8 =
+        if is_enclave_release && external_key_used && fips_enforced && git_tree_clean {
+            3
+        } else {
+            1
+        };
 
     let provenance_doc = json!({
         "_type": IN_TOTO_STATEMENT_TYPE,
@@ -1118,13 +1225,13 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
             "runDetails": {
                 "builder": {
                     "id": cfg.signer_spiffe_id,
-                    "version": { "ckx-release": "0.1.0", "dagger": engine_ver }
+                    "version": { "ckx-release": cfg.release_version, "dagger": engine_ver }
                 },
                 "metadata": {
                     "invocationId": format!("inv-{}", cfg.source_date_epoch),
                     "startedOn": started_on,
                     "finishedOn": finished_on,
-                    "reproducible": true,
+                    "reproducible": git_tree_clean && external_key_used,
                     "fipsModule": fips_info.module_name,
                     "fipsVersion": fips_info.fips_version
                 },
@@ -1167,10 +1274,11 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         .file("provenance.slsa.json")
         .size()
         .map_err(|e| format!("Dagger provenance.slsa.json size check failed: {e}"))?;
-    if dag_prov_size != prov_bytes.len() as i64 {
+    let expected_prov_len = i64::try_from(prov_bytes.len())
+        .map_err(|_| "provenance size overflowed i64".to_string())?;
+    if dag_prov_size != expected_prov_len {
         return Err(format!(
-            "Dagger provenance size mismatch: got {dag_prov_size}, expected {}",
-            prov_bytes.len()
+            "Dagger provenance size mismatch: got {dag_prov_size}, expected {expected_prov_len}"
         ));
     }
 
@@ -1186,13 +1294,16 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
 
     // Stage 5: FIPS 204 ML-DSA-87 Signing + RFC 9162 Merkle Inclusion Proofs + Truthful Lifecycle
     let signer = if let Some(seed_path) = &cfg.signing_key_seed_file {
-        let seed_bytes = fs::read(seed_path)
-            .map_err(|e| format!("read signing key seed '{}': {e}", seed_path.display()))?;
-        let seed_arr: [u8; 32] = seed_bytes
-            .as_slice()
-            .try_into()
-            .map_err(|_| "signing key seed file must be exactly 32 bytes".to_string())?;
-        MlDsa87Signer::from_seed(seed_arr)
+        let seed_bytes = Zeroizing::new(
+            fs::read(seed_path)
+                .map_err(|e| format!("read signing key seed '{}': {e}", seed_path.display()))?,
+        );
+        if seed_bytes.len() != 32 {
+            return Err("signing key seed file must be exactly 32 bytes".to_string());
+        }
+        let mut seed_arr = Zeroizing::new([0u8; 32]);
+        seed_arr.copy_from_slice(&seed_bytes);
+        MlDsa87Signer::from_seed(*seed_arr)
     } else {
         match cfg.deterministic_seed {
             Some(seed) => MlDsa87Signer::from_seed(seed),
@@ -1333,6 +1444,9 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         .verify_artifact(&artifact_digest_ref, &bundle_path_str, &dst_root_str, true)
         .map_err(|e| format!("SDK verify_artifact failed on valid release bundle: {e}"))?;
 
+    // Stage negative test files outside cfg.out_dir inside an RAII temporary directory.
+    let neg_dir = TempDirGuard::create("ckx-release-neg")?;
+
     // Negative gate 1: flip one hex nibble in a temporary tampered bundle and assert failure
     let mut tampered = bundle.clone();
     let first = tampered.signature_hex.chars().next().unwrap_or('0');
@@ -1340,7 +1454,7 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
     tampered
         .signature_hex
         .replace_range(0..1, &flipped.to_string());
-    let tampered_path = cfg.out_dir.join(".tmp-tampered-bundle.json");
+    let tampered_path = neg_dir.path().join("tampered-bundle.json");
     fs::write(
         &tampered_path,
         serde_json::to_vec_pretty(&tampered).map_err(|e| format!("tamper json: {e}"))?,
@@ -1352,7 +1466,6 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         &dst_root_str,
         true,
     );
-    let _ = fs::remove_file(&tampered_path);
     if tamper_res.is_ok() {
         return Err("SECURITY GATE FAILED: tampered ML-DSA-87 bundle was accepted!".to_string());
     }
@@ -1370,7 +1483,7 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         verifying_key_hex: rogue_signer.verifying_key_hex(),
         signature_hex: hex::encode(rogue_sig),
     };
-    let rogue_path = cfg.out_dir.join(".tmp-rogue-bundle.json");
+    let rogue_path = neg_dir.path().join("rogue-bundle.json");
     fs::write(
         &rogue_path,
         serde_json::to_vec_pretty(&rogue_bundle).map_err(|e| format!("rogue json: {e}"))?,
@@ -1382,7 +1495,7 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         &dst_root_str,
         true,
     );
-    let _ = fs::remove_file(&rogue_path);
+    drop(neg_dir);
     if rogue_res.is_ok() {
         return Err("SECURITY GATE FAILED: unpinned ML-DSA-87 key was accepted!".to_string());
     }
@@ -1473,9 +1586,9 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         });
     }
 
-    let is_rc = cfg.release_version.contains("-rc.")
-        || cfg.release_version.contains("-alpha")
-        || cfg.release_version.contains("-beta");
+    let is_rc = release_version.contains("-rc.")
+        || release_version.contains("-alpha")
+        || release_version.contains("-beta");
     let promote_ga =
         is_enclave_release && external_key_used && fips_enforced && git_tree_clean && !is_rc;
     let lifecycle_label = if promote_ga {
@@ -1761,16 +1874,13 @@ mod tests {
             .join("../..")
             .canonicalize()
             .unwrap();
-        let out_dir = std::env::temp_dir().join(format!("ckx-release-e2e-{}", std::process::id()));
+        let out_dir = unique_temp_dir("ckx-release-e2e");
         let _ = fs::remove_dir_all(&out_dir);
 
-        let cfg = PipelineConfig {
-            repo_root,
-            out_dir: out_dir.clone(),
-            engine_uri: format!("http://{addr}/query"),
-            deterministic_seed: Some([0x42; 32]),
-            ..PipelineConfig::default()
-        };
+        let mut cfg = PipelineConfig::for_repo(&repo_root).unwrap();
+        cfg.out_dir = out_dir.clone();
+        cfg.engine_uri = format!("http://{addr}/query");
+        cfg.deterministic_seed = Some([0x42; 32]);
         let report = run_ssdlc_release_pipeline(&cfg).expect("release pipeline must succeed");
         srv.join().unwrap();
 
@@ -1879,7 +1989,11 @@ mod tests {
     #[test]
     fn dogfood_pipeline_fails_closed_on_regorus_policy_violation() {
         let eng = EmbeddedPolicyEngine::new();
+        let td = "sha256:8c98557c192e5af26f32fc971516ebec17d9cf3e8ccfe7db3683ca34db8e1756";
         let bad_cdx = json!({
+            "metadata": {
+                "properties": [{ "name": "cdx:ckodex:toolchain-digest", "value": td }]
+            },
             "components": [{ "purl": "pkg:ckodex/test@0.1.0", "licenses": [{ "license": { "id": "GPL-3.0-only" } }] }]
         });
         let err = evaluate_release_rego_gates(
@@ -1893,6 +2007,9 @@ mod tests {
         assert!(err.contains("PROHIBITED_LICENSE"));
 
         let good_cdx = json!({
+            "metadata": {
+                "properties": [{ "name": "cdx:ckodex:toolchain-digest", "value": td }]
+            },
             "components": [{ "purl": "pkg:ckodex/test@0.1.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] }]
         });
         let err_spiffe = evaluate_release_rego_gates(
@@ -1904,5 +2021,19 @@ mod tests {
         )
         .unwrap_err();
         assert!(err_spiffe.contains("SPIFFE_ESCALATION_DENIED"));
+
+        let missing_td = json!({
+            "components": [{ "purl": "pkg:ckodex/test@0.1.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] }]
+        });
+        assert!(
+            evaluate_release_rego_gates(
+                &eng,
+                &missing_td,
+                "spiffe://ckodex.internal/ci/signer/platform",
+                true,
+                30000,
+            )
+            .is_err()
+        );
     }
 }

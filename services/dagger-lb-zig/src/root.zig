@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
+const cnsa2 = @import("cnsa2_crypto");
 
 pub const merkle = @import("merkle.zig");
 pub const proxy = @import("proxy.zig");
@@ -174,9 +175,13 @@ pub fn selectTopEngine(
 pub const DEFAULT_PIN_TTL_SECS: i64 = 3600;
 pub const MAX_PINNED_SESSIONS: usize = 16_384;
 
+extern "c" fn ferror(stream: *std.c.FILE) c_int;
+
+const MAX_POOL_CONFIG_BYTES: usize = 16 * 1024 * 1024;
+
 fn routerNowUnixS() i64 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(std.c.CLOCK.REALTIME, &ts);
+    var ts: std.c.timespec = .{ .sec = 0, .nsec = 0 };
+    if (std.c.clock_gettime(std.c.CLOCK.REALTIME, &ts) != 0) return 0;
     return @intCast(ts.sec);
 }
 
@@ -211,19 +216,24 @@ pub const RendezvousRouter = struct {
     }
 
     pub fn reapExpiredPins(self: *RendezvousRouter, now_s: i64) usize {
-        var expired = std.ArrayList([]const u8).empty;
-        defer expired.deinit(self.allocator);
-        var it = self.pins.iterator();
-        while (it.next()) |kv| {
-            if (now_s - kv.value_ptr.last_seen_unix_s >= self.pin_ttl_secs) {
-                expired.append(self.allocator, kv.key_ptr.*) catch {};
-            }
-        }
         var removed: usize = 0;
-        for (expired.items) |k| {
-            if (self.pins.fetchRemove(k)) |kv| {
-                self.allocator.free(kv.key);
-                removed += 1;
+        var batch: [64][]const u8 = undefined;
+        while (true) {
+            var count: usize = 0;
+            var it = self.pins.iterator();
+            while (it.next()) |kv| {
+                if (now_s - kv.value_ptr.last_seen_unix_s >= self.pin_ttl_secs) {
+                    batch[count] = kv.key_ptr.*;
+                    count += 1;
+                    if (count == batch.len) break;
+                }
+            }
+            if (count == 0) break;
+            for (batch[0..count]) |k| {
+                if (self.pins.fetchRemove(k)) |kv| {
+                    self.allocator.free(kv.key);
+                    removed += 1;
+                }
             }
         }
         return removed;
@@ -252,17 +262,22 @@ pub const RendezvousRouter = struct {
                 node.drain_state = .offline;
             }
         }
-        var to_remove = std.ArrayList([]const u8).empty;
-        defer to_remove.deinit(self.allocator);
-        var it = self.pins.iterator();
-        while (it.next()) |kv| {
-            if (std.mem.eql(u8, kv.value_ptr.engine_id, engine_id)) {
-                to_remove.append(self.allocator, kv.key_ptr.*) catch {};
+        var batch: [64][]const u8 = undefined;
+        while (true) {
+            var count: usize = 0;
+            var it = self.pins.iterator();
+            while (it.next()) |kv| {
+                if (std.mem.eql(u8, kv.value_ptr.engine_id, engine_id)) {
+                    batch[count] = kv.key_ptr.*;
+                    count += 1;
+                    if (count == batch.len) break;
+                }
             }
-        }
-        for (to_remove.items) |k| {
-            if (self.pins.fetchRemove(k)) |removed| {
-                self.allocator.free(removed.key);
+            if (count == 0) break;
+            for (batch[0..count]) |k| {
+                if (self.pins.fetchRemove(k)) |removed| {
+                    self.allocator.free(removed.key);
+                }
             }
         }
     }
@@ -395,9 +410,16 @@ pub const RendezvousRouter = struct {
                 }
             }
         }
-        const key_copy = try self.allocator.dupe(u8, session_uuid);
-        errdefer self.allocator.free(key_copy);
-        try self.pins.put(key_copy, .{ .engine_id = chosen, .pool = target_pool, .last_seen_unix_s = now_s });
+        const gop = try self.pins.getOrPut(session_uuid);
+        if (!gop.found_existing) {
+            errdefer self.pins.removeByPtr(gop.key_ptr);
+            gop.key_ptr.* = try self.allocator.dupe(u8, session_uuid);
+        }
+        gop.value_ptr.* = .{
+            .engine_id = chosen,
+            .pool = target_pool,
+            .last_seen_unix_s = now_s,
+        };
 
         return .{
             .engine_id = chosen,
@@ -495,22 +517,148 @@ pub fn parsePoolConfigJson(
 ) !std.json.Parsed(PoolConfigFile) {
     return std.json.parseFromSlice(PoolConfigFile, allocator, json_bytes, .{
         .ignore_unknown_fields = true,
+        .duplicate_field_behavior = .@"error",
     });
 }
 
-fn flagValue(args: []const []const u8, key: []const u8) ?[]const u8 {
-    var i: usize = 1;
-    while (i + 1 < args.len) : (i += 1) {
-        if (std.mem.eql(u8, args[i], key)) return args[i + 1];
+const CliConfig = struct {
+    self_check: bool = false,
+    listen: []const u8 = "127.0.0.1:8443",
+    pool_config: ?[]const u8 = null,
+    rw_upstreams: std.ArrayList([]const u8) = .empty,
+    pr_upstreams: std.ArrayList([]const u8) = .empty,
+    tls_profile: ?[]const u8 = null,
+    tls_ca: ?[]const u8 = null,
+    tls_cert: ?[]const u8 = null,
+    tls_key: ?[]const u8 = null,
+    upstream_mtls: bool = false,
+    upstream_tls_ca: ?[]const u8 = null,
+    upstream_tls_cert: ?[]const u8 = null,
+    upstream_tls_key: ?[]const u8 = null,
+    upstream_tls_server_name: ?[]const u8 = null,
+    gate_addr: ?[]const u8 = null,
+    allow_non_loopback_gate: bool = false,
+    svid_reload_secs: ?[]const u8 = null,
+    upstream_timeout_secs: ?[]const u8 = null,
+    h2_idle_timeout_secs: ?[]const u8 = null,
+};
+
+fn resolveUpstreamTlsConfig(
+    arena: std.mem.Allocator,
+    cli: *const CliConfig,
+    tls_ca: ?[]const u8,
+    tls_cert: ?[]const u8,
+    tls_key: ?[]const u8,
+    profile: cnsa2.Cnsa2Profile,
+) !?proxy.UpstreamTlsConfig {
+    const upstream_mtls = cli.upstream_mtls;
+    const up_ca = cli.upstream_tls_ca orelse if (upstream_mtls) tls_ca else null;
+    const up_cert = cli.upstream_tls_cert orelse if (upstream_mtls) tls_cert else null;
+    const up_key = cli.upstream_tls_key orelse if (upstream_mtls) tls_key else null;
+    const up_sni = if (cli.upstream_tls_server_name) |s| try dupeZ(arena, s) else null;
+
+    const up_tls_opt: ?proxy.UpstreamTlsConfig = if (up_ca) |ca|
+        if (up_cert) |cert|
+            if (up_key) |key|
+                .{
+                    .ca_path = try dupeZ(arena, ca),
+                    .cert_path = try dupeZ(arena, cert),
+                    .key_path = try dupeZ(arena, key),
+                    .profile = profile,
+                    .server_name_override = up_sni,
+                }
+            else
+                return error.IncompleteUpstreamTlsArgs
+        else
+            return error.IncompleteUpstreamTlsArgs
+    else if (up_cert == null and up_key == null)
+        null
+    else
+        return error.IncompleteUpstreamTlsArgs;
+
+    if ((upstream_mtls or up_sni != null) and up_tls_opt == null) {
+        return error.IncompleteUpstreamTlsArgs;
     }
-    return null;
+    return up_tls_opt;
 }
 
-fn hasFlag(args: []const []const u8, key: []const u8) bool {
-    for (args[1..]) |a| {
-        if (std.mem.eql(u8, a, key)) return true;
+fn setUniqueFlag(slot: *?[]const u8, args: []const []const u8, idx: *usize) !void {
+    if (slot.* != null) return error.DuplicateCliFlag;
+    if (idx.* + 1 >= args.len) return error.MissingFlagValue;
+    slot.* = args[idx.* + 1];
+    idx.* += 1;
+}
+
+fn parseCliArgs(allocator: std.mem.Allocator, args: []const []const u8) !CliConfig {
+    var cfg: CliConfig = .{};
+    errdefer {
+        cfg.rw_upstreams.deinit(allocator);
+        cfg.pr_upstreams.deinit(allocator);
     }
-    return false;
+    var seen_listen = false;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.eql(u8, a, "--self-check")) {
+            if (cfg.self_check) return error.DuplicateCliFlag;
+            cfg.self_check = true;
+        } else if (std.mem.eql(u8, a, "--upstream-mtls")) {
+            if (cfg.upstream_mtls) return error.DuplicateCliFlag;
+            cfg.upstream_mtls = true;
+        } else if (std.mem.eql(u8, a, "--allow-non-loopback-gate")) {
+            if (cfg.allow_non_loopback_gate) return error.DuplicateCliFlag;
+            cfg.allow_non_loopback_gate = true;
+        } else if (std.mem.eql(u8, a, "--listen")) {
+            if (seen_listen) return error.DuplicateCliFlag;
+            if (i + 1 >= args.len) return error.MissingFlagValue;
+            cfg.listen = args[i + 1];
+            seen_listen = true;
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--pool-config")) {
+            try setUniqueFlag(&cfg.pool_config, args, &i);
+        } else if (std.mem.eql(u8, a, "--rw-upstream") or std.mem.eql(u8, a, "--upstream")) {
+            if (i + 1 >= args.len) return error.MissingFlagValue;
+            try cfg.rw_upstreams.append(allocator, args[i + 1]);
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--pr-upstream")) {
+            if (i + 1 >= args.len) return error.MissingFlagValue;
+            try cfg.pr_upstreams.append(allocator, args[i + 1]);
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--tls-profile")) {
+            try setUniqueFlag(&cfg.tls_profile, args, &i);
+        } else if (std.mem.eql(u8, a, "--tls-ca")) {
+            try setUniqueFlag(&cfg.tls_ca, args, &i);
+        } else if (std.mem.eql(u8, a, "--tls-cert")) {
+            try setUniqueFlag(&cfg.tls_cert, args, &i);
+        } else if (std.mem.eql(u8, a, "--tls-key")) {
+            try setUniqueFlag(&cfg.tls_key, args, &i);
+        } else if (std.mem.eql(u8, a, "--upstream-tls-ca")) {
+            try setUniqueFlag(&cfg.upstream_tls_ca, args, &i);
+        } else if (std.mem.eql(u8, a, "--upstream-tls-cert")) {
+            try setUniqueFlag(&cfg.upstream_tls_cert, args, &i);
+        } else if (std.mem.eql(u8, a, "--upstream-tls-key")) {
+            try setUniqueFlag(&cfg.upstream_tls_key, args, &i);
+        } else if (std.mem.eql(u8, a, "--upstream-tls-server-name")) {
+            try setUniqueFlag(&cfg.upstream_tls_server_name, args, &i);
+        } else if (std.mem.eql(u8, a, "--gate-addr")) {
+            try setUniqueFlag(&cfg.gate_addr, args, &i);
+        } else if (std.mem.eql(u8, a, "--svid-reload-secs")) {
+            try setUniqueFlag(&cfg.svid_reload_secs, args, &i);
+        } else if (std.mem.eql(u8, a, "--upstream-timeout-secs")) {
+            try setUniqueFlag(&cfg.upstream_timeout_secs, args, &i);
+        } else if (std.mem.eql(u8, a, "--h2-idle-timeout-secs")) {
+            try setUniqueFlag(&cfg.h2_idle_timeout_secs, args, &i);
+        } else {
+            return error.UnknownCliFlag;
+        }
+    }
+    return cfg;
+}
+
+fn validateEndpointPort(ep: []const u8) !proxy.HostPort {
+    const hp = try proxy.parseHostPort(ep);
+    if (hp.port == 0) return error.InvalidPort;
+    return hp;
 }
 
 fn dupeZ(allocator: std.mem.Allocator, s: []const u8) ![:0]u8 {
@@ -534,19 +682,24 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
 
-    const cnsa2 = @import("cnsa2_crypto");
     const require_live_fips = build_options.fips_enabled or (builtin.mode != .debug);
     try cnsa2.assertFipsPostIfRequired(require_live_fips);
 
-    if (hasFlag(args, "--self-check")) {
+    var cli = try parseCliArgs(arena, args);
+    defer {
+        cli.rw_upstreams.deinit(arena);
+        cli.pr_upstreams.deinit(arena);
+    }
+
+    if (cli.self_check) {
         const banner =
             "dagger-lb-zig: CNSA 2.0 (TLSv1.3 + TLS_AES_256_GCM_SHA384 + MLKEM1024/SecP384r1MLKEM1024) L7 HTTP/1.1+H2 gRPC mirror ready\n";
         _ = std.c.write(1, banner.ptr, banner.len);
         return;
     }
 
-    const listen = flagValue(args, "--listen") orelse "127.0.0.1:8443";
-    const hp = try proxy.parseHostPort(listen);
+    const listen = cli.listen;
+    const hp = try validateEndpointPort(listen);
 
     var nodes = std.ArrayList(EngineNode).empty;
     defer nodes.deinit(gpa);
@@ -554,7 +707,7 @@ pub fn main(init: std.process.Init) !void {
     var max_cpu_bps: u32 = 8500;
     var max_mem_bps: u32 = 8500;
 
-    if (flagValue(args, "--pool-config")) |cfg_path| {
+    if (cli.pool_config) |cfg_path| {
         const cfg_z = try dupeZ(arena, cfg_path);
         const file_c = std.c.fopen(cfg_z.ptr, "rb") orelse return error.PoolConfigNotFound;
         defer _ = std.c.fclose(file_c);
@@ -562,13 +715,22 @@ pub fn main(init: std.process.Init) !void {
         var tmp: [4096]u8 = undefined;
         while (true) {
             const n = std.c.fread(&tmp, 1, tmp.len, file_c);
-            if (n == 0) break;
-            try contents.appendSlice(arena, tmp[0..n]);
+            if (n > 0) {
+                if (contents.items.len > MAX_POOL_CONFIG_BYTES or n > MAX_POOL_CONFIG_BYTES - contents.items.len) {
+                    return error.PoolConfigTooLarge;
+                }
+                try contents.appendSlice(arena, tmp[0..n]);
+            }
+            if (n < tmp.len) {
+                if (ferror(file_c) != 0) return error.PoolConfigReadFailed;
+                break;
+            }
         }
         const parsed = try parsePoolConfigJson(arena, contents.items);
         if (parsed.value.max_cpu_bps) |v| max_cpu_bps = v;
         if (parsed.value.max_mem_bps) |v| max_mem_bps = v;
         for (parsed.value.protected_rw) |spec| {
+            _ = try validateEndpointPort(spec.endpoint);
             try nodes.append(gpa, .{
                 .engine_id = spec.engine_id,
                 .pool = .protected_rw,
@@ -576,6 +738,7 @@ pub fn main(init: std.process.Init) !void {
             });
         }
         for (parsed.value.isolated_pr_ro) |spec| {
+            _ = try validateEndpointPort(spec.endpoint);
             try nodes.append(gpa, .{
                 .engine_id = spec.engine_id,
                 .pool = .isolated_pr_ro,
@@ -584,29 +747,23 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    var rw_idx: usize = 0;
-    var pr_idx: usize = 0;
-    var i: usize = 1;
-    while (i + 1 < args.len) : (i += 1) {
-        if (std.mem.eql(u8, args[i], "--rw-upstream") or std.mem.eql(u8, args[i], "--upstream")) {
-            const spec = try parseUpstreamSpec(arena, args[i + 1], "engine-rw", rw_idx);
-            rw_idx += 1;
-            try nodes.append(gpa, .{
-                .engine_id = spec.engine_id,
-                .pool = .protected_rw,
-                .endpoint = spec.endpoint,
-            });
-            i += 1;
-        } else if (std.mem.eql(u8, args[i], "--pr-upstream")) {
-            const spec = try parseUpstreamSpec(arena, args[i + 1], "engine-pr", pr_idx);
-            pr_idx += 1;
-            try nodes.append(gpa, .{
-                .engine_id = spec.engine_id,
-                .pool = .isolated_pr_ro,
-                .endpoint = spec.endpoint,
-            });
-            i += 1;
-        }
+    for (cli.rw_upstreams.items, 0..) |raw, rw_idx| {
+        const spec = try parseUpstreamSpec(arena, raw, "engine-rw", rw_idx);
+        _ = try validateEndpointPort(spec.endpoint);
+        try nodes.append(gpa, .{
+            .engine_id = spec.engine_id,
+            .pool = .protected_rw,
+            .endpoint = spec.endpoint,
+        });
+    }
+    for (cli.pr_upstreams.items, 0..) |raw, pr_idx| {
+        const spec = try parseUpstreamSpec(arena, raw, "engine-pr", pr_idx);
+        _ = try validateEndpointPort(spec.endpoint);
+        try nodes.append(gpa, .{
+            .engine_id = spec.engine_id,
+            .pool = .isolated_pr_ro,
+            .endpoint = spec.endpoint,
+        });
     }
 
     if (nodes.items.len == 0) {
@@ -615,17 +772,24 @@ pub fn main(init: std.process.Init) !void {
         return error.MissingUpstream;
     }
 
+    if (cli.gate_addr) |ga| {
+        const ghp = try validateEndpointPort(ga);
+        if (!cli.allow_non_loopback_gate and ghp.ip_be != std.mem.nativeToBig(u32, 0x7f000001)) {
+            return error.NonLoopbackGateForbidden;
+        }
+    }
+
     var router = RendezvousRouter.init(gpa, nodes.items, max_cpu_bps, max_mem_bps);
     defer router.deinit();
 
-    const profile: cnsa2.Cnsa2Profile = if (flagValue(args, "--tls-profile")) |p|
+    const profile: cnsa2.Cnsa2Profile = if (cli.tls_profile) |p|
         if (std.mem.eql(u8, p, "transitional")) .transitional else if (std.mem.eql(u8, p, "strict")) .strict else return error.InvalidTlsProfile
     else
         .strict;
 
-    const tls_ca = flagValue(args, "--tls-ca");
-    const tls_cert = flagValue(args, "--tls-cert");
-    const tls_key = flagValue(args, "--tls-key");
+    const tls_ca = cli.tls_ca;
+    const tls_cert = cli.tls_cert;
+    const tls_key = cli.tls_key;
     const tls_cfg_opt: ?proxy.TlsConfig = if (tls_ca) |ca|
         if (tls_cert) |cert|
             if (tls_key) |key|
@@ -645,40 +809,20 @@ pub fn main(init: std.process.Init) !void {
     else
         return error.IncompleteTlsArgs;
 
-    const upstream_mtls = hasFlag(args, "--upstream-mtls");
-    const up_ca = flagValue(args, "--upstream-tls-ca") orelse if (upstream_mtls) tls_ca else null;
-    const up_cert = flagValue(args, "--upstream-tls-cert") orelse if (upstream_mtls) tls_cert else null;
-    const up_key = flagValue(args, "--upstream-tls-key") orelse if (upstream_mtls) tls_key else null;
-    const up_sni = if (flagValue(args, "--upstream-tls-server-name")) |s| try dupeZ(arena, s) else null;
+    const up_tls_opt = try resolveUpstreamTlsConfig(arena, &cli, tls_ca, tls_cert, tls_key, profile);
 
-    const up_tls_opt: ?proxy.UpstreamTlsConfig = if (up_ca) |ca|
-        if (up_cert) |cert|
-            if (up_key) |key|
-                .{
-                    .ca_path = try dupeZ(arena, ca),
-                    .cert_path = try dupeZ(arena, cert),
-                    .key_path = try dupeZ(arena, key),
-                    .profile = profile,
-                    .server_name_override = up_sni,
-                }
-            else
-                return error.IncompleteUpstreamTlsArgs
-        else
-            return error.IncompleteUpstreamTlsArgs
-    else if (up_cert == null and up_key == null)
-        null
-    else
-        return error.IncompleteUpstreamTlsArgs;
-
-    const reload_secs: u64 = if (flagValue(args, "--svid-reload-secs")) |s|
+    const reload_secs: u64 = if (cli.svid_reload_secs) |s|
         try std.fmt.parseInt(u64, s, 10)
     else
         30;
-    const upstream_timeout_secs: i64 = if (flagValue(args, "--upstream-timeout-secs")) |s|
+    if (reload_secs > @as(u64, std.math.maxInt(i64))) {
+        return error.InvalidSvidReloadSecs;
+    }
+    const upstream_timeout_secs: i64 = if (cli.upstream_timeout_secs) |s|
         @max(try std.fmt.parseInt(i64, s, 10), 1)
     else
         3600;
-    const h2_idle_timeout_secs: i64 = if (flagValue(args, "--h2-idle-timeout-secs")) |s|
+    const h2_idle_timeout_secs: i64 = if (cli.h2_idle_timeout_secs) |s|
         @max(try std.fmt.parseInt(i64, s, 10), 1)
     else
         3600;
@@ -696,7 +840,8 @@ pub fn main(init: std.process.Init) !void {
         &router,
         tls_cfg_opt,
         .{
-            .gate_addr = flagValue(args, "--gate-addr"),
+            .gate_addr = cli.gate_addr,
+            .allow_non_loopback_gate = cli.allow_non_loopback_gate,
             .upstream_tls = up_tls_opt,
             .svid_reload_secs = reload_secs,
             .upstream_timeout_secs = upstream_timeout_secs,
@@ -908,6 +1053,94 @@ test "quarantine evicts pins, fails over, recovers, and matches SHA-384 cachePar
     );
     defer std.testing.allocator.free(au12);
     try std.testing.expect(std.mem.indexOf(u8, au12, "\"session_uuid\":\"bad\\\",\\\"verdict\\\":\\\"ALLOW\\nnext\"") != null);
+}
+
+test "router fetchPut frees overwritten pin key and reapExpiredPins removes expired entries" {
+    var nodes = [_]EngineNode{
+        .{ .engine_id = "eng-1", .pool = .protected_rw },
+        .{ .engine_id = "eng-2", .pool = .protected_rw },
+    };
+    var router = RendezvousRouter.init(std.testing.allocator, &nodes, 8500, 8500);
+    defer router.deinit();
+
+    const d1 = try router.authorizeAndRoute("spiffe://ckodex.internal/ci/protected/main", "sess-overwrite", "ws", "chk", true);
+    for (&nodes) |*n| {
+        if (std.mem.eql(u8, n.engine_id, d1.engine_id)) {
+            n.drain_state = .offline;
+            n.unhealthy = true;
+        }
+    }
+    const d2 = try router.authorizeAndRoute("spiffe://ckodex.internal/ci/protected/main", "sess-overwrite", "ws", "chk", true);
+    try std.testing.expect(!std.mem.eql(u8, d1.engine_id, d2.engine_id));
+    try std.testing.expectEqual(@as(usize, 1), router.pins.count());
+
+    router.pin_ttl_secs = 1;
+    const future = routerNowUnixS() + 10;
+    try std.testing.expectEqual(@as(usize, 1), router.reapExpiredPins(future));
+    try std.testing.expectEqual(@as(usize, 0), router.pins.count());
+}
+
+test "parseCliArgs rejects duplicate/unknown flags and validateEndpointPort rejects port 0" {
+    const dup_args = [_][]const u8{ "dagger-lb-zig", "--listen", "127.0.0.1:8443", "--listen", "127.0.0.1:9443" };
+    try std.testing.expectError(error.DuplicateCliFlag, parseCliArgs(std.testing.allocator, &dup_args));
+
+    const dup_bool = [_][]const u8{ "dagger-lb-zig", "--self-check", "--self-check" };
+    try std.testing.expectError(error.DuplicateCliFlag, parseCliArgs(std.testing.allocator, &dup_bool));
+
+    const unknown_args = [_][]const u8{ "dagger-lb-zig", "--unknown-flag" };
+    try std.testing.expectError(error.UnknownCliFlag, parseCliArgs(std.testing.allocator, &unknown_args));
+
+    const missing_val = [_][]const u8{ "dagger-lb-zig", "--gate-addr" };
+    try std.testing.expectError(error.MissingFlagValue, parseCliArgs(std.testing.allocator, &missing_val));
+
+    const multi_up = [_][]const u8{
+        "dagger-lb-zig",
+        "--rw-upstream",
+        "127.0.0.1:1234",
+        "--rw-upstream",
+        "127.0.0.1:1235",
+        "--allow-non-loopback-gate",
+    };
+    var cfg = try parseCliArgs(std.testing.allocator, &multi_up);
+    defer {
+        cfg.rw_upstreams.deinit(std.testing.allocator);
+        cfg.pr_upstreams.deinit(std.testing.allocator);
+    }
+    try std.testing.expectEqual(@as(usize, 2), cfg.rw_upstreams.items.len);
+    try std.testing.expect(cfg.allow_non_loopback_gate);
+
+    try std.testing.expectError(error.InvalidPort, validateEndpointPort("127.0.0.1:0"));
+    try std.testing.expectError(error.Overflow, validateEndpointPort("127.0.0.1:65536"));
+    const ok_hp = try validateEndpointPort("127.0.0.1:65535");
+    try std.testing.expectEqual(@as(u16, 65535), ok_hp.port);
+}
+
+test "resolveUpstreamTlsConfig fails closed when upstream mTLS or SNI lacks TLS material" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const mtls_args = [_][]const u8{ "dagger-lb-zig", "--upstream-mtls" };
+    var mtls_cfg = try parseCliArgs(std.testing.allocator, &mtls_args);
+    defer {
+        mtls_cfg.rw_upstreams.deinit(std.testing.allocator);
+        mtls_cfg.pr_upstreams.deinit(std.testing.allocator);
+    }
+    try std.testing.expectError(
+        error.IncompleteUpstreamTlsArgs,
+        resolveUpstreamTlsConfig(arena, &mtls_cfg, null, null, null, .strict),
+    );
+
+    const sni_args = [_][]const u8{ "dagger-lb-zig", "--upstream-tls-server-name", "engine.internal" };
+    var sni_cfg = try parseCliArgs(std.testing.allocator, &sni_args);
+    defer {
+        sni_cfg.rw_upstreams.deinit(std.testing.allocator);
+        sni_cfg.pr_upstreams.deinit(std.testing.allocator);
+    }
+    try std.testing.expectError(
+        error.IncompleteUpstreamTlsArgs,
+        resolveUpstreamTlsConfig(arena, &sni_cfg, null, null, null, .strict),
+    );
 }
 
 test {

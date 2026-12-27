@@ -122,7 +122,7 @@ impl UnixGateBridgeClient {
 
             let mut payload =
                 serde_json::to_vec(req).map_err(|e| format!("serialize gate-bridge req: {e}"))?;
-            if payload.len() > MAX_GATE_BRIDGE_MESSAGE_BYTES {
+            if payload.len().saturating_add(1) > MAX_GATE_BRIDGE_MESSAGE_BYTES {
                 return Err(format!(
                     "gate-bridge request exceeds {MAX_GATE_BRIDGE_MESSAGE_BYTES} byte bound"
                 ));

@@ -11,11 +11,9 @@
     --surface: #EFE8DC;
     --surface-2: #E8DFD0;
     --ink: #211B14;
-    --tone: #6E6457;
+    --tone: #63594D;
     --line: #CFC5B4;
-    --rust: #B4532A;
     --violet: #6D28D9;
-    --red: #B91C1C;
     --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
     --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
@@ -26,9 +24,7 @@
     --ink: #EAE5DA;
     --tone: #BFB7A8;
     --line: #2E3D56;
-    --rust: #FFA078;
     --violet: #BEACFE;
-    --red: #FE9D9A;
   }
   [data-theme="hc"] {
     --bg: #000000;
@@ -37,9 +33,7 @@
     --ink: #FFFFFF;
     --tone: #E5E5E5;
     --line: #FFFFFF;
-    --rust: #FFD700;
     --violet: #D8B4FE;
-    --red: #FF6B6B;
   }
   [data-theme="hc"] * { opacity: 1 !important; }
   @media (forced-colors: active) {
@@ -50,9 +44,7 @@
       --ink: CanvasText;
       --tone: CanvasText;
       --line: ButtonText;
-      --rust: Highlight;
       --violet: CanvasText;
-      --red: CanvasText;
     }
     .sealed-box { outline: 1px solid ButtonText; outline-offset: -3px; }
   }
@@ -140,10 +132,11 @@
     <text x="28" y="150" font-size="13" font-weight="600" fill="var(--ink)">Formal proofs</text>
     <text x="28" y="168" font-size="11" fill="var(--tone)" class="mono">specs/formal/</text>
     <line x1="28" y1="180" x2="160" y2="180" stroke="var(--line)" stroke-width="1"/>
-    <text x="28" y="202" font-size="12" font-weight="600" fill="var(--ink)">9 pinned files</text>
-    <text x="28" y="222" font-size="11" fill="var(--tone)">Lean 4: 37/37 theorems</text>
-    <text x="28" y="242" font-size="11" fill="var(--tone)">Z3: 10/10 unsat checks</text>
-    <text x="28" y="262" font-size="11" fill="var(--tone)">OPA/Rego: 19/19 tests</text>
+    <text x="28" y="202" font-size="12" font-weight="600" fill="var(--ink)">10 pinned files</text>
+    <text x="28" y="222" font-size="11" fill="var(--tone)">Lean 4: 56/56 theorems</text>
+    <text x="28" y="242" font-size="11" fill="var(--tone)">Z3: 12/12 unsat checks</text>
+    <text x="28" y="262" font-size="11" fill="var(--tone)">OPA/Rego: 27/27 tests</text>
+    <text x="28" y="282" font-size="11" fill="var(--tone)">incl. leased_scope.rego</text>
     <text x="28" y="302" font-size="11" fill="var(--violet)" class="mono">make verify</text>
 
     <!-- Connector 1 -> 2 (attested) -->
@@ -172,12 +165,13 @@
     <line x1="444" y1="96" x2="444" y2="122" stroke="var(--ink)" stroke-width="1.2"/>
     <rect x="366" y="122" width="156" height="204" fill="var(--surface)" stroke="var(--ink)" stroke-width="1.2"/>
     <text x="378" y="150" font-size="13" font-weight="600" fill="var(--ink)">SBOM and CBOM</text>
-    <text x="378" y="168" font-size="11" fill="var(--tone)" class="mono">sbom-tools 0.4.0</text>
+    <text x="378" y="168" font-size="11" fill="var(--tone)" class="mono">sbom-tools 0.5.0</text>
     <line x1="378" y1="180" x2="510" y2="180" stroke="var(--line)" stroke-width="1"/>
     <text x="378" y="202" font-size="12" font-weight="600" fill="var(--ink)">CycloneDX 1.7</text>
-    <text x="378" y="222" font-size="11" fill="var(--tone)">SDK std: 91.0/100 (A)</text>
-    <text x="378" y="242" font-size="11" fill="var(--tone)">CBOM: 90.1/100 (A)</text>
-    <text x="378" y="262" font-size="11" fill="var(--tone)">sbomqs: 9.2/10 (A)</text>
+    <text x="378" y="220" font-size="11" fill="var(--tone)">SDK std: 91.0/100 (A)</text>
+    <text x="378" y="238" font-size="11" fill="var(--tone)">Platform CBOM:</text>
+    <text x="378" y="254" font-size="11" fill="var(--tone)">90.1/100 (A)</text>
+    <text x="378" y="274" font-size="11" fill="var(--tone)">sbomqs: 9.2/10 (A)</text>
     <text x="378" y="302" font-size="11" fill="var(--ink)" class="mono">make sbom-audit</text>
 
     <!-- Connector 3 -> 4 (attested) -->
@@ -208,11 +202,11 @@
     <text x="728" y="150" font-size="13" font-weight="600" fill="var(--ink)">Assessor bundle</text>
     <text x="728" y="168" font-size="11" fill="var(--tone)" class="mono">artifacts/</text>
     <line x1="728" y1="180" x2="860" y2="180" stroke="var(--line)" stroke-width="1"/>
-    <text x="728" y="202" font-size="11" font-weight="600" fill="var(--ink)">19 files, 12/12 gates</text>
-    <text x="728" y="222" font-size="11" fill="var(--tone)">SHA384SUMS manifest</text>
-    <text x="728" y="242" font-size="11" fill="var(--tone)">wasm32 offline cockpit</text>
-    <text x="728" y="262" font-size="11" fill="var(--tone)">0 external net calls</text>
-    <text x="728" y="284" font-size="11" font-weight="600" fill="var(--violet)" textLength="132" lengthAdjust="spacingAndGlyphs">LOCAL_DEV_ATTESTATION</text>
+    <text x="728" y="202" font-size="11" font-weight="600" fill="var(--ink)">37 files (25 non-OCI</text>
+    <text x="728" y="218" font-size="11" font-weight="600" fill="var(--ink)">+ oci-layout/), 13/13</text>
+    <text x="728" y="236" font-size="11" fill="var(--tone)">SHA384SUMS manifest</text>
+    <text x="728" y="254" font-size="11" fill="var(--tone)">wasm32 offline cockpit</text>
+    <text x="724" y="284" font-size="11" font-weight="600" letter-spacing="-0.03em" font-family="ui-sans-serif, -apple-system, sans-serif" fill="var(--violet)">LOCAL_DEV_ATTESTATION</text>
     <text x="728" y="302" font-size="11" fill="var(--tone)" class="mono">ephemeral ML-DSA-87</text>
 
     <!-- Bottom boundary & derogation transparency strip -->
@@ -232,12 +226,13 @@
     <text x="312" y="474" font-size="11" fill="var(--tone)">Outside CMVP #5314 boundary.</text>
     <text x="312" y="494" font-size="11" fill="var(--tone)">Zeroized 32-byte seed, FIPS 204 ctx.</text>
 
-    <text x="602" y="436" font-size="12" font-weight="600" fill="var(--ink)">DER-2026-01 (2027-12-31)</text>
-    <text x="602" y="456" font-size="11" fill="var(--ink)">TransitionalX509 interop</text>
+    <text x="602" y="436" font-size="12" font-weight="600" fill="var(--ink)">POAM-2026-01 / DER-2026-01</text>
+    <text x="602" y="456" font-size="11" fill="var(--ink)">TransitionalX509 (2027-12-31)</text>
     <text x="602" y="474" font-size="11" fill="var(--tone)">ECDSA-P384-SHA384 or RSA &gt;= 3072.</text>
     <text x="602" y="494" font-size="11" fill="var(--tone)">Paired with ML-KEM-1024 TLS 1.3 KEX.</text>
 
-    <text x="16" y="532" font-size="11" fill="var(--tone)">POAM-2026-03 (2027-03-31): OpenSSL FIPS provider packaging for libdagger-zig container images; primary TLS termination runs on dagger-lb-rs.</text>
+    <text x="16" y="524" font-size="11" fill="var(--tone)">POAM-2026-03 (2027-03-31): OpenSSL FIPS provider for Zig images · POAM-2026-04 (2027-06-30): registry ML-DSA-87 enforcement (CM-14)</text>
+    <text x="16" y="538" font-size="11" fill="var(--tone)">POAM-2026-05: GA v1.0.0 bare-metal Linux re-qualification (baseline ran on v1.0.0-beta.32); tracked across POAM-2026-01..05.</text>
   </svg>
 </main>
 <script>

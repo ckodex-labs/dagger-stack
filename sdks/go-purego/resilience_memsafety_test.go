@@ -3,6 +3,7 @@ package gopurego
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"sync"
 	"testing"
@@ -59,6 +60,66 @@ func TestRetryPolicyDelayAndJitterDeterministic(t *testing.T) {
 		if d > p.MaxDelay {
 			t.Fatalf("attempt %d delay %v exceeded MaxDelay %v", i, d, p.MaxDelay)
 		}
+	}
+	// Saturating backoff math at extreme durations and attempt index.
+	extreme := RetryPolicy{
+		MaxAttempts:   MaxRetryAttempts + 100,
+		BaseDelay:     time.Duration(math.MaxInt64 - 1),
+		MaxDelay:      time.Duration(math.MaxInt64),
+		JitterPercent: 100,
+	}
+	if d := extreme.DelayForAttempt(math.MaxInt); d < extreme.BaseDelay || d > extreme.MaxDelay {
+		t.Fatalf("extreme delay out of bounds: %v", d)
+	}
+}
+
+func TestExecuteResilientReleasesProbeOnPanicAndCapsAttempts(t *testing.T) {
+	now := time.Unix(1000, 0)
+	cb := NewCircuitBreaker(1, 5*time.Second)
+	cb.nowFn = func() time.Time { return now }
+	cb.RecordFailure()
+	now = now.Add(5 * time.Second)
+	if cb.State() != CircuitHalfOpen {
+		t.Fatalf("expected half-open breaker")
+	}
+
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatalf("expected panic to propagate")
+			}
+		}()
+		_, _ = ExecuteResilient(context.Background(), DefaultRetryPolicy(), cb, func() ([]byte, error) {
+			panic("probe-boom")
+		})
+	}()
+	if cb.State() != CircuitHalfOpen || !cb.Allow() {
+		t.Fatalf("half-open probe must be released when fn panics")
+	}
+
+	calls := 0
+	policy := RetryPolicy{MaxAttempts: 1000, BaseDelay: 0, MaxDelay: 0, JitterPercent: 0}
+	_, _ = ExecuteResilient(context.Background(), policy, nil, func() ([]byte, error) {
+		calls++
+		return nil, &AbiError{Status: StatusErrIO, Message: "retry"}
+	})
+	if calls != MaxRetryAttempts {
+		t.Fatalf("expected MaxRetryAttempts=%d cap, got calls=%d", MaxRetryAttempts, calls)
+	}
+}
+
+func TestGoStringFromCStrLargeAndBounds(t *testing.T) {
+	big := make([]byte, 8192)
+	for i := range big {
+		big[i] = 'x'
+	}
+	big[len(big)-1] = 0
+	got := goStringFromCStr(&big[0])
+	if len(got) != 8191 {
+		t.Fatalf("expected full 8191-byte C string without 4096B truncation, got %d", len(got))
+	}
+	if _, err := copyBytesChecked(&big[0], uintptr(math.MaxInt)+1); err == nil {
+		t.Fatalf("expected copyBytesChecked to reject len > math.MaxInt")
 	}
 }
 
@@ -185,6 +246,7 @@ func TestMemSafetyAndResilienceOnRustAndZig(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
+			defer func() { _ = api.Close() }()
 			if err := api.Init(CryptoCnsa2Strict, false, false, ""); err != nil {
 				t.Fatalf("Init: %v", err)
 			}
@@ -261,6 +323,12 @@ func TestMemSafetyAndResilienceOnRustAndZig(t *testing.T) {
 			// Interior NUL in provider URI truncates before scheme separator -> rejected
 			if _, err := liveCli.SetSecret("vault\x00://secret/x", "", []byte("abc")); err == nil {
 				t.Fatalf("expected interior NUL provider URI to be rejected")
+			}
+			if _, err := liveCli.DrainEvents(0); !errors.As(err, &abiErr) || abiErr.Status != StatusErrInvalidArg {
+				t.Fatalf("expected StatusErrInvalidArg on DrainEvents(0), got %v", err)
+			}
+			if _, err := liveCli.DrainEvents(-3); !errors.As(err, &abiErr) || abiErr.Status != StatusErrInvalidArg {
+				t.Fatalf("expected StatusErrInvalidArg on DrainEvents(-3), got %v", err)
 			}
 
 			// 6. Concurrent Close() + operations stress test (must not panic or crash)

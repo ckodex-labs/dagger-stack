@@ -11,7 +11,6 @@ use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -113,19 +112,81 @@ fn now_unix_s() -> u64 {
         .unwrap_or(1_735_689_600)
 }
 
-fn git_head(root: &Path) -> String {
-    Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .unwrap_or_else(|| "0".repeat(40))
+fn load_active_risk_exceptions(repo_root: &Path, now_s: u64) -> Result<Vec<RiskException>, String> {
+    let poam_path = repo_root.join("compliance/assessment/ckodex-poam-oscal.json");
+    let raw = fs::read_to_string(&poam_path)
+        .map_err(|e| format!("read '{}': {e}", poam_path.display()))?;
+    let val: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("parse '{}': {e}", poam_path.display()))?;
+    let tr_path = repo_root.join("specs/conformance/airgap-fixtures/trusted-root.json");
+    let tr_raw =
+        fs::read_to_string(&tr_path).map_err(|e| format!("read '{}': {e}", tr_path.display()))?;
+    let tr_val: serde_json::Value =
+        serde_json::from_str(&tr_raw).map_err(|e| format!("parse '{}': {e}", tr_path.display()))?;
+    let tr_owner = tr_val["derogation"]["authority"]
+        .as_str()
+        .ok_or_else(|| "trusted-root.json missing derogation.authority".to_string())?;
+    let tr_expiry = tr_val["derogation"]["expiry"]
+        .as_str()
+        .ok_or_else(|| "trusted-root.json missing derogation.expiry".to_string())?;
+    let tr_exp_s = libdagger_adapters::receipt::parse_rfc3339_utc_seconds(tr_expiry)
+        .map_err(|e| format!("invalid trusted-root derogation expiry '{tr_expiry}': {e}"))?;
+    let tr_exp_u64 = u64::try_from(tr_exp_s)
+        .map_err(|_| format!("negative trusted-root derogation expiry '{tr_expiry}'"))?;
+    if tr_exp_u64 <= now_s {
+        return Err(format!("trusted-root derogation expired at '{tr_expiry}'"));
+    }
+
+    let risks = val
+        .pointer("/plan-of-action-and-milestones/risks")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "ckodex-poam-oscal.json missing risks array".to_string())?;
+    let mut exceptions = Vec::new();
+    for risk in risks {
+        if risk["status"].as_str() != Some("open") {
+            continue;
+        }
+        let title = risk["title"].as_str().unwrap_or("");
+        if !title.contains("DER-2026-01") {
+            continue;
+        }
+        exceptions.push(RiskException {
+            id: "DER-2026-01".to_string(),
+            owner: tr_owner.to_string(),
+            justification: risk["description"].as_str().unwrap_or(title).to_string(),
+            scope: "TransitionalX509".to_string(),
+            expires_at_unix_s: tr_exp_u64,
+            reeval_trigger: tr_val["derogation"]["failedRequirement"]
+                .as_str()
+                .unwrap_or("native ML-DSA-87 X.509 OID GA")
+                .to_string(),
+        });
+    }
+    Ok(exceptions)
 }
 
-fn spawn_loopback_engine() -> Result<(String, Arc<AtomicBool>, thread::JoinHandle<()>), String> {
+fn load_assurance_epochs(repo_root: &Path) -> Result<(String, String), String> {
+    let poam_path = repo_root.join("compliance/assessment/ckodex-poam-oscal.json");
+    let raw = fs::read_to_string(&poam_path)
+        .map_err(|e| format!("read '{}': {e}", poam_path.display()))?;
+    let val: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("parse '{}': {e}", poam_path.display()))?;
+    let last_mod = val
+        .pointer("/plan-of-action-and-milestones/metadata/last-modified")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "ckodex-poam-oscal.json missing metadata.last-modified".to_string())?;
+    let policy_epoch = format!("poam-{}", &last_mod[..last_mod.len().min(10)]);
+    let vuln_epoch = format!("kev-{}", &last_mod[..last_mod.len().min(10)]);
+    Ok((policy_epoch, vuln_epoch))
+}
+
+struct LoopbackEngineHandle {
+    uri: String,
+    stop: Arc<AtomicBool>,
+    join: thread::JoinHandle<Result<(), String>>,
+}
+
+fn spawn_loopback_engine() -> Result<LoopbackEngineHandle, String> {
     let listener =
         TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind loopback engine: {e}"))?;
     listener
@@ -136,29 +197,82 @@ fn spawn_loopback_engine() -> Result<(String, Arc<AtomicBool>, thread::JoinHandl
         .map_err(|e| format!("loopback local_addr: {e}"))?;
     let stop = Arc::new(AtomicBool::new(false));
     let stop_bg = Arc::clone(&stop);
-    let handle = thread::spawn(move || {
+    let handle = thread::spawn(move || -> Result<(), String> {
         while !stop_bg.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((mut sock, _)) => {
-                    let _ = sock.set_nonblocking(false);
+                    sock.set_nonblocking(false)
+                        .map_err(|e| format!("loopback set blocking: {e}"))?;
+                    sock.set_read_timeout(Some(Duration::from_secs(5)))
+                        .map_err(|e| format!("loopback read timeout: {e}"))?;
+                    sock.set_write_timeout(Some(Duration::from_secs(5)))
+                        .map_err(|e| format!("loopback write timeout: {e}"))?;
+
+                    let mut req_bytes = Vec::new();
                     let mut buf = [0u8; 4096];
-                    let _ = sock.read(&mut buf);
+                    let hdr_end = loop {
+                        match sock.read(&mut buf) {
+                            Ok(0) => break None,
+                            Ok(n) => {
+                                req_bytes.extend_from_slice(&buf[..n]);
+                                if let Some(pos) =
+                                    req_bytes.windows(4).position(|w| w == b"\r\n\r\n")
+                                {
+                                    break Some(pos + 4);
+                                }
+                            }
+                            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                            Err(e) => return Err(format!("loopback read headers: {e}")),
+                        }
+                    };
+                    if let Some(end) = hdr_end {
+                        let head = String::from_utf8_lossy(&req_bytes[..end]).into_owned();
+                        let cl = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        while req_bytes.len().saturating_sub(end) < cl {
+                            match sock.read(&mut buf) {
+                                Ok(0) => {
+                                    return Err(
+                                        "loopback client closed before Content-Length body finished"
+                                            .to_string(),
+                                    );
+                                }
+                                Ok(n) => req_bytes.extend_from_slice(&buf[..n]),
+                                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                                Err(e) => return Err(format!("loopback read body: {e}")),
+                            }
+                        }
+                    }
                     let body = r#"{"data":{"version":"v1.0.0+dogfood-loopback"}}"#;
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     );
-                    let _ = sock.write_all(resp.as_bytes());
-                    let _ = sock.flush();
+                    sock.write_all(resp.as_bytes())
+                        .map_err(|e| format!("loopback write response: {e}"))?;
+                    sock.flush()
+                        .map_err(|e| format!("loopback flush response: {e}"))?;
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(2));
                 }
-                Err(_) => break,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("loopback accept: {e}")),
             }
         }
+        Ok(())
     });
-    Ok((format!("http://{addr}/query"), stop, handle))
+    Ok(LoopbackEngineHandle {
+        uri: format!("http://{addr}/query"),
+        stop,
+        join: handle,
+    })
 }
 
 fn node_spec(
@@ -194,7 +308,7 @@ pub fn run_dogfood_lifecycle_ci(
     };
     let uri = match (&cfg.engine_uri, &loopback) {
         (Some(u), _) if !cfg.offline_loopback => u.clone(),
-        (_, Some((u, _, _))) => u.clone(),
+        (_, Some(h)) => h.uri.clone(),
         _ => return Err("no Dagger engine URI available".to_string()),
     };
 
@@ -215,7 +329,9 @@ pub fn run_dogfood_lifecycle_ci(
         .map_err(|e| format!("engine version query: {e}"))?;
 
     let now = now_unix_s();
-    let git_commit = git_head(&cfg.repo_root);
+    let (git_commit, _) = crate::git_commit_and_clean(&cfg.repo_root)?;
+    let (policy_epoch, vuln_db_epoch) = load_assurance_epochs(&cfg.repo_root)?;
+    let risk_exceptions = load_active_risk_exceptions(&cfg.repo_root, now)?;
     let mandatory = BTreeSet::from(
         [
             "day0-arch-threat-model",
@@ -287,14 +403,13 @@ pub fn run_dogfood_lifecycle_ci(
                     } else {
                         format!("client-core/rust/{nm}/Cargo.toml")
                     };
-                    let bytes = fs::read(repo_c.join(&cargo_rel)).unwrap_or_default();
-                    let verdict = if bytes.is_empty() {
-                        NodeVerdict::Missing
-                    } else {
-                        NodeVerdict::Passed
-                    };
+                    let bytes =
+                        fs::read(repo_c.join(&cargo_rel)).map_err(|e| dagger_client::SdkError {
+                            code: -1,
+                            message: format!("read '{cargo_rel}': {e}"),
+                        })?;
                     Ok(NodeExecutionOutput {
-                        verdict,
+                        verdict: NodeVerdict::Passed,
                         evidence_sha384: sha384_hex(&bytes),
                         detail: format!("verified manifest {cargo_rel}"),
                     })
@@ -304,6 +419,7 @@ pub fn run_dogfood_lifecycle_ci(
         .map_err(|e| e.to_string())?;
 
     // Wave 2 parallel: Policy completeness check (positive + negative + missing-input Rego tests)
+    let repo_for_pol = cfg.repo_root.clone();
     runner
         .add_node(
             node_spec(
@@ -313,18 +429,26 @@ pub fn run_dogfood_lifecycle_ci(
                 &["day0-arch-threat-model"],
                 CacheClass::SecurityAnalysis,
             ),
-            |_| {
+            move |_| {
+                let (_, td) = crate::load_promoted_image_ref(&repo_for_pol, "rust-hardened")
+                    .map_err(|message| dagger_client::SdkError { code: -1, message })?;
                 let eng = EmbeddedPolicyEngine::new();
                 let pos = crate::evaluate_release_rego_gates(
                     &eng,
-                    &json!({ "components": [{ "purl": "pkg:ckodex/core@0.1.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] }] }),
+                    &json!({
+                        "metadata": { "properties": [{ "name": "cdx:ckodex:toolchain-digest", "value": td }] },
+                        "components": [{ "purl": "pkg:ckodex/core@0.1.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] }]
+                    }),
                     "spiffe://ckodex.internal/ci/signer/platform",
-                    true,
-                    1000,
+                    false,
+                    0,
                 );
                 let neg = crate::evaluate_release_rego_gates(
                     &eng,
-                    &json!({ "components": [{ "purl": "pkg:ckodex/core@0.1.0", "licenses": [{ "license": { "id": "GPL-3.0-only" } }] }] }),
+                    &json!({
+                        "metadata": { "properties": [{ "name": "cdx:ckodex:toolchain-digest", "value": td }] },
+                        "components": [{ "purl": "pkg:ckodex/core@0.1.0", "licenses": [{ "license": { "id": "GPL-3.0-only" } }] }]
+                    }),
                     "spiffe://ckodex.internal/ci/pr/runner",
                     true,
                     1000,
@@ -456,9 +580,13 @@ pub fn run_dogfood_lifecycle_ci(
         .execute(&client, &executor, CacheMode::FreshCleanRoom, None)
         .map_err(|e| format!("workflow execute failed: {e}"))?;
 
-    if let Some((_, stop, handle)) = loopback {
-        stop.store(true, Ordering::SeqCst);
-        let _ = handle.join();
+    if let Some(h) = loopback {
+        h.stop.store(true, Ordering::SeqCst);
+        match h.join.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(format!("loopback mock engine failed: {e}")),
+            Err(_) => return Err("loopback mock engine thread panicked".to_string()),
+        }
     }
 
     // Evaluate Release Authorization using the REAL fan-in result
@@ -502,19 +630,12 @@ pub fn run_dogfood_lifecycle_ci(
             business_critical: false,
             mitigated: true,
         }],
-        risk_exceptions: vec![RiskException {
-            id: "DER-2026-01".to_string(),
-            owner: "CKODEX Security Architecture Board".to_string(),
-            justification: "TransitionalX509 interop until native ML-DSA-87 OID GA".to_string(),
-            scope: "TransitionalX509".to_string(),
-            expires_at_unix_s: now.saturating_add(365 * 86_400),
-            reeval_trigger: "AWS-LC FIPS native ML-DSA-87 X.509 OID GA".to_string(),
-        }],
+        risk_exceptions,
         evidence_valid_until_unix_s: now.saturating_add(86_400),
-        policy_epoch: "epoch-2026-12".to_string(),
-        current_policy_epoch: "epoch-2026-12".to_string(),
-        vuln_db_epoch: "kev-2026-12-25".to_string(),
-        current_vuln_db_epoch: "kev-2026-12-25".to_string(),
+        policy_epoch: policy_epoch.clone(),
+        current_policy_epoch: policy_epoch.clone(),
+        vuln_db_epoch: vuln_db_epoch.clone(),
+        current_vuln_db_epoch: vuln_db_epoch.clone(),
         now_unix_s: now,
     };
     let auth_decision = evaluate_release_authorization(&auth_case);
@@ -537,16 +658,16 @@ pub fn run_dogfood_lifecycle_ci(
             trust_tier: CacheTrustTier::ProtectedRw,
             tenant: "ckodex".to_string(),
             content_sha384: sha384_hex(b"scan-old"),
-            policy_epoch: "epoch-2026-12".to_string(),
-            vuln_db_epoch: "kev-2026-12-01".to_string(),
+            policy_epoch: policy_epoch.clone(),
+            vuln_db_epoch: "kev-stale-prior".to_string(),
             produced_at_unix_s: now.saturating_sub(3600),
             valid_until_unix_s: now.saturating_add(3600),
         },
         &CacheAssuranceRequest {
             caller_tier: CacheTrustTier::ProtectedRw,
             caller_tenant: "ckodex".to_string(),
-            current_policy_epoch: "epoch-2026-12".to_string(),
-            current_vuln_db_epoch: "kev-2026-12-25".to_string(),
+            current_policy_epoch: policy_epoch,
+            current_vuln_db_epoch: vuln_db_epoch,
             now_unix_s: now,
             require_clean_room_repro: false,
         },
@@ -614,26 +735,32 @@ pub fn run_dogfood_lifecycle_ci(
         }]
     }))
     .map_err(|e| format!("serialize tg root: {e}"))?;
-    let tg_mac_key = b"ckodex-lifecycle-ci-hmac-sha384-time-guard-key-1";
-    let tg_now = UtcTimestamp::from_second(now.min(2_000_000_000) as i64)
-        .map_err(|e| format!("invalid tg now: {e:?}"))?;
+    let mut tg_mac_key = [0u8; 48];
+    aws_lc_rs::rand::fill(&mut tg_mac_key)
+        .map_err(|_| "CSPRNG failed generating ephemeral time-guard HMAC key".to_string())?;
+    let mut tg_nonce = [0u8; 16];
+    aws_lc_rs::rand::fill(&mut tg_nonce)
+        .map_err(|_| "CSPRNG failed generating ephemeral time-guard nonce".to_string())?;
+    let now_i64 = i64::try_from(now).map_err(|_| "system clock overflowed i64".to_string())?;
+    let tg_now =
+        UtcTimestamp::from_second(now_i64).map_err(|e| format!("invalid tg now: {e:?}"))?;
     let tg_earlier = UtcTimestamp::from_second(tg_now.as_second() - 10)
         .map_err(|e| format!("invalid tg earlier: {e:?}"))?;
     let tg_clock = ClockGuard::new(tg_now);
     let tg_replay = ReplayCache::with_max_entries(16);
     let tg_verifier = Cnsa2TimestampVerifier {
         trusted_root_bytes: &tg_root,
-        mac_key: Some(tg_mac_key),
+        mac_key: Some(&tg_mac_key),
         clock: &tg_clock,
         replay: &tg_replay,
     };
     let tg_env = sign_timestamp_envelope(
         &tg_signer,
-        Some(tg_mac_key),
+        Some(&tg_mac_key),
         b"spiffe://ckodex.internal/ci/signer/time-guard",
         b"dogfood-ci",
         tg_now,
-        [0x19; 16],
+        tg_nonce,
     )
     .map_err(|e| format!("sign tg env: {e}"))?;
     tg_verifier
@@ -653,10 +780,10 @@ pub fn run_dogfood_lifecycle_ci(
         actual: format!("{replay_res:?}"),
         passed: replay_res == Err(TimeSecurityError::Rejected),
     });
-    let mut tg_snap = to_authenticated_snapshot(&tg_replay, tg_mac_key)
+    let mut tg_snap = to_authenticated_snapshot(&tg_replay, &tg_mac_key)
         .map_err(|e| format!("encode tg snapshot: {e}"))?;
     tg_snap[0] ^= 0x01;
-    let snap_res = from_authenticated_snapshot(&tg_snap, tg_mac_key).err();
+    let snap_res = from_authenticated_snapshot(&tg_snap, &tg_mac_key).err();
     drills.push(NegativeDrillResult {
         drill_id: "TIME-TAMPER-SNAPSHOT-HMAC".to_string(),
         expected: "Some(AuthenticationFailed)".to_string(),
@@ -880,8 +1007,7 @@ mod tests {
             .join("../..")
             .canonicalize()
             .unwrap();
-        let out_dir =
-            std::env::temp_dir().join(format!("ckx-dogfood-lifecycle-{}", std::process::id()));
+        let out_dir = crate::unique_temp_dir("ckx-dogfood-lifecycle");
         let _ = fs::remove_dir_all(&out_dir);
 
         let rep = run_dogfood_lifecycle_ci(&LifecycleCiConfig {

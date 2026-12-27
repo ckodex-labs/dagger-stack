@@ -11,9 +11,8 @@
     --surface: #EFE8DC;
     --surface-2: #E8DFD0;
     --ink: #211B14;
-    --tone: #6E6457;
+    --tone: #63594D;
     --line: #CFC5B4;
-    --rust: #B4532A;
     --violet: #6D28D9;
     --red: #B91C1C;
     --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
@@ -26,7 +25,6 @@
     --ink: #EAE5DA;
     --tone: #BFB7A8;
     --line: #2E3D56;
-    --rust: #FFA078;
     --violet: #BEACFE;
     --red: #FE9D9A;
   }
@@ -37,7 +35,6 @@
     --ink: #FFFFFF;
     --tone: #E5E5E5;
     --line: #FFFFFF;
-    --rust: #FFD700;
     --violet: #D8B4FE;
     --red: #FF6B6B;
   }
@@ -50,7 +47,6 @@
       --ink: CanvasText;
       --tone: CanvasText;
       --line: ButtonText;
-      --rust: Highlight;
       --violet: CanvasText;
       --red: CanvasText;
     }
@@ -110,9 +106,6 @@
     stroke-width: 4px;
     stroke-linejoin: round;
   }
-  .ck-sealed {
-    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
-  }
   @media (max-width: 980px) {
     .canvas {
       width: 100%;
@@ -157,11 +150,11 @@
 
     <line x1="456" y1="26" x2="456" y2="68" stroke="var(--line)" stroke-width="1"/>
     <text x="474" y="40" font-size="12" font-weight="600" fill="var(--ink)">Formal proofs</text>
-    <text x="474" y="59" font-size="11" fill="var(--tone)">Lean 4 37/37, Z3 10/10, 9 pinned</text>
+    <text x="474" y="59" font-size="11" fill="var(--tone)">Lean 4 56/56, Z3 12/12, 10 pinned</text>
 
     <line x1="704" y1="26" x2="704" y2="68" stroke="var(--line)" stroke-width="1"/>
     <text x="722" y="40" font-size="12" font-weight="600" fill="var(--ink)">OPA/Rego policy</text>
-    <text x="722" y="59" font-size="11" fill="var(--tone)">19/19 tests, CNSA 2.0</text>
+    <text x="722" y="59" font-size="11" fill="var(--tone)">27/27 tests, CNSA 2.0</text>
 
     <!-- Downward attested normative constraint arrows (ink shaft + violet head) -->
     <line x1="160" y1="80" x2="160" y2="108" stroke="var(--ink)" stroke-width="1.2" stroke-dasharray="3 3" marker-end="url(#arr-attested)"/>
@@ -230,7 +223,7 @@
     <text x="312" y="272" font-size="11" fill="var(--tone)">OpenSSL 3.5+</text>
 
     <line x1="408" y1="255" x2="408" y2="278" stroke="var(--line)" stroke-width="1"/>
-    <text x="614" y="272" text-anchor="end" font-size="11" fill="var(--violet)" textLength="196" lengthAdjust="spacingAndGlyphs">◆ TLS 1.3 · ML-KEM-1024 · ML-DSA-87</text>
+    <text x="614" y="272" text-anchor="end" font-size="11" fill="var(--violet)">◆ TLS 1.3 · ML-KEM-1024 · ML-DSA-87</text>
 
     <!-- Z2 -> Z3 attested mTLS arrow -->
     <line x1="254" y1="288" x2="254" y2="322" stroke="var(--ink)" stroke-width="1.4" marker-end="url(#arr-attested)"/>

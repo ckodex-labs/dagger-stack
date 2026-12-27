@@ -13,7 +13,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // CacheSharingMode defines how mounted CacheVolume instances are shared across execs.
@@ -40,6 +39,7 @@ type ContainerWithMountedCacheOpts struct {
 type gqlStep struct {
 	name    string
 	args    []string
+	sharing CacheSharingMode
 	depArg  string
 	depDir  *Directory
 	depFile *File
@@ -56,6 +56,9 @@ func renderBalancedChain(steps []gqlStep, resolvedArgs []string, leaf string) st
 		out.WriteString(st.name)
 		var args []string
 		args = append(args, st.args...)
+		if st.sharing != "" {
+			args = append(args, fmt.Sprintf("sharing:%s", st.sharing))
+		}
 		if st.depArg != "" && resolvedArgs[i] != "" {
 			args = append(args, fmt.Sprintf("%s:%s", st.depArg, gqlStr(resolvedArgs[i])))
 		}
@@ -77,6 +80,14 @@ func renderBalancedChain(steps []gqlStep, resolvedArgs []string, leaf string) st
 func resolveSteps(ctx context.Context, steps []gqlStep) ([]string, error) {
 	resolved := make([]string, len(steps))
 	for i, st := range steps {
+		switch st.sharing {
+		case "", CacheSharingModeShared, CacheSharingModePrivate, CacheSharingModeLocked:
+		default:
+			return nil, fmt.Errorf("invalid CacheSharingMode %q (must be SHARED, PRIVATE, or LOCKED)", st.sharing)
+		}
+		if st.depArg != "" && st.depDir == nil && st.depFile == nil && st.depVol == nil {
+			return nil, fmt.Errorf("nil dependency passed for GraphQL argument %q on step %q", st.depArg, st.name)
+		}
 		switch {
 		case st.depDir != nil:
 			id, err := st.depDir.ID(ctx)
@@ -135,7 +146,11 @@ func Connect() *Client {
 		endpoint: endpoint,
 		authHdr:  authHdr,
 		hasToken: hasToken,
-		httpCli:  &http.Client{Timeout: 60 * time.Second},
+		httpCli: &http.Client{
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
 }
 
@@ -161,6 +176,8 @@ type gqlEnvelope struct {
 	} `json:"errors"`
 }
 
+const maxResponseBytes = 16 * 1024 * 1024
+
 func (c *Client) execQuery(ctx context.Context, query string) (json.RawMessage, error) {
 	if c.endpoint == "" {
 		return nil, fmt.Errorf("DAGGER_SESSION_PORT is not set; run under dagger api with-session")
@@ -183,11 +200,14 @@ func (c *Client) execQuery(ctx context.Context, query string) (json.RawMessage, 
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode >= 400 {
+	if len(body) > maxResponseBytes {
+		return nil, fmt.Errorf("dagger engine response exceeded %d bytes", maxResponseBytes)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("dagger engine HTTP %d: %s", resp.StatusCode, string(body))
 	}
 	var env gqlEnvelope
@@ -437,10 +457,10 @@ func (c *Container) WithMountedCache(path string, cache *CacheVolume, opts ...Co
 			name: "withMountedCache",
 			args: []string{
 				fmt.Sprintf("path:%s", gqlStr(path)),
-				fmt.Sprintf("sharing:%s", sharing),
 			},
-			depArg: "cache",
-			depVol: cache,
+			sharing: sharing,
+			depArg:  "cache",
+			depVol:  cache,
 		}),
 	}
 }
@@ -480,6 +500,9 @@ func (c *Container) Directory(path string) *Directory {
 
 // Stdout executes the built query chain and returns stdout.
 func (c *Container) Stdout(ctx context.Context) (string, error) {
+	if c == nil || c.client == nil {
+		return "", fmt.Errorf("nil Container receiver")
+	}
 	resolved, err := resolveSteps(ctx, c.steps)
 	if err != nil {
 		return "", err

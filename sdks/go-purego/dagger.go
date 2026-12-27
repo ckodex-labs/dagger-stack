@@ -5,9 +5,11 @@ package gopurego
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -233,7 +235,8 @@ type Event struct {
 
 // LibDagger holds registered purego bindings for one loaded C11 ABI shared library.
 type LibDagger struct {
-	handle uintptr
+	mu     sync.RWMutex
+	handle atomic.Uintptr
 
 	fnAbiVersion        func() uint32
 	fnInit              func(opts *DaggerInitOptions, errOut *uintptr) int32
@@ -269,6 +272,15 @@ type LibDagger struct {
 	fnErrorFree         func(err uintptr)
 }
 
+func registerSym(fptr any, handle uintptr, name string) error {
+	sym, err := lookupSymbol(handle, name)
+	if err != nil {
+		return fmt.Errorf("dlsym %s: %w", name, err)
+	}
+	purego.RegisterFunc(fptr, sym)
+	return nil
+}
+
 // Open dynamically loads a C11 ABI shared library (`liblibdagger_ffi` or `libdagger_zig`)
 // without CGo via purego.
 func Open(libPath string) (*LibDagger, error) {
@@ -276,40 +288,66 @@ func Open(libPath string) (*LibDagger, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dlopen %s: %w", libPath, err)
 	}
-	l := &LibDagger{handle: h}
-	purego.RegisterLibFunc(&l.fnAbiVersion, h, "dagger_abi_version")
-	purego.RegisterLibFunc(&l.fnInit, h, "dagger_init")
-	purego.RegisterLibFunc(&l.fnFipsStatus, h, "dagger_fips_status")
-	purego.RegisterLibFunc(&l.fnClientOpen, h, "dagger_client_open")
-	purego.RegisterLibFunc(&l.fnClientClose, h, "dagger_client_close")
-	purego.RegisterLibFunc(&l.fnClientPollFD, h, "dagger_client_poll_fd")
-	purego.RegisterLibFunc(&l.fnClientDrainEvents, h, "dagger_client_drain_events")
-	purego.RegisterLibFunc(&l.fnClientSetSecret, h, "dagger_client_set_secret")
-	purego.RegisterLibFunc(&l.fnQbNew, h, "dagger_query_builder_new")
-	purego.RegisterLibFunc(&l.fnQbSelect, h, "dagger_query_builder_select")
-	purego.RegisterLibFunc(&l.fnQbArgStr, h, "dagger_query_builder_arg_str")
-	purego.RegisterLibFunc(&l.fnQbBuild, h, "dagger_query_builder_build")
-	purego.RegisterLibFunc(&l.fnQbFree, h, "dagger_query_builder_free")
-	purego.RegisterLibFunc(&l.fnExecGraphQL, h, "dagger_execute_graphql")
-	purego.RegisterLibFunc(&l.fnEvalAsync, h, "dagger_eval_async")
-	purego.RegisterLibFunc(&l.fnCancelNew, h, "dagger_cancel_token_new")
-	purego.RegisterLibFunc(&l.fnCancelCancel, h, "dagger_cancel_token_cancel")
-	purego.RegisterLibFunc(&l.fnCancelFree, h, "dagger_cancel_token_free")
-	purego.RegisterLibFunc(&l.fnVerifyArtifact, h, "dagger_verify_artifact")
-	purego.RegisterLibFunc(&l.fnScopeBoot, h, "dagger_scope_boot")
-	purego.RegisterLibFunc(&l.fnScopeDerive, h, "dagger_scope_derive")
-	purego.RegisterLibFunc(&l.fnScopeCancel, h, "dagger_scope_cancel")
-	purego.RegisterLibFunc(&l.fnScopeHeartbeat, h, "dagger_scope_heartbeat")
-	purego.RegisterLibFunc(&l.fnScopeStatus, h, "dagger_scope_status")
-	purego.RegisterLibFunc(&l.fnScopeExportObs, h, "dagger_scope_export_observability")
-	purego.RegisterLibFunc(&l.fnExecGraphQLScoped, h, "dagger_execute_graphql_scoped")
-	purego.RegisterLibFunc(&l.fnScopeShutdown, h, "dagger_scope_shutdown")
-	purego.RegisterLibFunc(&l.fnScopeFree, h, "dagger_scope_free")
-	purego.RegisterLibFunc(&l.fnHandleRelease, h, "dagger_handle_release")
-	purego.RegisterLibFunc(&l.fnBytesFree, h, "dagger_bytes_free")
-	purego.RegisterLibFunc(&l.fnErrorMessage, h, "dagger_error_message")
-	purego.RegisterLibFunc(&l.fnErrorFree, h, "dagger_error_free")
+	l := &LibDagger{}
+	syms := []struct {
+		fptr any
+		name string
+	}{
+		{&l.fnAbiVersion, "dagger_abi_version"},
+		{&l.fnInit, "dagger_init"},
+		{&l.fnFipsStatus, "dagger_fips_status"},
+		{&l.fnClientOpen, "dagger_client_open"},
+		{&l.fnClientClose, "dagger_client_close"},
+		{&l.fnClientPollFD, "dagger_client_poll_fd"},
+		{&l.fnClientDrainEvents, "dagger_client_drain_events"},
+		{&l.fnClientSetSecret, "dagger_client_set_secret"},
+		{&l.fnQbNew, "dagger_query_builder_new"},
+		{&l.fnQbSelect, "dagger_query_builder_select"},
+		{&l.fnQbArgStr, "dagger_query_builder_arg_str"},
+		{&l.fnQbBuild, "dagger_query_builder_build"},
+		{&l.fnQbFree, "dagger_query_builder_free"},
+		{&l.fnExecGraphQL, "dagger_execute_graphql"},
+		{&l.fnEvalAsync, "dagger_eval_async"},
+		{&l.fnCancelNew, "dagger_cancel_token_new"},
+		{&l.fnCancelCancel, "dagger_cancel_token_cancel"},
+		{&l.fnCancelFree, "dagger_cancel_token_free"},
+		{&l.fnVerifyArtifact, "dagger_verify_artifact"},
+		{&l.fnScopeBoot, "dagger_scope_boot"},
+		{&l.fnScopeDerive, "dagger_scope_derive"},
+		{&l.fnScopeCancel, "dagger_scope_cancel"},
+		{&l.fnScopeHeartbeat, "dagger_scope_heartbeat"},
+		{&l.fnScopeStatus, "dagger_scope_status"},
+		{&l.fnScopeExportObs, "dagger_scope_export_observability"},
+		{&l.fnExecGraphQLScoped, "dagger_execute_graphql_scoped"},
+		{&l.fnScopeShutdown, "dagger_scope_shutdown"},
+		{&l.fnScopeFree, "dagger_scope_free"},
+		{&l.fnHandleRelease, "dagger_handle_release"},
+		{&l.fnBytesFree, "dagger_bytes_free"},
+		{&l.fnErrorMessage, "dagger_error_message"},
+		{&l.fnErrorFree, "dagger_error_free"},
+	}
+	for _, s := range syms {
+		if err := registerSym(s.fptr, h, s.name); err != nil {
+			_ = closeLibrary(h)
+			return nil, fmt.Errorf("load %s: %w", libPath, err)
+		}
+	}
+	l.handle.Store(h)
 	return l, nil
+}
+
+// Close unloads the underlying shared library handle exactly once.
+func (l *LibDagger) Close() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	h := l.handle.Swap(0)
+	l.mu.Unlock()
+	if h == 0 {
+		return nil
+	}
+	return closeLibrary(h)
 }
 
 func cStrChecked(s, field string) ([]byte, *byte, error) {
@@ -324,18 +362,27 @@ func cStrChecked(s, field string) ([]byte, *byte, error) {
 	return b, &b[0], nil
 }
 
+const maxCStringBytes = 1 << 20 // 1 MiB safety bound for NUL-terminated C strings.
+
 // goStringFromCStr safely copies a NUL-terminated C string returned across C ABI.
 func goStringFromCStr(ptr *byte) string {
 	if ptr == nil {
 		return ""
 	}
-	var out []byte
-	for i := uintptr(0); i < 4096; i++ {
-		ch := *(*byte)(unsafe.Add(unsafe.Pointer(ptr), i))
-		if ch == 0 {
+	n := uintptr(0)
+	for n < maxCStringBytes {
+		if *(*byte)(unsafe.Add(unsafe.Pointer(ptr), n)) == 0 {
 			break
 		}
-		out = append(out, ch)
+		n++
+	}
+	if n == 0 {
+		return ""
+	}
+	out := make([]byte, int(n))
+	copy(out, unsafe.Slice(ptr, int(n)))
+	if n == maxCStringBytes {
+		return string(out) + "...[truncated]"
 	}
 	return string(out)
 }
@@ -344,20 +391,35 @@ func errHandleClosed() error {
 	return &AbiError{Status: StatusErrInvalidArg, Message: "handle closed"}
 }
 
-func copyAndFreeBytes(l *LibDagger, db *DaggerBytes) []byte {
-	if db == nil {
-		return nil
+func copyBytesChecked(data *byte, length uintptr) ([]byte, error) {
+	if data == nil || length == 0 {
+		return nil, nil
 	}
-	defer l.fnBytesFree(db)
-	if db.Data == nil || db.Len == 0 {
-		return nil
+	if length > uintptr(math.MaxInt) {
+		return nil, &AbiError{
+			Status:  StatusErrInternal,
+			Message: fmt.Sprintf("C ABI buffer length %d exceeds math.MaxInt", length),
+		}
 	}
-	out := make([]byte, int(db.Len))
-	copy(out, unsafe.Slice(db.Data, int(db.Len)))
-	return out
+	n := int(length)
+	out := make([]byte, n)
+	copy(out, unsafe.Slice(data, n))
+	return out, nil
 }
 
-func (l *LibDagger) checkErr(code int32, errPtr uintptr) error {
+func copyAndFreeBytesChecked(l *LibDagger, db *DaggerBytes) ([]byte, error) {
+	if db == nil {
+		return nil, nil
+	}
+	defer func() {
+		l.fnBytesFree(db)
+		db.Data = nil
+		db.Len = 0
+	}()
+	return copyBytesChecked(db.Data, db.Len)
+}
+
+func (l *LibDagger) checkErrLocked(code int32, errPtr uintptr) error {
 	st := Status(code)
 	if st == StatusOK {
 		if errPtr != 0 {
@@ -375,10 +437,26 @@ func (l *LibDagger) checkErr(code int32, errPtr uintptr) error {
 }
 
 func (l *LibDagger) ABIVersion() uint32 {
+	if l == nil {
+		return 0
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.handle.Load() == 0 {
+		return 0
+	}
 	return l.fnAbiVersion()
 }
 
 func (l *LibDagger) Init(profile CryptoProfile, requireFipsPost, simulatePostFailure bool, trustedRootPath string) error {
+	if l == nil {
+		return errHandleClosed()
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.handle.Load() == 0 {
+		return errHandleClosed()
+	}
 	var rootBuf []byte
 	var rootPtr *byte
 	if trustedRootPath != "" {
@@ -399,14 +477,22 @@ func (l *LibDagger) Init(profile CryptoProfile, requireFipsPost, simulatePostFai
 	var errPtr uintptr
 	rc := l.fnInit(&opts, &errPtr)
 	runtime.KeepAlive(rootBuf)
-	return l.checkErr(rc, errPtr)
+	return l.checkErrLocked(rc, errPtr)
 }
 
 func (l *LibDagger) FipsStatus() (FipsInfo, error) {
+	if l == nil {
+		return FipsInfo{}, errHandleClosed()
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.handle.Load() == 0 {
+		return FipsInfo{}, errHandleClosed()
+	}
 	var raw DaggerFipsInfo
 	var errPtr uintptr
 	rc := l.fnFipsStatus(&raw, &errPtr)
-	if err := l.checkErr(rc, errPtr); err != nil {
+	if err := l.checkErrLocked(rc, errPtr); err != nil {
 		return FipsInfo{}, err
 	}
 	return FipsInfo{
@@ -424,6 +510,14 @@ type Client struct {
 }
 
 func (l *LibDagger) OpenClient(engineURI string) (*Client, error) {
+	if l == nil {
+		return nil, errHandleClosed()
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.handle.Load() == 0 {
+		return nil, errHandleClosed()
+	}
 	uriBuf, uriPtr, err := cStrChecked(engineURI, "engineURI")
 	if err != nil {
 		return nil, err
@@ -438,7 +532,7 @@ func (l *LibDagger) OpenClient(engineURI string) (*Client, error) {
 	var errPtr uintptr
 	rc := l.fnClientOpen(&opts, &cli, &errPtr)
 	runtime.KeepAlive(uriBuf)
-	if err := l.checkErr(rc, errPtr); err != nil {
+	if err := l.checkErrLocked(rc, errPtr); err != nil {
 		return nil, err
 	}
 	return &Client{lib: l, raw: cli}, nil
@@ -453,7 +547,11 @@ func (c *Client) Close() {
 	c.raw = 0
 	c.mu.Unlock()
 	if raw != 0 {
-		c.lib.fnClientClose(raw)
+		c.lib.mu.RLock()
+		if c.lib.handle.Load() != 0 {
+			c.lib.fnClientClose(raw)
+		}
+		c.lib.mu.RUnlock()
 	}
 }
 
@@ -466,7 +564,49 @@ func (c *Client) PollFD() int {
 	if c.raw == 0 {
 		return -1
 	}
+	c.lib.mu.RLock()
+	defer c.lib.mu.RUnlock()
+	if c.lib.handle.Load() == 0 {
+		return -1
+	}
 	return int(c.lib.fnClientPollFD(c.raw))
+}
+
+// SecretHandle wraps an opaque dagger_handle_t returned by SetSecretHandle.
+type SecretHandle struct {
+	mu  sync.Mutex
+	lib *LibDagger
+	raw uintptr
+}
+
+func (h *SecretHandle) Raw() uintptr {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.raw
+}
+
+func (h *SecretHandle) Close() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	raw := h.raw
+	h.raw = 0
+	h.mu.Unlock()
+	if raw != 0 {
+		h.lib.ReleaseHandle(raw)
+	}
+}
+
+func (c *Client) SetSecretHandle(providerURI, cacheKey string, plaintext []byte) (*SecretHandle, error) {
+	raw, err := c.SetSecret(providerURI, cacheKey, plaintext)
+	if err != nil {
+		return nil, err
+	}
+	return &SecretHandle{lib: c.lib, raw: raw}, nil
 }
 
 func (c *Client) SetSecret(providerURI, cacheKey string, plaintext []byte) (uintptr, error) {
@@ -476,6 +616,11 @@ func (c *Client) SetSecret(providerURI, cacheKey string, plaintext []byte) (uint
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.raw == 0 {
+		return 0, errHandleClosed()
+	}
+	c.lib.mu.RLock()
+	defer c.lib.mu.RUnlock()
+	if c.lib.handle.Load() == 0 {
 		return 0, errHandleClosed()
 	}
 	uriBuf, uriPtr, err := cStrChecked(providerURI, "providerURI")
@@ -512,7 +657,7 @@ func (c *Client) SetSecret(providerURI, cacheKey string, plaintext []byte) (uint
 	runtime.KeepAlive(uriBuf)
 	runtime.KeepAlive(keyBuf)
 	runtime.KeepAlive(ptBuf)
-	if err := c.lib.checkErr(rc, errPtr); err != nil {
+	if err := c.lib.checkErrLocked(rc, errPtr); err != nil {
 		if handle != 0 {
 			c.lib.fnHandleRelease(handle)
 		}
@@ -522,7 +667,12 @@ func (c *Client) SetSecret(providerURI, cacheKey string, plaintext []byte) (uint
 }
 
 func (l *LibDagger) ReleaseHandle(h uintptr) {
-	if l != nil && h != 0 {
+	if l == nil || h == 0 {
+		return
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.handle.Load() != 0 {
 		l.fnHandleRelease(h)
 	}
 }
@@ -551,21 +701,21 @@ func (c *Client) ExecuteGraphQL(query string, cancel *CancelToken) ([]byte, erro
 		}
 		tokPtr = cancel.raw
 	}
+	c.lib.mu.RLock()
+	defer c.lib.mu.RUnlock()
+	if c.lib.handle.Load() == 0 {
+		return nil, errHandleClosed()
+	}
 	var out DaggerBytes
 	var errPtr uintptr
 	defer c.lib.fnBytesFree(&out)
 	rc := c.lib.fnExecGraphQL(c.raw, qPtr, uintptr(len(qBytes)), tokPtr, &out, &errPtr)
 	runtime.KeepAlive(qBytes)
 	runtime.KeepAlive(cancel)
-	if err := c.lib.checkErr(rc, errPtr); err != nil {
+	if err := c.lib.checkErrLocked(rc, errPtr); err != nil {
 		return nil, err
 	}
-	if out.Data == nil || out.Len == 0 {
-		return nil, nil
-	}
-	res := make([]byte, int(out.Len))
-	copy(res, unsafe.Slice(out.Data, int(out.Len)))
-	return res, nil
+	return copyBytesChecked(out.Data, out.Len)
 }
 
 // EvalAsyncNoCallback submits an async GraphQL evaluation with zero C-to-Go callbacks;
@@ -594,11 +744,16 @@ func (c *Client) EvalAsyncNoCallback(query string, cancel *CancelToken) error {
 		}
 		tokPtr = cancel.raw
 	}
+	c.lib.mu.RLock()
+	defer c.lib.mu.RUnlock()
+	if c.lib.handle.Load() == 0 {
+		return errHandleClosed()
+	}
 	var errPtr uintptr
 	rc := c.lib.fnEvalAsync(c.raw, qPtr, uintptr(len(qBytes)), tokPtr, 0, 0, 0, &errPtr)
 	runtime.KeepAlive(qBytes)
 	runtime.KeepAlive(cancel)
-	return c.lib.checkErr(rc, errPtr)
+	return c.lib.checkErrLocked(rc, errPtr)
 }
 
 func (c *Client) DrainEvents(maxEvents int) ([]Event, error) {
@@ -611,13 +766,22 @@ func (c *Client) DrainEvents(maxEvents int) ([]Event, error) {
 		return nil, errHandleClosed()
 	}
 	if maxEvents <= 0 {
-		return nil, nil
+		return nil, &AbiError{
+			Status:  StatusErrInvalidArg,
+			Message: fmt.Sprintf("maxEvents must be > 0, got %d", maxEvents),
+		}
+	}
+	c.lib.mu.RLock()
+	defer c.lib.mu.RUnlock()
+	if c.lib.handle.Load() == 0 {
+		return nil, errHandleClosed()
 	}
 	buf := make([]DaggerEvent, maxEvents)
 	defer func() {
 		for i := range buf {
 			if buf[i].Payload.Data != nil {
 				c.lib.fnBytesFree(&buf[i].Payload)
+				buf[i].Payload = DaggerBytes{}
 			}
 		}
 	}()
@@ -625,13 +789,22 @@ func (c *Client) DrainEvents(maxEvents int) ([]Event, error) {
 	var errPtr uintptr
 	rc := c.lib.fnClientDrainEvents(c.raw, &buf[0], uintptr(maxEvents), &count, &errPtr)
 	runtime.KeepAlive(buf)
-	if err := c.lib.checkErr(rc, errPtr); err != nil {
+	if err := c.lib.checkErrLocked(rc, errPtr); err != nil {
 		return nil, err
+	}
+	if count > uintptr(maxEvents) {
+		return nil, &AbiError{
+			Status:  StatusErrInternal,
+			Message: fmt.Sprintf("dagger_client_drain_events returned count %d > maxEvents %d", count, maxEvents),
+		}
 	}
 	n := int(count)
 	out := make([]Event, 0, n)
 	for i := 0; i < n; i++ {
-		payload := copyAndFreeBytes(c.lib, &buf[i].Payload)
+		payload, err := copyAndFreeBytesChecked(c.lib, &buf[i].Payload)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, Event{
 			RequestID: buf[i].RequestID,
 			Status:    Status(buf[i].Status),
@@ -648,6 +821,11 @@ func (c *Client) VerifyArtifact(digestRef, bundlePath, trustedRootPath string, r
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.raw == 0 {
+		return errHandleClosed()
+	}
+	c.lib.mu.RLock()
+	defer c.lib.mu.RUnlock()
+	if c.lib.handle.Load() == 0 {
 		return errHandleClosed()
 	}
 	refBuf, refPtr, err := cStrChecked(digestRef, "digestRef")
@@ -675,7 +853,7 @@ func (c *Client) VerifyArtifact(digestRef, bundlePath, trustedRootPath string, r
 	runtime.KeepAlive(refBuf)
 	runtime.KeepAlive(bunBuf)
 	runtime.KeepAlive(rootBuf)
-	return c.lib.checkErr(rc, errPtr)
+	return c.lib.checkErrLocked(rc, errPtr)
 }
 
 type QueryBuilder struct {
@@ -685,10 +863,18 @@ type QueryBuilder struct {
 }
 
 func (l *LibDagger) NewQueryBuilder() (*QueryBuilder, error) {
+	if l == nil {
+		return nil, errHandleClosed()
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.handle.Load() == 0 {
+		return nil, errHandleClosed()
+	}
 	var raw uintptr
 	var errPtr uintptr
 	rc := l.fnQbNew(&raw, &errPtr)
-	if err := l.checkErr(rc, errPtr); err != nil {
+	if err := l.checkErrLocked(rc, errPtr); err != nil {
 		return nil, err
 	}
 	return &QueryBuilder{lib: l, raw: raw}, nil
@@ -703,6 +889,11 @@ func (qb *QueryBuilder) Select(field string) error {
 	if qb.raw == 0 {
 		return errHandleClosed()
 	}
+	qb.lib.mu.RLock()
+	defer qb.lib.mu.RUnlock()
+	if qb.lib.handle.Load() == 0 {
+		return errHandleClosed()
+	}
 	fBuf, fPtr, err := cStrChecked(field, "field")
 	if err != nil {
 		return err
@@ -710,7 +901,7 @@ func (qb *QueryBuilder) Select(field string) error {
 	var errPtr uintptr
 	rc := qb.lib.fnQbSelect(qb.raw, fPtr, &errPtr)
 	runtime.KeepAlive(fBuf)
-	return qb.lib.checkErr(rc, errPtr)
+	return qb.lib.checkErrLocked(rc, errPtr)
 }
 
 func (qb *QueryBuilder) ArgStr(name, value string) error {
@@ -720,6 +911,11 @@ func (qb *QueryBuilder) ArgStr(name, value string) error {
 	qb.mu.Lock()
 	defer qb.mu.Unlock()
 	if qb.raw == 0 {
+		return errHandleClosed()
+	}
+	qb.lib.mu.RLock()
+	defer qb.lib.mu.RUnlock()
+	if qb.lib.handle.Load() == 0 {
 		return errHandleClosed()
 	}
 	nBuf, nPtr, err := cStrChecked(name, "name")
@@ -734,7 +930,7 @@ func (qb *QueryBuilder) ArgStr(name, value string) error {
 	rc := qb.lib.fnQbArgStr(qb.raw, nPtr, vPtr, &errPtr)
 	runtime.KeepAlive(nBuf)
 	runtime.KeepAlive(vBuf)
-	return qb.lib.checkErr(rc, errPtr)
+	return qb.lib.checkErrLocked(rc, errPtr)
 }
 
 func (qb *QueryBuilder) Build() (string, error) {
@@ -746,18 +942,22 @@ func (qb *QueryBuilder) Build() (string, error) {
 	if qb.raw == 0 {
 		return "", errHandleClosed()
 	}
+	qb.lib.mu.RLock()
+	defer qb.lib.mu.RUnlock()
+	if qb.lib.handle.Load() == 0 {
+		return "", errHandleClosed()
+	}
 	var out DaggerBytes
 	var errPtr uintptr
 	defer qb.lib.fnBytesFree(&out)
 	rc := qb.lib.fnQbBuild(qb.raw, &out, &errPtr)
-	if err := qb.lib.checkErr(rc, errPtr); err != nil {
+	if err := qb.lib.checkErrLocked(rc, errPtr); err != nil {
 		return "", err
 	}
-	if out.Data == nil || out.Len == 0 {
-		return "", nil
+	res, err := copyBytesChecked(out.Data, out.Len)
+	if err != nil {
+		return "", err
 	}
-	res := make([]byte, int(out.Len))
-	copy(res, unsafe.Slice(out.Data, int(out.Len)))
 	return string(res), nil
 }
 
@@ -770,7 +970,11 @@ func (qb *QueryBuilder) Close() {
 	qb.raw = 0
 	qb.mu.Unlock()
 	if raw != 0 {
-		qb.lib.fnQbFree(raw)
+		qb.lib.mu.RLock()
+		if qb.lib.handle.Load() != 0 {
+			qb.lib.fnQbFree(raw)
+		}
+		qb.lib.mu.RUnlock()
 	}
 }
 
@@ -781,10 +985,18 @@ type CancelToken struct {
 }
 
 func (l *LibDagger) NewCancelToken() (*CancelToken, error) {
+	if l == nil {
+		return nil, errHandleClosed()
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.handle.Load() == 0 {
+		return nil, errHandleClosed()
+	}
 	var raw uintptr
 	var errPtr uintptr
 	rc := l.fnCancelNew(&raw, &errPtr)
-	if err := l.checkErr(rc, errPtr); err != nil {
+	if err := l.checkErrLocked(rc, errPtr); err != nil {
 		return nil, err
 	}
 	return &CancelToken{lib: l, raw: raw}, nil
@@ -797,7 +1009,11 @@ func (t *CancelToken) Cancel() {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	if t.raw != 0 {
-		t.lib.fnCancelCancel(t.raw)
+		t.lib.mu.RLock()
+		if t.lib.handle.Load() != 0 {
+			t.lib.fnCancelCancel(t.raw)
+		}
+		t.lib.mu.RUnlock()
 	}
 }
 
@@ -810,8 +1026,33 @@ func (t *CancelToken) Close() {
 	t.raw = 0
 	t.mu.Unlock()
 	if raw != 0 {
-		t.lib.fnCancelFree(raw)
+		t.lib.mu.RLock()
+		if t.lib.handle.Load() != 0 {
+			t.lib.fnCancelFree(raw)
+		}
+		t.lib.mu.RUnlock()
 	}
+}
+
+// BootScopeOptions exposes all LIBDAGGER_1.1 dagger_scope_options_t fields,
+// including optional capability/policy digests and budget sub-dimensions.
+type BootScopeOptions struct {
+	LeaseID              string
+	ScopeURN             string
+	CapabilityLockSHA384 string
+	PolicyBundleSHA384   string
+	ResetEvidenceJSON    string
+	DeadlineMs           uint64
+	EvidenceDeadlineMs   uint64
+	HeartbeatIntervalMs  uint64
+	BudgetWallMs         uint64
+	BudgetOutputBytes    uint64
+	BudgetSteps          uint32
+	BudgetCheckpoints    uint32
+	BudgetBranches       uint32
+	AllowedPool          CabiPoolTier
+	LastShutdownCause    CabiCancelCause
+	AllowNetwork         bool
 }
 
 // CabiScope wraps an opaque LIBDAGGER_1.1 dagger_scope_t handle.
@@ -819,6 +1060,96 @@ type CabiScope struct {
 	mu  sync.RWMutex
 	lib *LibDagger
 	raw uintptr
+}
+
+func (l *LibDagger) BootScopeWithOptions(optsIn BootScopeOptions) (*CabiScope, []byte, error) {
+	if l == nil {
+		return nil, nil, errHandleClosed()
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.handle.Load() == 0 {
+		return nil, nil, errHandleClosed()
+	}
+	lidBuf, lidPtr, err := cStrChecked(optsIn.LeaseID, "leaseID")
+	if err != nil {
+		return nil, nil, err
+	}
+	urnBuf, urnPtr, err := cStrChecked(optsIn.ScopeURN, "scopeURN")
+	if err != nil {
+		return nil, nil, err
+	}
+	var capBuf []byte
+	var capPtr *byte
+	if optsIn.CapabilityLockSHA384 != "" {
+		capBuf, capPtr, err = cStrChecked(optsIn.CapabilityLockSHA384, "capabilityLockSHA384")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	var polBuf []byte
+	var polPtr *byte
+	if optsIn.PolicyBundleSHA384 != "" {
+		polBuf, polPtr, err = cStrChecked(optsIn.PolicyBundleSHA384, "policyBundleSHA384")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	var resetBuf []byte
+	var resetPtr *byte
+	if optsIn.ResetEvidenceJSON != "" {
+		resetBuf, resetPtr, err = cStrChecked(optsIn.ResetEvidenceJSON, "resetEvidenceJSON")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	hbInterval := optsIn.HeartbeatIntervalMs
+	if hbInterval == 0 {
+		hbInterval = 500
+	}
+	opts := DaggerScopeOptions{
+		StructSize:           unsafe.Sizeof(DaggerScopeOptions{}),
+		LeaseID:              lidPtr,
+		ScopeURN:             urnPtr,
+		CapabilityLockSha384: capPtr,
+		PolicyBundleSha384:   polPtr,
+		ResetEvidenceJSON:    resetPtr,
+		DeadlineMs:           optsIn.DeadlineMs,
+		EvidenceDeadlineMs:   optsIn.EvidenceDeadlineMs,
+		HeartbeatIntervalMs:  hbInterval,
+		BudgetWallMs:         optsIn.BudgetWallMs,
+		BudgetOutputBytes:    optsIn.BudgetOutputBytes,
+		BudgetSteps:          optsIn.BudgetSteps,
+		BudgetCheckpoints:    optsIn.BudgetCheckpoints,
+		BudgetBranches:       optsIn.BudgetBranches,
+		AllowedPool:          int32(optsIn.AllowedPool),
+		LastShutdownCause:    int32(optsIn.LastShutdownCause),
+		AllowNetwork:         optsIn.AllowNetwork,
+	}
+	var raw uintptr
+	var rcpt DaggerBytes
+	var errPtr uintptr
+	defer l.fnBytesFree(&rcpt)
+	rc := l.fnScopeBoot(&opts, &raw, &rcpt, &errPtr)
+	runtime.KeepAlive(lidBuf)
+	runtime.KeepAlive(urnBuf)
+	runtime.KeepAlive(capBuf)
+	runtime.KeepAlive(polBuf)
+	runtime.KeepAlive(resetBuf)
+	rcptBytes, copyErr := copyBytesChecked(rcpt.Data, rcpt.Len)
+	if err := l.checkErrLocked(rc, errPtr); err != nil {
+		if raw != 0 {
+			l.fnScopeFree(raw)
+		}
+		return nil, rcptBytes, err
+	}
+	if copyErr != nil {
+		if raw != 0 {
+			l.fnScopeFree(raw)
+		}
+		return nil, nil, copyErr
+	}
+	return &CabiScope{lib: l, raw: raw}, rcptBytes, nil
 }
 
 func (l *LibDagger) BootScope(
@@ -831,27 +1162,10 @@ func (l *LibDagger) BootScope(
 	resetEvidenceJSON string,
 	allowNetwork bool,
 ) (*CabiScope, []byte, error) {
-	lidBuf, lidPtr, err := cStrChecked(leaseID, "leaseID")
-	if err != nil {
-		return nil, nil, err
-	}
-	urnBuf, urnPtr, err := cStrChecked(scopeURN, "scopeURN")
-	if err != nil {
-		return nil, nil, err
-	}
-	var resetBuf []byte
-	var resetPtr *byte
-	if resetEvidenceJSON != "" {
-		resetBuf, resetPtr, err = cStrChecked(resetEvidenceJSON, "resetEvidenceJSON")
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	opts := DaggerScopeOptions{
-		StructSize:          unsafe.Sizeof(DaggerScopeOptions{}),
-		LeaseID:             lidPtr,
-		ScopeURN:            urnPtr,
-		ResetEvidenceJSON:   resetPtr,
+	return l.BootScopeWithOptions(BootScopeOptions{
+		LeaseID:             leaseID,
+		ScopeURN:            scopeURN,
+		ResetEvidenceJSON:   resetEvidenceJSON,
 		DeadlineMs:          deadlineMs,
 		EvidenceDeadlineMs:  evidenceDeadlineMs,
 		HeartbeatIntervalMs: 500,
@@ -860,27 +1174,10 @@ func (l *LibDagger) BootScope(
 		BudgetSteps:         budgetSteps,
 		BudgetCheckpoints:   4,
 		BudgetBranches:      2,
-		AllowedPool:         int32(allowedPool),
-		LastShutdownCause:   int32(lastShutdownCause),
+		AllowedPool:         allowedPool,
+		LastShutdownCause:   lastShutdownCause,
 		AllowNetwork:        allowNetwork,
-	}
-	var raw uintptr
-	var rcpt DaggerBytes
-	var errPtr uintptr
-	defer l.fnBytesFree(&rcpt)
-	rc := l.fnScopeBoot(&opts, &raw, &rcpt, &errPtr)
-	runtime.KeepAlive(lidBuf)
-	runtime.KeepAlive(urnBuf)
-	runtime.KeepAlive(resetBuf)
-	var rcptBytes []byte
-	if rcpt.Data != nil && rcpt.Len > 0 {
-		rcptBytes = make([]byte, int(rcpt.Len))
-		copy(rcptBytes, unsafe.Slice(rcpt.Data, int(rcpt.Len)))
-	}
-	if err := l.checkErr(rc, errPtr); err != nil {
-		return nil, rcptBytes, err
-	}
-	return &CabiScope{lib: l, raw: raw}, rcptBytes, nil
+	})
 }
 
 func (s *CabiScope) Derive(
@@ -897,6 +1194,11 @@ func (s *CabiScope) Derive(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.raw == 0 {
+		return nil, errHandleClosed()
+	}
+	s.lib.mu.RLock()
+	defer s.lib.mu.RUnlock()
+	if s.lib.handle.Load() == 0 {
 		return nil, errHandleClosed()
 	}
 	cidBuf, cidPtr, err := cStrChecked(childLeaseID, "childLeaseID")
@@ -926,7 +1228,7 @@ func (s *CabiScope) Derive(
 	rc := s.lib.fnScopeDerive(s.raw, &opts, &child, &errPtr)
 	runtime.KeepAlive(cidBuf)
 	runtime.KeepAlive(curnBuf)
-	if err := s.lib.checkErr(rc, errPtr); err != nil {
+	if err := s.lib.checkErrLocked(rc, errPtr); err != nil {
 		return nil, err
 	}
 	return &CabiScope{lib: s.lib, raw: child}, nil
@@ -941,6 +1243,11 @@ func (s *CabiScope) Cancel(cause CabiCancelCause, level CabiCancelLevel, detail 
 	if s.raw == 0 {
 		return errHandleClosed()
 	}
+	s.lib.mu.RLock()
+	defer s.lib.mu.RUnlock()
+	if s.lib.handle.Load() == 0 {
+		return errHandleClosed()
+	}
 	detBuf, detPtr, err := cStrChecked(detail, "detail")
 	if err != nil {
 		return err
@@ -948,7 +1255,7 @@ func (s *CabiScope) Cancel(cause CabiCancelCause, level CabiCancelLevel, detail 
 	var errPtr uintptr
 	rc := s.lib.fnScopeCancel(s.raw, int32(cause), int32(level), detPtr, &errPtr)
 	runtime.KeepAlive(detBuf)
-	return s.lib.checkErr(rc, errPtr)
+	return s.lib.checkErrLocked(rc, errPtr)
 }
 
 func (s *CabiScope) Heartbeat(acked, remoteRevoked bool) error {
@@ -960,9 +1267,14 @@ func (s *CabiScope) Heartbeat(acked, remoteRevoked bool) error {
 	if s.raw == 0 {
 		return errHandleClosed()
 	}
+	s.lib.mu.RLock()
+	defer s.lib.mu.RUnlock()
+	if s.lib.handle.Load() == 0 {
+		return errHandleClosed()
+	}
 	var errPtr uintptr
 	rc := s.lib.fnScopeHeartbeat(s.raw, acked, remoteRevoked, &errPtr)
-	return s.lib.checkErr(rc, errPtr)
+	return s.lib.checkErrLocked(rc, errPtr)
 }
 
 func (s *CabiScope) Status() (DaggerScopeStatus, error) {
@@ -974,10 +1286,15 @@ func (s *CabiScope) Status() (DaggerScopeStatus, error) {
 	if s.raw == 0 {
 		return DaggerScopeStatus{}, errHandleClosed()
 	}
+	s.lib.mu.RLock()
+	defer s.lib.mu.RUnlock()
+	if s.lib.handle.Load() == 0 {
+		return DaggerScopeStatus{}, errHandleClosed()
+	}
 	var st DaggerScopeStatus
 	var errPtr uintptr
 	rc := s.lib.fnScopeStatus(s.raw, &st, &errPtr)
-	if err := s.lib.checkErr(rc, errPtr); err != nil {
+	if err := s.lib.checkErrLocked(rc, errPtr); err != nil {
 		return st, err
 	}
 	return st, nil
@@ -992,19 +1309,19 @@ func (s *CabiScope) ExportObservability() ([]byte, error) {
 	if s.raw == 0 {
 		return nil, errHandleClosed()
 	}
+	s.lib.mu.RLock()
+	defer s.lib.mu.RUnlock()
+	if s.lib.handle.Load() == 0 {
+		return nil, errHandleClosed()
+	}
 	var out DaggerBytes
 	var errPtr uintptr
 	defer s.lib.fnBytesFree(&out)
 	rc := s.lib.fnScopeExportObs(s.raw, &out, &errPtr)
-	if err := s.lib.checkErr(rc, errPtr); err != nil {
+	if err := s.lib.checkErrLocked(rc, errPtr); err != nil {
 		return nil, err
 	}
-	if out.Data == nil || out.Len == 0 {
-		return nil, nil
-	}
-	res := make([]byte, int(out.Len))
-	copy(res, unsafe.Slice(out.Data, int(out.Len)))
-	return res, nil
+	return copyBytesChecked(out.Data, out.Len)
 }
 
 func (c *Client) ExecuteGraphQLCabiScoped(scope *CabiScope, query string) ([]byte, []byte, error) {
@@ -1021,6 +1338,11 @@ func (c *Client) ExecuteGraphQLCabiScoped(scope *CabiScope, query string) ([]byt
 	if scope.raw == 0 {
 		return nil, nil, errHandleClosed()
 	}
+	c.lib.mu.RLock()
+	defer c.lib.mu.RUnlock()
+	if c.lib.handle.Load() == 0 {
+		return nil, nil, errHandleClosed()
+	}
 	qBuf, qPtr, err := cStrChecked(query, "query")
 	if err != nil {
 		return nil, nil, err
@@ -1033,18 +1355,16 @@ func (c *Client) ExecuteGraphQLCabiScoped(scope *CabiScope, query string) ([]byt
 	rc := c.lib.fnExecGraphQLScoped(c.raw, scope.raw, qPtr, uintptr(len(query)), &resp, &cancelRcpt, &errPtr)
 	runtime.KeepAlive(qBuf)
 	runtime.KeepAlive(scope)
-	var respBytes []byte
-	if resp.Data != nil && resp.Len > 0 {
-		respBytes = make([]byte, int(resp.Len))
-		copy(respBytes, unsafe.Slice(resp.Data, int(resp.Len)))
-	}
-	var rcptBytes []byte
-	if cancelRcpt.Data != nil && cancelRcpt.Len > 0 {
-		rcptBytes = make([]byte, int(cancelRcpt.Len))
-		copy(rcptBytes, unsafe.Slice(cancelRcpt.Data, int(cancelRcpt.Len)))
-	}
-	if err := c.lib.checkErr(rc, errPtr); err != nil {
+	respBytes, respErr := copyBytesChecked(resp.Data, resp.Len)
+	rcptBytes, rcptErr := copyBytesChecked(cancelRcpt.Data, cancelRcpt.Len)
+	if err := c.lib.checkErrLocked(rc, errPtr); err != nil {
 		return nil, rcptBytes, err
+	}
+	if respErr != nil {
+		return nil, rcptBytes, respErr
+	}
+	if rcptErr != nil {
+		return respBytes, nil, rcptErr
 	}
 	return respBytes, rcptBytes, nil
 }
@@ -1058,18 +1378,22 @@ func (s *CabiScope) Shutdown(opts DaggerScopeShutdownOptions) ([]byte, error) {
 	if s.raw == 0 {
 		return nil, errHandleClosed()
 	}
+	s.lib.mu.RLock()
+	defer s.lib.mu.RUnlock()
+	if s.lib.handle.Load() == 0 {
+		return nil, errHandleClosed()
+	}
 	opts.StructSize = unsafe.Sizeof(DaggerScopeShutdownOptions{})
 	var rcpt DaggerBytes
 	var errPtr uintptr
 	defer s.lib.fnBytesFree(&rcpt)
 	rc := s.lib.fnScopeShutdown(s.raw, &opts, &rcpt, &errPtr)
-	var rcptBytes []byte
-	if rcpt.Data != nil && rcpt.Len > 0 {
-		rcptBytes = make([]byte, int(rcpt.Len))
-		copy(rcptBytes, unsafe.Slice(rcpt.Data, int(rcpt.Len)))
-	}
-	if err := s.lib.checkErr(rc, errPtr); err != nil {
+	rcptBytes, copyErr := copyBytesChecked(rcpt.Data, rcpt.Len)
+	if err := s.lib.checkErrLocked(rc, errPtr); err != nil {
 		return rcptBytes, err
+	}
+	if copyErr != nil {
+		return nil, copyErr
 	}
 	return rcptBytes, nil
 }
@@ -1083,6 +1407,10 @@ func (s *CabiScope) Close() {
 	s.raw = 0
 	s.mu.Unlock()
 	if raw != 0 {
-		s.lib.fnScopeFree(raw)
+		s.lib.mu.RLock()
+		if s.lib.handle.Load() != 0 {
+			s.lib.fnScopeFree(raw)
+		}
+		s.lib.mu.RUnlock()
 	}
 }

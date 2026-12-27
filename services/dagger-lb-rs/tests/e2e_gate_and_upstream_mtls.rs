@@ -188,7 +188,14 @@ impl Drop for GateMtlsPki {
 }
 
 fn setup_pki() -> GateMtlsPki {
-    let dir = std::env::temp_dir().join(format!("dagger-lb-gate-mtls-{}", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "dagger-lb-gate-mtls-{}-{nanos}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
@@ -291,9 +298,12 @@ fn send_mtls_request(
 }
 
 fn gate_ledger_count(gate_addr: SocketAddr) -> usize {
-    let mut s = TcpStream::connect(gate_addr).unwrap();
+    let mut s = TcpStream::connect_timeout(&gate_addr, Duration::from_secs(2)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    s.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
     s.write_all(b"GET /v1/ledger/root HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
         .unwrap();
+    s.flush().unwrap();
     let mut raw = String::new();
     s.read_to_string(&mut raw).unwrap();
     let (_, body) = raw.split_once("\r\n\r\n").unwrap();

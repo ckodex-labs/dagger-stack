@@ -1,0 +1,168 @@
+{
+  "assessment-plan": {
+    "uuid": "d5df840e-a584-5d81-8f04-3628bb2eb833",
+    "metadata": {
+      "title": "dagger-stack Assessment Plan",
+      "last-modified": "2026-12-27T05:03:09Z",
+      "version": "1.0.0-rc.2",
+      "oscal-version": "1.2.3",
+      "roles": [
+        {
+          "id": "system-owner",
+          "title": "System Owner"
+        },
+        {
+          "id": "assessor",
+          "title": "Automated Governance Assessor"
+        },
+        {
+          "id": "author",
+          "title": "Engineering Team"
+        }
+      ],
+      "parties": [
+        {
+          "uuid": "13895df2-3da3-565c-9e6d-d8a79ae06420",
+          "type": "organization",
+          "name": "CKODEX Engineering",
+          "email-addresses": [
+            "security@ckodex.dev"
+          ]
+        }
+      ]
+    },
+    "import-ssp": {
+      "href": "./system-security-plan.json"
+    },
+    "reviewed-controls": {
+      "description": "Baseline supply-chain and integrity controls.",
+      "control-selections": [
+        {
+          "description": "CKODEX baseline assessed control set",
+          "include-controls": [
+            {
+              "control-id": "cm-3"
+            },
+            {
+              "control-id": "sa-11"
+            },
+            {
+              "control-id": "sa-15"
+            },
+            {
+              "control-id": "si-7"
+            },
+            {
+              "control-id": "sc-13"
+            },
+            {
+              "control-id": "ac-4"
+            }
+          ]
+        }
+      ]
+    },
+    "assessment-assets": {
+      "components": [
+        {
+          "uuid": "05c0847c-b6cc-57b6-895f-c284e4c84a4f",
+          "type": "software",
+          "title": "syft",
+          "description": "CycloneDX 1.7 SBOM generator.",
+          "status": {
+            "state": "operational"
+          }
+        },
+        {
+          "uuid": "486b15d6-8496-5247-9d4b-342bd70b9aa8",
+          "type": "software",
+          "title": "transparency (ML-DSA-87)",
+          "description": "FIPS 204 ML-DSA-87 CycloneDX JSF signer and verifier.",
+          "status": {
+            "state": "operational"
+          }
+        },
+        {
+          "uuid": "1a1da8d7-1693-514f-942f-6edfa502f483",
+          "type": "software",
+          "title": "sbom-tools 0.5.0",
+          "description": "SBOM quality grader, compliance validator, and OSCAL 1.2.3 emitter.",
+          "status": {
+            "state": "operational"
+          }
+        }
+      ]
+    },
+    "tasks": [
+      {
+        "uuid": "38abd644-c8e9-52de-920b-abda3f421d59",
+        "type": "action",
+        "title": "Generate CycloneDX 1.7 SBOM with syft and grade with sbom-tools 0.5.0",
+        "description": "Fail closed on SPDX, CycloneDX < 1.7, missing syft provenance, low grade, or stale/invalid OSCAL 1.2.3 artifacts."
+      }
+    ],
+    "back-matter": {
+      "resources": [
+        {
+          "uuid": "8e698c7f-08ba-5bb3-aed9-ffabf0981437",
+          "title": "dagger-stack CycloneDX 1.7 SBOM (syft, ML-DSA-87 signed)",
+          "description": "Authoritative syft-generated CycloneDX 1.7 SBOM signed with FIPS 204 ML-DSA-87 (JSF) and validated/graded with sbom-tools 0.5.0.",
+          "props": [
+            {
+              "name": "generator",
+              "value": "syft"
+            },
+            {
+              "name": "bom-format",
+              "value": "CycloneDX"
+            },
+            {
+              "name": "spec-version",
+              "value": "1.7"
+            },
+            {
+              "name": "sbom-tools-version",
+              "value": "0.5.0"
+            },
+            {
+              "name": "signature-algorithm",
+              "value": "ML-DSA-87"
+            },
+            {
+              "name": "signature-key-id",
+              "value": "sha384:460bd955e0af62284060b89ce316cd2a9770125407942014cfaac50b3e8a7416db03cd464c93ea8025a8e7c557b994ad"
+            },
+            {
+              "name": "component-count",
+              "value": "173"
+            },
+            {
+              "name": "quality-score",
+              "value": "93.78"
+            },
+            {
+              "name": "quality-grade",
+              "value": "A"
+            }
+          ],
+          "rlinks": [
+            {
+              "href": "../sbom/dagger-stack.cdx.json",
+              "media-type": "application/vnd.cyclonedx+json",
+              "hashes": [
+                {
+                  "algorithm": "SHA-384",
+                  "value": "cffb7187f14f31d69a0ece172c7bb40893fe25057339b73ae27e015fccdfd7d89107d7ff9e8ea558771645ab6c554751"
+                },
+                {
+                  "algorithm": "SHA-256",
+                  "value": "5ca45d3fc7f9e658684bf0feb551b1c48c4004bd71f162dde02bf64cddcd0a5e"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

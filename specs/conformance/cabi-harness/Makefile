@@ -1,5 +1,5 @@
 CC ?= cc
-CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -I../../abi
+CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -Wshadow -I../../abi
 
 RUST_CARGO_TOML := ../../../client-core/rust/Cargo.toml
 RUST_TARGET_DIR := ../../../client-core/rust/target-cabi

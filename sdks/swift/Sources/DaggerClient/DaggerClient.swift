@@ -81,11 +81,24 @@ public enum DaggerError: Swift.Error, Sendable, Equatable, CustomStringConvertib
     case libraryLoadFailed(String)
     case symbolNotFound(String)
     case abiError(code: Int32, message: String)
+    case abiErrorWithReceipt(code: Int32, message: String, receiptJSON: String)
     case ioError(String)
+    case circuitOpen
 
     public var statusCode: Int32? {
-        if case let .abiError(code, _) = self {
+        switch self {
+        case let .abiError(code, _):
             return code
+        case let .abiErrorWithReceipt(code, _, _):
+            return code
+        default:
+            return nil
+        }
+    }
+
+    public var receiptJSON: String? {
+        if case let .abiErrorWithReceipt(_, _, receipt) = self {
+            return receipt
         }
         return nil
     }
@@ -95,7 +108,9 @@ public enum DaggerError: Swift.Error, Sendable, Equatable, CustomStringConvertib
         case .libraryLoadFailed(let m): return "libraryLoadFailed(\(m))"
         case .symbolNotFound(let s): return "symbolNotFound(\(s))"
         case .abiError(let c, let m): return "abiError(\(c): \(m))"
+        case .abiErrorWithReceipt(let c, let m, let r): return "abiErrorWithReceipt(\(c): \(m), receiptBytes=\(r.utf8.count))"
         case .ioError(let m): return "ioError(\(m))"
+        case .circuitOpen: return "circuitOpen"
         }
     }
 }
@@ -399,7 +414,7 @@ public final class LibDagger: @unchecked Sendable {
         dlclose(dlHandle)
     }
 
-    fileprivate func checkStatus(_ status: dagger_status_t, _ errPtr: OpaquePointer?) throws {
+    fileprivate func extractError(_ status: dagger_status_t, _ errPtr: OpaquePointer?, receiptJSON: String? = nil) -> DaggerError? {
         let code = Int32(status.rawValue)
         guard code == DaggerStatusCode.ok.rawValue else {
             defer {
@@ -411,10 +426,20 @@ public final class LibDagger: @unchecked Sendable {
             } else {
                 msg = "dagger C ABI error code \(code)"
             }
-            throw DaggerError.abiError(code: code, message: msg)
+            if let receiptJSON, !receiptJSON.isEmpty {
+                return .abiErrorWithReceipt(code: code, message: msg, receiptJSON: receiptJSON)
+            }
+            return .abiError(code: code, message: msg)
         }
         if let e = errPtr {
             fnErrorFree(e)
+        }
+        return nil
+    }
+
+    fileprivate func checkStatus(_ status: dagger_status_t, _ errPtr: OpaquePointer?, receiptJSON: String? = nil) throws {
+        if let err = extractError(status, errPtr, receiptJSON: receiptJSON) {
+            throw err
         }
     }
 
@@ -448,7 +473,12 @@ public final class LibDagger: @unchecked Sendable {
         var errPtr: OpaquePointer? = nil
         let status = fnFipsStatus(&info, &errPtr)
         try checkStatus(status, errPtr)
-        let profile = CryptoProfile(rawValue: Int32(info.active_profile.rawValue)) ?? .cnsa2Strict
+        guard let profile = CryptoProfile(rawValue: Int32(info.active_profile.rawValue)) else {
+            throw DaggerError.abiError(
+                code: DaggerStatusCode.internal.rawValue,
+                message: "unknown dagger_crypto_profile_t raw value: \(info.active_profile.rawValue)"
+            )
+        }
         let modName = info.module_name.map { String(cString: $0) } ?? ""
         return FipsInfo(
             fipsVersion: info.fips_version,
@@ -621,6 +651,10 @@ public final class QueryBuilder: @unchecked Sendable {
 private final class EvalAsyncState: @unchecked Sendable {
     private let lock = NSLock()
     private var resumed = false
+    private var didComplete = false
+    private var callReturned = false
+    private var released = false
+    private var pendingCallbackError: DaggerError?
     let lib: LibDagger
     private let continuation: CheckedContinuation<String, Swift.Error>
     private let onLog: (@Sendable (String) -> Void)?
@@ -639,14 +673,109 @@ private final class EvalAsyncState: @unchecked Sendable {
         onLog?(line)
     }
 
-    func finish(with result: Result<String, Swift.Error>) {
+    /// Returns true if the caller must release the retained `EvalAsyncState` reference.
+    func finishFromCallback(result: Result<String, Swift.Error>) -> Bool {
+        let shouldResume: Bool
+        let releaseNow: Bool
         lock.lock()
-        let shouldResume = !resumed
-        resumed = true
+        didComplete = true
+        if !resumed {
+            resumed = true
+            shouldResume = true
+        } else {
+            shouldResume = false
+        }
+        releaseNow = callReturned && !released
+        if releaseNow {
+            released = true
+        }
         lock.unlock()
         if shouldResume {
             continuation.resume(with: result)
         }
+        return releaseNow
+    }
+
+    /// Handles a callback error with `err == NULL`: if `dagger_eval_async` is still
+    /// on the stack, defer resuming so `err_out` can supply the exact error message.
+    /// Returns true if the caller must release the retained `EvalAsyncState` reference.
+    func finishFromCallbackWithoutErrorPtr(code: Int32) -> Bool {
+        let fallback = DaggerError.abiError(code: code, message: "async eval failed (code=\(code))")
+        var resumeError: DaggerError?
+        let releaseNow: Bool
+        lock.lock()
+        didComplete = true
+        if callReturned {
+            if !resumed {
+                resumed = true
+                resumeError = fallback
+            }
+            releaseNow = !released
+            if releaseNow {
+                released = true
+            }
+        } else {
+            pendingCallbackError = fallback
+            releaseNow = false
+        }
+        lock.unlock()
+        if let resumeError {
+            continuation.resume(throwing: resumeError)
+        }
+        return releaseNow
+    }
+
+    /// Called after `dagger_eval_async` returns. Preserves `err_out` error details
+    /// even when the synchronous callback passed `err == NULL`.
+    /// Returns true if the caller must release the retained `EvalAsyncState` reference.
+    func finishAfterCallReturned(statusCode: Int32, callError: DaggerError?) -> Bool {
+        var resumeError: DaggerError?
+        let releaseNow: Bool
+        lock.lock()
+        callReturned = true
+        if let callError, !resumed {
+            resumed = true
+            resumeError = callError
+        } else if statusCode != DaggerStatusCode.ok.rawValue, !resumed {
+            resumed = true
+            resumeError = pendingCallbackError ?? .abiError(code: statusCode, message: "async eval failed (code=\(statusCode))")
+        } else if let pendingCallbackError, !resumed {
+            resumed = true
+            resumeError = pendingCallbackError
+        }
+        releaseNow = !released && (didComplete || statusCode != DaggerStatusCode.ok.rawValue)
+        if releaseNow {
+            released = true
+        }
+        lock.unlock()
+        if let resumeError {
+            continuation.resume(throwing: resumeError)
+        }
+        return releaseNow
+    }
+
+    /// Fails closed if the Swift wrapper aborts before invoking the C ABI function.
+    /// Returns true if the caller must release the retained `EvalAsyncState` reference.
+    func failBeforeCall(error: Swift.Error) -> Bool {
+        let shouldResume: Bool
+        let releaseNow: Bool
+        lock.lock()
+        callReturned = true
+        if !resumed {
+            resumed = true
+            shouldResume = true
+        } else {
+            shouldResume = false
+        }
+        releaseNow = !released
+        if releaseNow {
+            released = true
+        }
+        lock.unlock()
+        if shouldResume {
+            continuation.resume(throwing: error)
+        }
+        return releaseNow
     }
 }
 
@@ -657,8 +786,10 @@ private func evalCompleteTrampoline(
     _ err: OpaquePointer?
 ) {
     guard let userdata else { return }
-    let state = Unmanaged<EvalAsyncState>.fromOpaque(userdata).takeUnretainedValue()
+    let unmanaged = Unmanaged<EvalAsyncState>.fromOpaque(userdata)
+    let state = unmanaged.takeUnretainedValue()
     let code = Int32(status.rawValue)
+    let shouldRelease: Bool
     if code == DaggerStatusCode.ok.rawValue {
         let payload: String
         if let ptr = result.data, result.len > 0 {
@@ -666,15 +797,15 @@ private func evalCompleteTrampoline(
         } else {
             payload = ""
         }
-        state.finish(with: .success(payload))
+        shouldRelease = state.finishFromCallback(result: .success(payload))
+    } else if let err, let cstr = state.lib.fnErrorMessage(err) {
+        let message = String(cString: cstr)
+        shouldRelease = state.finishFromCallback(result: .failure(DaggerError.abiError(code: code, message: message)))
     } else {
-        let message: String
-        if let err, let cstr = state.lib.fnErrorMessage(err) {
-            message = String(cString: cstr)
-        } else {
-            message = "async eval failed (code=\(code))"
-        }
-        state.finish(with: .failure(DaggerError.abiError(code: code, message: message)))
+        shouldRelease = state.finishFromCallbackWithoutErrorPtr(code: code)
+    }
+    if shouldRelease {
+        unmanaged.release()
     }
 }
 
@@ -691,12 +822,11 @@ private func evalLogTrampoline(
 
 public final class DaggerClient: @unchecked Sendable {
     public let lib: LibDagger
-    private let lock = NSLock()
-    private var handle: OpaquePointer?
+    private let box: HandleBorrowBox
 
     fileprivate init(lib: LibDagger, handle: OpaquePointer) {
         self.lib = lib
-        self.handle = handle
+        self.box = HandleBorrowBox(handle: handle)
     }
 
     deinit {
@@ -704,49 +834,41 @@ public final class DaggerClient: @unchecked Sendable {
     }
 
     public func close() {
-        lock.lock()
-        let h = handle
-        handle = nil
-        lock.unlock()
-        if let h {
+        if let h = box.takeForClose() {
             lib.fnClientClose(h)
         }
     }
 
     public var pollFD: Int32 {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let h = handle else { return -1 }
-        return lib.fnClientPollFD(h)
+        (try? box.borrow { h in lib.fnClientPollFD(h) }) ?? -1
     }
 
     public func executeGraphQL(_ query: String, cancelToken: CancelToken? = nil) throws -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let h = handle else { throw handleClosedError() }
-        var resp = dagger_bytes_t()
-        var errPtr: OpaquePointer? = nil
-        defer { lib.fnBytesFree(&resp) }
-        let queryBytes = Array(query.utf8)
-        let status: dagger_status_t
-        if let cancelToken {
-            status = try cancelToken.withHandle { tokH in
-                queryBytes.withUnsafeBytes { rawBuf in
+        try box.borrow { h in
+            var resp = dagger_bytes_t()
+            var errPtr: OpaquePointer? = nil
+            defer { lib.fnBytesFree(&resp) }
+            let queryBytes = Array(query.utf8)
+            let status: dagger_status_t
+            if let cancelToken {
+                status = try cancelToken.withHandle { tokH in
+                    queryBytes.withUnsafeBytes { rawBuf in
+                        let ptr = rawBuf.bindMemory(to: CChar.self).baseAddress
+                        return lib.fnExecuteGraphQL(h, ptr, queryBytes.count, tokH, &resp, &errPtr)
+                    }
+                }
+            } else {
+                status = queryBytes.withUnsafeBytes { rawBuf in
                     let ptr = rawBuf.bindMemory(to: CChar.self).baseAddress
-                    return lib.fnExecuteGraphQL(h, ptr, queryBytes.count, tokH, &resp, &errPtr)
+                    return lib.fnExecuteGraphQL(h, ptr, queryBytes.count, nil, &resp, &errPtr)
                 }
             }
-        } else {
-            status = queryBytes.withUnsafeBytes { rawBuf in
-                let ptr = rawBuf.bindMemory(to: CChar.self).baseAddress
-                return lib.fnExecuteGraphQL(h, ptr, queryBytes.count, nil, &resp, &errPtr)
+            try lib.checkStatus(status, errPtr)
+            guard let ptr = resp.data, resp.len > 0 else {
+                return ""
             }
+            return String(decoding: Data(bytes: ptr, count: resp.len), as: UTF8.self)
         }
-        try lib.checkStatus(status, errPtr)
-        guard let ptr = resp.data, resp.len > 0 else {
-            return ""
-        }
-        return String(decoding: Data(bytes: ptr, count: resp.len), as: UTF8.self)
     }
 
     public func evalAsync(
@@ -758,37 +880,43 @@ public final class DaggerClient: @unchecked Sendable {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let state = EvalAsyncState(lib: self.lib, continuation: continuation, onLog: onLog)
-                DispatchQueue.global(qos: .userInitiated).async { [self, state, query, token] in
-                    self.lock.lock()
-                    guard let h = self.handle else {
-                        self.lock.unlock()
-                        state.finish(with: .failure(handleClosedError()))
-                        return
-                    }
-                    defer { self.lock.unlock() }
-                    let ud = Unmanaged.passUnretained(state).toOpaque()
+                let retained = Unmanaged.passRetained(state)
+                DispatchQueue.global(qos: .userInitiated).async { [self, state, retained, query, token] in
+                    let ud = retained.toOpaque()
+                    var invokedFFI = false
                     var errPtr: OpaquePointer? = nil
                     let queryBytes = Array(query.utf8)
                     do {
-                        let status: dagger_status_t = try token.withHandle { tokH in
-                            queryBytes.withUnsafeBytes { rawBuf in
-                                let ptr = rawBuf.bindMemory(to: CChar.self).baseAddress
-                                return self.lib.fnEvalAsync(
-                                    h,
-                                    ptr,
-                                    queryBytes.count,
-                                    tokH,
-                                    evalCompleteTrampoline,
-                                    evalLogTrampoline,
-                                    ud,
-                                    &errPtr
-                                )
+                        let status: dagger_status_t = try self.box.borrow { h in
+                            try token.withHandle { tokH in
+                                queryBytes.withUnsafeBytes { rawBuf in
+                                    let ptr = rawBuf.bindMemory(to: CChar.self).baseAddress
+                                    invokedFFI = true
+                                    return self.lib.fnEvalAsync(
+                                        h,
+                                        ptr,
+                                        queryBytes.count,
+                                        tokH,
+                                        evalCompleteTrampoline,
+                                        evalLogTrampoline,
+                                        ud,
+                                        &errPtr
+                                    )
+                                }
                             }
                         }
-                        try self.lib.checkStatus(status, errPtr)
-                        state.finish(with: .success(""))
+                        let callErr = self.lib.extractError(status, errPtr)
+                        if state.finishAfterCallReturned(statusCode: Int32(status.rawValue), callError: callErr) {
+                            retained.release()
+                        }
                     } catch {
-                        state.finish(with: .failure(error))
+                        if invokedFFI {
+                            if state.finishAfterCallReturned(statusCode: DaggerStatusCode.internal.rawValue, callError: error as? DaggerError) {
+                                retained.release()
+                            }
+                        } else if state.failBeforeCall(error: error) {
+                            retained.release()
+                        }
                     }
                 }
             }
@@ -798,80 +926,93 @@ public final class DaggerClient: @unchecked Sendable {
     }
 
     public func drainEvents(maxEvents: Int = 16) throws -> [DaggerEvent] {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let h = handle else { throw handleClosedError() }
-        guard maxEvents > 0 else { return [] }
-        var buf = [dagger_event_t](repeating: dagger_event_t(), count: maxEvents)
-        defer {
-            for idx in 0..<buf.count {
-                if buf[idx].payload.data != nil {
-                    lib.fnBytesFree(&buf[idx].payload)
+        try box.borrow { h in
+            guard maxEvents > 0 else {
+                throw DaggerError.abiError(
+                    code: DaggerStatusCode.invalidArg.rawValue,
+                    message: "maxEvents must be > 0, got \(maxEvents)"
+                )
+            }
+            var buf = [dagger_event_t](repeating: dagger_event_t(), count: maxEvents)
+            defer {
+                for idx in 0..<buf.count {
+                    if buf[idx].payload.data != nil {
+                        lib.fnBytesFree(&buf[idx].payload)
+                        buf[idx].payload = dagger_bytes_t(data: nil, len: 0)
+                    }
                 }
             }
-        }
-        var count: Int = 0
-        var errPtr: OpaquePointer? = nil
-        let status = buf.withUnsafeMutableBufferPointer { ptr in
-            lib.fnClientDrainEvents(h, ptr.baseAddress, maxEvents, &count, &errPtr)
-        }
-        try lib.checkStatus(status, errPtr)
-        var events: [DaggerEvent] = []
-        events.reserveCapacity(count)
-        for idx in 0..<count {
-            let ev = buf[idx]
-            let payload: String
-            if let p = ev.payload.data, ev.payload.len > 0 {
-                payload = String(decoding: Data(bytes: p, count: ev.payload.len), as: UTF8.self)
-            } else {
-                payload = ""
+            var count: Int = 0
+            var errPtr: OpaquePointer? = nil
+            let status = buf.withUnsafeMutableBufferPointer { ptr in
+                lib.fnClientDrainEvents(h, ptr.baseAddress, maxEvents, &count, &errPtr)
             }
-            lib.fnBytesFree(&buf[idx].payload)
-            events.append(DaggerEvent(
-                requestId: ev.request_id,
-                status: Int32(ev.status.rawValue),
-                payload: payload
-            ))
+            try lib.checkStatus(status, errPtr)
+            guard count >= 0 && count <= maxEvents else {
+                throw DaggerError.abiError(
+                    code: DaggerStatusCode.internal.rawValue,
+                    message: "dagger_client_drain_events returned count \(count) outside [0, \(maxEvents)]"
+                )
+            }
+            var events: [DaggerEvent] = []
+            events.reserveCapacity(count)
+            for idx in 0..<count {
+                let ev = buf[idx]
+                let payload: String
+                if let p = ev.payload.data, ev.payload.len > 0 {
+                    payload = String(decoding: Data(bytes: p, count: ev.payload.len), as: UTF8.self)
+                } else {
+                    payload = ""
+                }
+                lib.fnBytesFree(&buf[idx].payload)
+                buf[idx].payload = dagger_bytes_t(data: nil, len: 0)
+                events.append(DaggerEvent(
+                    requestId: ev.request_id,
+                    status: Int32(ev.status.rawValue),
+                    payload: payload
+                ))
+            }
+            return events
         }
-        return events
     }
 
     public func setSecret(providerURI: String, plaintext: Data, cacheKey: String? = nil) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let h = handle else { throw handleClosedError() }
-        var secretHandle: OpaquePointer? = nil
-        var errPtr: OpaquePointer? = nil
-        defer {
-            if let sh = secretHandle {
-                lib.fnHandleRelease(sh)
-            }
-        }
-        var secretCopy = Array(plaintext)
-        defer {
-            if !secretCopy.isEmpty {
-                for i in secretCopy.indices {
-                    secretCopy[i] = 0
+        try box.borrow { h in
+            var secretHandle: OpaquePointer? = nil
+            var errPtr: OpaquePointer? = nil
+            defer {
+                if let sh = secretHandle {
+                    lib.fnHandleRelease(sh)
                 }
             }
-        }
-        let status: dagger_status_t = try withValidatedCString(providerURI, field: "providerURI") { uriC in
-            try withOptionalValidatedCString(cacheKey, field: "cacheKey") { keyC in
-                secretCopy.withUnsafeBytes { rawBuf in
-                    let bytesPtr = rawBuf.bindMemory(to: UInt8.self).baseAddress
-                    var opts = dagger_secret_options_t(
-                        struct_size: MemoryLayout<dagger_secret_options_t>.size,
-                        flags: 0,
-                        provider_uri: uriC,
-                        cache_key: keyC,
-                        plaintext: bytesPtr,
-                        plaintext_len: secretCopy.count
-                    )
-                    return lib.fnClientSetSecret(h, &opts, &secretHandle, &errPtr)
+            var secretCopy = Array(plaintext)
+            defer {
+                if !secretCopy.isEmpty {
+                    secretCopy.withUnsafeMutableBytes { rawBuf in
+                        if let base = rawBuf.baseAddress {
+                            dagger_secure_zero(base, rawBuf.count)
+                        }
+                    }
                 }
             }
+            let status: dagger_status_t = try withValidatedCString(providerURI, field: "providerURI") { uriC in
+                try withOptionalValidatedCString(cacheKey, field: "cacheKey") { keyC in
+                    secretCopy.withUnsafeBytes { rawBuf in
+                        let bytesPtr = rawBuf.bindMemory(to: UInt8.self).baseAddress
+                        var opts = dagger_secret_options_t(
+                            struct_size: MemoryLayout<dagger_secret_options_t>.size,
+                            flags: 0,
+                            provider_uri: uriC,
+                            cache_key: keyC,
+                            plaintext: bytesPtr,
+                            plaintext_len: secretCopy.count
+                        )
+                        return lib.fnClientSetSecret(h, &opts, &secretHandle, &errPtr)
+                    }
+                }
+            }
+            try lib.checkStatus(status, errPtr)
         }
-        try lib.checkStatus(status, errPtr)
     }
 
     public func verifyArtifact(
@@ -880,49 +1021,53 @@ public final class DaggerClient: @unchecked Sendable {
         trustedRootPath: String,
         requireOffline: Bool = true
     ) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let h = handle else { throw handleClosedError() }
-        var errPtr: OpaquePointer? = nil
-        let status: dagger_status_t = try withValidatedCString(digestRef, field: "digestRef") { refC in
-            try withValidatedCString(bundlePath, field: "bundlePath") { bundleC in
-                try withValidatedCString(trustedRootPath, field: "trustedRootPath") { rootC in
-                    var opts = dagger_verify_options_t(
-                        struct_size: MemoryLayout<dagger_verify_options_t>.size,
-                        flags: 0,
-                        artifact_digest_ref: refC,
-                        bundle_path: bundleC,
-                        trusted_root_path: rootC,
-                        require_offline: requireOffline
-                    )
-                    return lib.fnVerifyArtifact(h, &opts, &errPtr)
+        try box.borrow { h in
+            var errPtr: OpaquePointer? = nil
+            let status: dagger_status_t = try withValidatedCString(digestRef, field: "digestRef") { refC in
+                try withValidatedCString(bundlePath, field: "bundlePath") { bundleC in
+                    try withValidatedCString(trustedRootPath, field: "trustedRootPath") { rootC in
+                        var opts = dagger_verify_options_t(
+                            struct_size: MemoryLayout<dagger_verify_options_t>.size,
+                            flags: 0,
+                            artifact_digest_ref: refC,
+                            bundle_path: bundleC,
+                            trusted_root_path: rootC,
+                            require_offline: requireOffline
+                        )
+                        return lib.fnVerifyArtifact(h, &opts, &errPtr)
+                    }
                 }
             }
+            try lib.checkStatus(status, errPtr)
         }
-        try lib.checkStatus(status, errPtr)
     }
 
     public func executeGraphQLScoped(scope: DaggerScope, query: String) throws -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let h = handle else { throw handleClosedError() }
-        var resp = dagger_bytes_t(data: nil, len: 0)
-        var cancelRcpt = dagger_bytes_t(data: nil, len: 0)
-        var errPtr: OpaquePointer? = nil
-        defer {
-            lib.fnBytesFree(&resp)
-            lib.fnBytesFree(&cancelRcpt)
-        }
-        let qBytes = Array(query.utf8)
-        let status = try scope.withHandle { scopeH in
-            qBytes.withUnsafeBytes { rawBuf in
-                let ptr = rawBuf.bindMemory(to: CChar.self).baseAddress
-                return lib.fnExecuteGraphQLScoped(h, scopeH, ptr, qBytes.count, &resp, &cancelRcpt, &errPtr)
+        try box.borrow { h in
+            var resp = dagger_bytes_t(data: nil, len: 0)
+            var cancelRcpt = dagger_bytes_t(data: nil, len: 0)
+            var errPtr: OpaquePointer? = nil
+            defer {
+                lib.fnBytesFree(&resp)
+                lib.fnBytesFree(&cancelRcpt)
             }
+            let qBytes = Array(query.utf8)
+            let status = try scope.withHandle { scopeH in
+                qBytes.withUnsafeBytes { rawBuf in
+                    let ptr = rawBuf.bindMemory(to: CChar.self).baseAddress
+                    return lib.fnExecuteGraphQLScoped(h, scopeH, ptr, qBytes.count, &resp, &cancelRcpt, &errPtr)
+                }
+            }
+            let rcptStr: String?
+            if let rData = cancelRcpt.data, cancelRcpt.len > 0 {
+                rcptStr = String(decoding: UnsafeBufferPointer(start: rData, count: cancelRcpt.len), as: UTF8.self)
+            } else {
+                rcptStr = nil
+            }
+            try lib.checkStatus(status, errPtr, receiptJSON: rcptStr)
+            guard let data = resp.data, resp.len > 0 else { return "" }
+            return String(decoding: UnsafeBufferPointer(start: data, count: resp.len), as: UTF8.self)
         }
-        try lib.checkStatus(status, errPtr)
-        guard let data = resp.data, resp.len > 0 else { return "" }
-        return String(decoding: UnsafeBufferPointer(start: data, count: resp.len), as: UTF8.self)
     }
 }
 
@@ -957,6 +1102,8 @@ public final class DaggerScope: @unchecked Sendable {
         budgetSteps: UInt32 = 4,
         budgetWallMs: UInt64 = 2000,
         budgetOutputBytes: UInt64 = 1024,
+        budgetCheckpoints: UInt32 = 2,
+        budgetBranches: UInt32 = 1,
         allowedPool: ScopePoolTier = .isolatedPrRo,
         allowNetwork: Bool = false
     ) throws -> DaggerScope {
@@ -975,8 +1122,8 @@ public final class DaggerScope: @unchecked Sendable {
                         budget_wall_ms: budgetWallMs,
                         budget_output_bytes: budgetOutputBytes,
                         budget_steps: budgetSteps,
-                        budget_checkpoints: 2,
-                        budget_branches: 1,
+                        budget_checkpoints: budgetCheckpoints,
+                        budget_branches: budgetBranches,
                         allowed_pool: dagger_pool_tier_t(rawValue: UInt32(allowedPool.rawValue)),
                         allow_network: allowNetwork
                     )
@@ -1033,11 +1180,22 @@ public final class DaggerScope: @unchecked Sendable {
             var errPtr: OpaquePointer? = nil
             let st = lib.fnScopeStatus(h, &raw, &errPtr)
             try lib.checkStatus(st, errPtr)
+            guard
+                let phase = ScopePhase(rawValue: Int32(raw.phase.rawValue)),
+                let firstCause = ScopeCancelCause(rawValue: Int32(raw.first_cause.rawValue)),
+                let effectiveCause = ScopeCancelCause(rawValue: Int32(raw.effective_cause.rawValue)),
+                let cancelLevel = ScopeCancelLevel(rawValue: Int32(raw.cancel_level.rawValue))
+            else {
+                throw DaggerError.abiError(
+                    code: DaggerStatusCode.internal.rawValue,
+                    message: "unknown dagger_scope_status_t enum value (phase=\(raw.phase.rawValue), first=\(raw.first_cause.rawValue), effective=\(raw.effective_cause.rawValue), level=\(raw.cancel_level.rawValue))"
+                )
+            }
             return ScopeStatus(
-                phase: ScopePhase(rawValue: Int32(raw.phase.rawValue)) ?? .declared,
-                firstCause: ScopeCancelCause(rawValue: Int32(raw.first_cause.rawValue)) ?? .none,
-                effectiveCause: ScopeCancelCause(rawValue: Int32(raw.effective_cause.rawValue)) ?? .none,
-                cancelLevel: ScopeCancelLevel(rawValue: Int32(raw.cancel_level.rawValue)) ?? .soft,
+                phase: phase,
+                firstCause: firstCause,
+                effectiveCause: effectiveCause,
+                cancelLevel: cancelLevel,
                 deadlineRemainingMs: raw.deadline_remaining_ms,
                 budgetWallMsRemaining: raw.budget_wall_ms_remaining,
                 budgetOutputBytesRemaining: raw.budget_output_bytes_remaining,
@@ -1097,11 +1255,16 @@ extension LibDagger {
         scopeURN: String,
         deadlineMs: UInt64 = 5000,
         evidenceDeadlineMs: UInt64 = 500,
+        heartbeatIntervalMs: UInt64 = 500,
         budgetSteps: UInt32 = 10,
         budgetWallMs: UInt64 = 5000,
         budgetOutputBytes: UInt64 = 4096,
+        budgetCheckpoints: UInt32 = 4,
+        budgetBranches: UInt32 = 2,
         allowedPool: ScopePoolTier = .isolatedPrRo,
         lastShutdownCause: ScopeCancelCause = .none,
+        capabilityLockSha384: String? = nil,
+        policyBundleSha384: String? = nil,
         resetEvidenceJSON: String? = nil,
         allowNetwork: Bool = false
     ) throws -> (scope: DaggerScope, receiptJSON: String) {
@@ -1111,40 +1274,44 @@ extension LibDagger {
         defer { fnBytesFree(&rcpt) }
         let st = try withValidatedCString(leaseId, field: "leaseId") { lidC in
             try withValidatedCString(scopeURN, field: "scopeURN") { urnC in
-                try withOptionalValidatedCString(resetEvidenceJSON, field: "resetEvidenceJSON") { resetC in
-                    var opts = dagger_scope_options_t(
-                        struct_size: MemoryLayout<dagger_scope_options_t>.size,
-                        flags: 0,
-                        lease_id: lidC,
-                        scope_urn: urnC,
-                        capability_lock_sha384: nil,
-                        policy_bundle_sha384: nil,
-                        reset_evidence_json: resetC,
-                        deadline_ms: deadlineMs,
-                        evidence_deadline_ms: evidenceDeadlineMs,
-                        heartbeat_interval_ms: 500,
-                        budget_wall_ms: budgetWallMs,
-                        budget_output_bytes: budgetOutputBytes,
-                        budget_steps: budgetSteps,
-                        budget_checkpoints: 4,
-                        budget_branches: 2,
-                        allowed_pool: dagger_pool_tier_t(rawValue: UInt32(allowedPool.rawValue)),
-                        last_shutdown_cause: dagger_cancel_cause_t(rawValue: UInt32(lastShutdownCause.rawValue)),
-                        allow_network: allowNetwork
-                    )
-                    return fnScopeBoot(&opts, &scopePtr, &rcpt, &errPtr)
+                try withOptionalValidatedCString(capabilityLockSha384, field: "capabilityLockSha384") { capC in
+                    try withOptionalValidatedCString(policyBundleSha384, field: "policyBundleSha384") { polC in
+                        try withOptionalValidatedCString(resetEvidenceJSON, field: "resetEvidenceJSON") { resetC in
+                            var opts = dagger_scope_options_t(
+                                struct_size: MemoryLayout<dagger_scope_options_t>.size,
+                                flags: 0,
+                                lease_id: lidC,
+                                scope_urn: urnC,
+                                capability_lock_sha384: capC,
+                                policy_bundle_sha384: polC,
+                                reset_evidence_json: resetC,
+                                deadline_ms: deadlineMs,
+                                evidence_deadline_ms: evidenceDeadlineMs,
+                                heartbeat_interval_ms: heartbeatIntervalMs,
+                                budget_wall_ms: budgetWallMs,
+                                budget_output_bytes: budgetOutputBytes,
+                                budget_steps: budgetSteps,
+                                budget_checkpoints: budgetCheckpoints,
+                                budget_branches: budgetBranches,
+                                allowed_pool: dagger_pool_tier_t(rawValue: UInt32(allowedPool.rawValue)),
+                                last_shutdown_cause: dagger_cancel_cause_t(rawValue: UInt32(lastShutdownCause.rawValue)),
+                                allow_network: allowNetwork
+                            )
+                            return fnScopeBoot(&opts, &scopePtr, &rcpt, &errPtr)
+                        }
+                    }
                 }
             }
-        }
-        try checkStatus(st, errPtr)
-        guard let sp = scopePtr else {
-            throw DaggerError.abiError(code: DaggerStatusCode.internal.rawValue, message: "null scope")
         }
         let rcptStr: String
         if let data = rcpt.data, rcpt.len > 0 {
             rcptStr = String(decoding: UnsafeBufferPointer(start: data, count: rcpt.len), as: UTF8.self)
         } else {
             rcptStr = ""
+        }
+        try checkStatus(st, errPtr, receiptJSON: rcptStr.isEmpty ? nil : rcptStr)
+        guard let sp = scopePtr else {
+            throw DaggerError.abiError(code: DaggerStatusCode.internal.rawValue, message: "null scope")
         }
         return (DaggerScope(lib: self, handle: sp), rcptStr)
     }

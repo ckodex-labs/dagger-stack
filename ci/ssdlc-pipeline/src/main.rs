@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::path::PathBuf;
 use std::process;
@@ -7,37 +8,95 @@ use std::process;
 use ckx_release::lifecycle_ci::{LifecycleCiConfig, run_dogfood_lifecycle_ci};
 use ckx_release::{PipelineConfig, run_ssdlc_release_pipeline};
 
-fn run_lifecycle(args: &[String]) {
-    let mut cfg = LifecycleCiConfig::default();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--repo-root" if i + 1 < args.len() => {
-                cfg.repo_root = PathBuf::from(&args[i + 1]);
-                i += 2;
-            }
-            "--out-dir" if i + 1 < args.len() => {
-                cfg.out_dir = PathBuf::from(&args[i + 1]);
-                i += 2;
-            }
-            "--engine-uri" if i + 1 < args.len() => {
-                cfg.engine_uri = Some(args[i + 1].clone());
-                cfg.offline_loopback = false;
-                i += 2;
-            }
-            "--offline-loopback" => {
-                cfg.offline_loopback = true;
+struct CliArgs {
+    flags: BTreeSet<String>,
+    values: BTreeMap<String, String>,
+    artifacts: Vec<String>,
+}
+
+impl CliArgs {
+    fn parse(
+        args: &[String],
+        allowed_flags: &[&str],
+        allowed_values: &[&str],
+        allow_multi_artifact: bool,
+    ) -> Result<Self, String> {
+        let mut flags = BTreeSet::new();
+        let mut values = BTreeMap::new();
+        let mut artifacts = Vec::new();
+        let mut i = 0usize;
+        while i < args.len() {
+            let tok = args[i].as_str();
+            if allowed_flags.contains(&tok) {
+                flags.insert(tok.to_string());
                 i += 1;
-            }
-            "--mode" if i + 1 < args.len() => {
-                cfg.release_mode = args[i + 1].clone();
+            } else if allow_multi_artifact && tok == "--artifact" {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for flag '--artifact'".to_string())?;
+                artifacts.push(val.clone());
                 i += 2;
-            }
-            other => {
-                eprintln!("unknown lifecycle argument: {other}");
-                process::exit(2);
+            } else if allowed_values.contains(&tok) {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| format!("missing value for flag '{tok}'"))?;
+                if values.insert(tok.to_string(), val.clone()).is_some() {
+                    return Err(format!("duplicate flag '{tok}'"));
+                }
+                i += 2;
+            } else {
+                return Err(format!("unknown argument '{tok}'"));
             }
         }
+        Ok(Self {
+            flags,
+            values,
+            artifacts,
+        })
+    }
+
+    fn val(&self, key: &str) -> Option<&str> {
+        self.values.get(key).map(String::as_str)
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.flags.contains(key)
+    }
+}
+
+fn run_lifecycle(args: &[String]) {
+    let parsed = match CliArgs::parse(
+        args,
+        &["--offline-loopback"],
+        &["--repo-root", "--out-dir", "--engine-uri", "--mode"],
+        false,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("lifecycle argument error: {e}");
+            process::exit(2);
+        }
+    };
+    let mut cfg = LifecycleCiConfig::default();
+    if let Some(r) = parsed.val("--repo-root") {
+        cfg.repo_root = PathBuf::from(r);
+    }
+    if let Some(o) = parsed.val("--out-dir") {
+        cfg.out_dir = PathBuf::from(o);
+    }
+    if let Some(u) = parsed.val("--engine-uri") {
+        cfg.engine_uri = Some(u.to_string());
+        cfg.offline_loopback = false;
+    }
+    if parsed.has("--offline-loopback") {
+        if parsed.val("--engine-uri").is_some() {
+            eprintln!("lifecycle argument error: --offline-loopback conflicts with --engine-uri");
+            process::exit(2);
+        }
+        cfg.offline_loopback = true;
+    }
+    if let Some(m) = parsed.val("--mode") {
+        cfg.release_mode = m.to_string();
     }
     match run_dogfood_lifecycle_ci(&cfg) {
         Ok(rep) => {
@@ -73,7 +132,37 @@ fn main() {
         run_lifecycle(&args[2..]);
         return;
     }
-    let mut cfg = PipelineConfig::default();
+    let parsed = match CliArgs::parse(
+        &args[1..],
+        &[],
+        &[
+            "--repo-root",
+            "--out-dir",
+            "--version",
+            "--engine-uri",
+            "--mode",
+            "--signing-key-seed-file",
+        ],
+        true,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("argument error: {e}");
+            process::exit(2);
+        }
+    };
+
+    let repo_root = parsed
+        .val("--repo-root")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut cfg = match PipelineConfig::for_repo(&repo_root) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("SSDLC RELEASE CONFIG ERROR: {e}");
+            process::exit(2);
+        }
+    };
 
     if let Ok(port) = env::var("DAGGER_SESSION_PORT") {
         let trimmed = port.trim();
@@ -90,43 +179,26 @@ fn main() {
         }
     }
 
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--repo-root" if i + 1 < args.len() => {
-                cfg.repo_root = PathBuf::from(&args[i + 1]);
-                i += 2;
-            }
-            "--out-dir" if i + 1 < args.len() => {
-                cfg.out_dir = PathBuf::from(&args[i + 1]);
-                i += 2;
-            }
-            "--version" if i + 1 < args.len() => {
-                cfg.release_version = args[i + 1].clone();
-                i += 2;
-            }
-            "--engine-uri" if i + 1 < args.len() => {
-                cfg.engine_uri = args[i + 1].clone();
-                i += 2;
-            }
-            "--mode" if i + 1 < args.len() => {
-                cfg.release_mode = args[i + 1].clone();
-                i += 2;
-            }
-            "--signing-key-seed-file" if i + 1 < args.len() => {
-                cfg.signing_key_seed_file = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            "--artifact" if i + 1 < args.len() => {
-                cfg.extra_artifacts.push(args[i + 1].clone());
-                i += 2;
-            }
-            other => {
-                eprintln!("unknown argument: {other}");
-                process::exit(2);
-            }
-        }
+    if let Some(o) = parsed.val("--out-dir") {
+        cfg.out_dir = PathBuf::from(o);
     }
+    if let Some(v) = parsed.val("--version") {
+        if v.trim().is_empty() {
+            eprintln!("invalid --version: must be non-empty");
+            process::exit(2);
+        }
+        cfg.release_version = v.to_string();
+    }
+    if let Some(u) = parsed.val("--engine-uri") {
+        cfg.engine_uri = u.to_string();
+    }
+    if let Some(m) = parsed.val("--mode") {
+        cfg.release_mode = m.to_string();
+    }
+    if let Some(s) = parsed.val("--signing-key-seed-file") {
+        cfg.signing_key_seed_file = Some(PathBuf::from(s));
+    }
+    cfg.extra_artifacts = parsed.artifacts;
 
     match run_ssdlc_release_pipeline(&cfg) {
         Ok(report) => {

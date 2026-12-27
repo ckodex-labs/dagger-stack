@@ -1,46 +1,81 @@
 //! DMZ Air-Gap Staging Inventory, Image Digest Lockstep Verifier, and Atomic Promoter.
 
-use std::collections::BTreeMap;
-use std::fs;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::path::Path;
 
 use regex::Regex;
 use serde_json::{Value, json};
 
+use crate::cnsa2_audit::{DENY_BANNED_CRATES, INACTIVE_OPTIONAL_LOCKFILE_CRATES};
 use crate::{
-    CI_MODULES, RUST_WORKSPACES, ZIG_PACKAGES, copy_dir_recursive, run_cmd_checked, sha384_file,
+    CI_MODULES, RUST_WORKSPACES, ZIG_PACKAGES, copy_dir_recursive,
+    is_synthetic_digest as dom_synth, is_valid_sha256_digest, run_cmd_checked, sha384_file,
 };
 
-const BANNED_CRATES: &[&str] = &[
-    "ed25519-dalek",
-    "curve25519-dalek",
-    "x25519-dalek",
-    "p256",
-    "x-wing",
-    "libseccomp-sys",
-];
+fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("target '{}' has no parent directory", target.display()))?;
+    fs::create_dir_all(parent).map_err(|e| format!("mkdir '{}': {e}", parent.display()))?;
+    let fname = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp = parent.join(format!(".{fname}.tmp.{}", std::process::id()));
+    let write_res = (|| -> Result<(), String> {
+        let mut f = File::create(&tmp).map_err(|e| format!("create '{}': {e}", tmp.display()))?;
+        f.write_all(bytes)
+            .map_err(|e| format!("write '{}': {e}", tmp.display()))?;
+        f.flush()
+            .map_err(|e| format!("flush '{}': {e}", tmp.display()))?;
+        f.sync_all()
+            .map_err(|e| format!("sync '{}': {e}", tmp.display()))?;
+        drop(f);
+        fs::rename(&tmp, target)
+            .map_err(|e| format!("rename '{}' -> '{}': {e}", tmp.display(), target.display()))?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_res
+}
+
+fn validate_tar_gz_file(path: &Path) -> Result<(), String> {
+    let meta = fs::metadata(path).map_err(|e| format!("stat '{}': {e}", path.display()))?;
+    if meta.len() < 18 {
+        return Err(format!(
+            "tarball '{}' is empty or truncated ({} bytes)",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let mut f = File::open(path).map_err(|e| format!("open '{}': {e}", path.display()))?;
+    let mut magic = [0u8; 2];
+    f.read_exact(&mut magic)
+        .map_err(|e| format!("read magic '{}': {e}", path.display()))?;
+    if magic != [0x1f, 0x8b] {
+        return Err(format!(
+            "tarball '{}' does not have valid gzip magic header",
+            path.display()
+        ));
+    }
+    let path_str = path.to_string_lossy().into_owned();
+    let work_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    run_cmd_checked("gzip", &["-t", &path_str], work_dir, &[])?;
+    Ok(())
+}
 
 #[must_use]
 pub fn is_valid_digest(digest: &str) -> bool {
-    let Some(hex_part) = digest.strip_prefix("sha256:") else {
-        return false;
-    };
-    hex_part.len() == 64
-        && hex_part
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    is_valid_sha256_digest(digest)
 }
 
 #[must_use]
 pub fn is_synthetic_digest(digest: &str) -> bool {
-    let lower = digest.trim().to_ascii_lowercase();
-    let Some(hex_part) = lower.strip_prefix("sha256:") else {
-        return false;
-    };
-    let Some(first) = hex_part.as_bytes().first() else {
-        return false;
-    };
-    hex_part.len() == 64 && hex_part.bytes().all(|b| b == *first)
+    dom_synth(digest)
 }
 
 fn parse_cargo_lock_packages(lock_path: &Path) -> Result<Vec<(String, String, String)>, String> {
@@ -78,26 +113,38 @@ fn parse_cargo_lock_packages(lock_path: &Path) -> Result<Vec<(String, String, St
 
 pub fn build_rust_manifest(root: &Path) -> Result<Value, String> {
     let mut seen: BTreeMap<(String, String, String), Value> = BTreeMap::new();
-    let mut banned_found = 0usize;
+    let mut hard_banned = BTreeSet::new();
+    let mut inactive_optional = BTreeSet::new();
     for ws in RUST_WORKSPACES {
         let lock = root.join(ws).join("Cargo.lock");
         if !lock.exists() {
             continue;
         }
         for (name, ver, sum) in parse_cargo_lock_packages(&lock)? {
-            if BANNED_CRATES.contains(&name.as_str()) {
-                banned_found += 1;
+            if DENY_BANNED_CRATES.contains(&name.as_str()) {
+                if INACTIVE_OPTIONAL_LOCKFILE_CRATES.contains(&name.as_str()) {
+                    inactive_optional.insert(name.clone());
+                } else {
+                    hard_banned.insert(format!("{ws}:{name}@{ver}"));
+                }
             }
             let entry = json!({"name": name, "version": ver, "checksum": sum});
             seen.insert((name, ver, sum), entry);
         }
     }
+    if !hard_banned.is_empty() {
+        return Err(format!(
+            "banned crate(s) present in Rust lockfiles: {hard_banned:?}"
+        ));
+    }
     let crates: Vec<Value> = seen.into_values().collect();
+    let inactive_vec: Vec<String> = inactive_optional.into_iter().collect();
     Ok(json!({
         "schema": "ckodex.dmz.vendor-rust-manifest.v1",
         "workspaces": RUST_WORKSPACES,
-        "total_unique_crates": crates.len(),
-        "banned_cnsa2_crates_found": banned_found,
+        "total_crate_versions": crates.len(),
+        "banned_cnsa2_crates_found": 0,
+        "inactive_optional_banned_crates": inactive_vec,
         "crates": crates,
     }))
 }
@@ -198,13 +245,24 @@ pub fn generate_manifests(root: &Path) -> Result<(), String> {
             fs::create_dir_all(parent).map_err(|e| format!("mkdir '{}': {e}", parent.display()))?;
         }
         let s = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())? + "\n";
-        fs::write(&p, s).map_err(|e| format!("write '{rel}': {e}"))?;
+        atomic_write_bytes(&p, s.as_bytes())?;
     }
     println!(
         "Generated 3 DMZ vendor manifests under {}",
         root.join("third_party").display()
     );
     Ok(())
+}
+
+pub(crate) fn image_ref_needle(rel: &str, repo: &str, tag: &str, digest: &str) -> String {
+    if rel.ends_with("dagger.lock") {
+        format!("[\"{repo}:{tag}\"],\"{digest}\"")
+    } else if rel.starts_with(".github/workflows/") {
+        let repo_path = repo.split_once('/').map_or(repo, |(_, p)| p);
+        format!("/{repo_path}@{digest}")
+    } else {
+        format!("{repo}:{tag}@{digest}")
+    }
 }
 
 pub fn check_lockstep(root: &Path, strict_enclave: bool) -> Result<(), String> {
@@ -238,11 +296,7 @@ pub fn check_lockstep(root: &Path, strict_enclave: bool) -> Result<(), String> {
                 let rel = r.as_str().unwrap_or("");
                 let txt = fs::read_to_string(root.join(rel))
                     .map_err(|e| format!("read reference '{rel}' for {name}: {e}"))?;
-                let needle = if rel.ends_with("dagger.lock") {
-                    format!("[\"{repo}:{tag}\"],\"{digest}\"")
-                } else {
-                    format!("{repo}:{tag}@{digest}")
-                };
+                let needle = image_ref_needle(rel, repo, tag, digest);
                 if !txt.contains(&needle) {
                     return Err(format!(
                         "image-digests.lock.json drift for {name} in {rel} (expected {needle})"
@@ -299,6 +353,12 @@ pub fn check_lockstep(root: &Path, strict_enclave: bool) -> Result<(), String> {
         return Err(format!(
             "strict enclave release rejected: posture={posture}, placeholder_images={placeholders:?}, aws_lc_fips_pending={aws_pending}"
         ));
+    }
+    if RUST_WORKSPACES
+        .iter()
+        .all(|ws| root.join(ws).join("Cargo.toml").is_file())
+    {
+        crate::cnsa2_audit::audit_rust_graphs(root)?;
     }
     println!(
         "DMZ STAGING CHECK PASSED: staging_posture={posture}, images_verified={}, placeholder_images={}, aws_lc_fips_pending={aws_pending}",
@@ -369,22 +429,14 @@ pub fn promote_digests(root: &Path, digests_file: &Path) -> Result<(), String> {
                 let rel = r.as_str().unwrap_or("");
                 let p = root.join(rel);
                 let txt = fs::read_to_string(&p).map_err(|e| format!("read '{rel}': {e}"))?;
-                let updated = if rel.ends_with("dagger.lock") {
-                    let old_n = format!("[\"{repo}:{tag}\"],\"{old_digest}\"");
-                    let new_n = format!("[\"{repo}:{tag}\"],\"{new_digest}\"");
-                    if !txt.contains(&old_n) {
-                        return Err(format!("expected '{old_n}' in {rel}"));
-                    }
-                    txt.replace(&old_n, &new_n)
-                } else {
-                    let old_n = format!("{repo}:{tag}@{old_digest}");
-                    let new_n = format!("{repo}:{tag}@{new_digest}");
-                    if !txt.contains(&old_n) {
-                        return Err(format!("expected '{old_n}' in {rel}"));
-                    }
-                    txt.replace(&old_n, &new_n)
-                };
-                fs::write(&p, updated).map_err(|e| format!("write '{rel}': {e}"))?;
+                let old_n = image_ref_needle(rel, &repo, &tag, &old_digest);
+                let new_n = image_ref_needle(rel, &repo, &tag, new_digest);
+                if !txt.contains(&old_n) {
+                    return Err(format!("expected '{old_n}' in {rel}"));
+                }
+                let updated = txt.replace(&old_n, &new_n);
+                atomic_write_bytes(&p, updated.as_bytes())
+                    .map_err(|e| format!("write '{rel}': {e}"))?;
             }
         }
         entry.insert("digest".to_string(), Value::String(new_digest.to_string()));
@@ -404,7 +456,8 @@ pub fn promote_digests(root: &Path, digests_file: &Path) -> Result<(), String> {
     }
 
     let out = serde_json::to_string_pretty(&lock).map_err(|e| e.to_string())? + "\n";
-    fs::write(&lock_path, out).map_err(|e| format!("write image-digests.lock.json: {e}"))?;
+    atomic_write_bytes(&lock_path, out.as_bytes())
+        .map_err(|e| format!("write image-digests.lock.json: {e}"))?;
     println!(
         "Promoted {} image digests across lockfile, CI, and deploy manifests",
         inc_map.len()
@@ -419,6 +472,7 @@ pub fn promote_aws_lc_fips(root: &Path, tarball_path: &Path) -> Result<(), Strin
             tarball_path.display()
         ));
     }
+    validate_tar_gz_file(tarball_path)?;
     let digest = sha384_file(tarball_path)?;
     let manifest_path = root.join("third_party/aws-lc-fips/MANIFEST.json");
     let mut manifest: Value = serde_json::from_str(
@@ -443,18 +497,23 @@ pub fn promote_aws_lc_fips(root: &Path, tarball_path: &Path) -> Result<(), Strin
         );
     }
     let out = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())? + "\n";
-    fs::write(&manifest_path, out).map_err(|e| format!("write MANIFEST.json: {e}"))?;
+    atomic_write_bytes(&manifest_path, out.as_bytes())
+        .map_err(|e| format!("write MANIFEST.json: {e}"))?;
     println!("Promoted AWS-LC FIPS tarball SHA-384={digest}");
     Ok(())
 }
 
 #[must_use]
 pub fn select_stage_workspaces(standalone_only: bool) -> Vec<&'static str> {
-    RUST_WORKSPACES
-        .iter()
-        .copied()
-        .filter(|ws| !standalone_only || *ws != "runtime/rust")
-        .collect()
+    if standalone_only {
+        RUST_WORKSPACES
+            .iter()
+            .copied()
+            .filter(|w| *w != "runtime/rust")
+            .collect()
+    } else {
+        RUST_WORKSPACES.to_vec()
+    }
 }
 
 #[must_use]
@@ -605,15 +664,21 @@ pub fn stage_vendors(root: &Path, out_dir: &Path, standalone_only: bool) -> Resu
         checksum_targets.push(format!("manifests/{dst_name}"));
     }
 
-    let mode = if standalone_only {
-        "standalone-11ws"
+    let (mode, boundary) = if standalone_only {
+        (
+            "standalone-11ws",
+            "standalone-in-repo (11/12 Rust workspaces excluding Linux-only runtime/rust)",
+        )
     } else {
-        "full-12ws"
+        (
+            "full-12ws",
+            "standalone-in-repo (12/12 Rust workspaces including runtime/rust)",
+        )
     };
     let manifest_doc = json!({
         "schema": "ckodex.airgap.vendor-bundle.v1",
         "sibling_runtime_mode": mode,
-        "sibling_runtime_boundary": "../ckodex-libcontainer (read-only; excluded in standalone-11ws mode)",
+        "sibling_runtime_boundary": boundary,
         "rust_workspaces": rust_entries,
         "go_purego_vendored": go_purego_vendored,
         "manifest_sha384": manifest_sha384,
@@ -665,6 +730,20 @@ mod tests {
         let standalone = select_stage_workspaces(true);
         assert_eq!(standalone.len(), 11);
         assert!(!standalone.contains(&"runtime/rust"));
+    }
+
+    #[test]
+    fn validate_tar_gz_rejects_empty_and_non_gzip_files() {
+        let dir = crate::unique_temp_dir("ckx-dmz-targz");
+        fs::create_dir_all(&dir).unwrap();
+        let empty = dir.join("empty.tar.gz");
+        fs::write(&empty, b"").unwrap();
+        assert!(validate_tar_gz_file(&empty).is_err());
+
+        let fake = dir.join("fake.tar.gz");
+        fs::write(&fake, b"not-a-valid-gzip-archive-bytes").unwrap();
+        assert!(validate_tar_gz_file(&fake).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

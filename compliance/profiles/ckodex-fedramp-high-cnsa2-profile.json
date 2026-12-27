@@ -3,8 +3,8 @@
     "uuid": "8c3b1b75-3a5d-4d42-92c8-1d9f9c49d001",
     "metadata": {
       "title": "CKODEX Dagger Stack FedRAMP High + CNSA 2.0 + SLSA L3 Profile",
-      "last-modified": "2026-12-24T22:00:00-05:00",
-      "version": "1.0.0",
+      "last-modified": "2026-12-26T22:00:00-05:00",
+      "version": "1.0.0-rc.2",
       "oscal-version": "1.2.3"
     },
     "imports": [
@@ -52,7 +52,7 @@
           ]
         },
         {
-          "param-id": "sc-08.01_odp.01",
+          "param-id": "sc-8.1_odp.01",
           "values": [
             "TLS 1.3 only, TLS_AES_256_GCM_SHA384 only, zero TLS 1.2, zero 256-bit ECC"
           ]
@@ -64,7 +64,7 @@
           ]
         },
         {
-          "param-id": "ac-06_odp.01",
+          "param-id": "ac-6_odp.01",
           "values": [
             "Leased Scope invariants I1-I12 enforced across C11 ABI, Rust, Zig, Go, Swift, Python, WASM, C#, and OPA/Rego"
           ]
@@ -83,7 +83,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "651472bbd014930dce7b1a537132936cef98b23f047ce0644bef49b7a61938246d79934fd9be845a64397ffa44316b9a"
+                  "value": "c62424126a5cee6366149744d6442d950b71b9ed679d9bb514036a69d4b9bce57f14856d6f567818d8b563aaa663061e"
                 }
               ]
             }

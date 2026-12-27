@@ -5,12 +5,52 @@
 //! Security, cryptographic, FIPS, SLSA, scope-authority, invalid-argument, and
 //! cancellation errors are strictly non-retryable and fail closed immediately.
 
+use std::fmt;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use libdagger_ffi::DaggerStatus;
 
 use crate::{CancelToken, DaggerClient, SdkError};
+
+/// Hard upper bound on retry attempts to prevent unbounded retry loops.
+pub const MAX_RETRY_ATTEMPTS: u32 = 32;
+
+/// Dedicated non-retryable status code emitted when the circuit breaker is open.
+pub const CIRCUIT_OPEN_STATUS: i32 = -1;
+
+/// Typed error returned by [`ResilientExecutor::execute_typed`] and
+/// [`ResilientExecutor::execute_with_cancel_typed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResilienceError {
+    /// Circuit breaker is open; request was rejected without invoking the operation.
+    CircuitOpen,
+    /// Underlying SDK or cancellation error.
+    Sdk(SdkError),
+}
+
+impl fmt::Display for ResilienceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CircuitOpen => write!(f, "circuit breaker open: failing fast"),
+            Self::Sdk(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for ResilienceError {}
+
+impl From<ResilienceError> for SdkError {
+    fn from(value: ResilienceError) -> Self {
+        match value {
+            ResilienceError::CircuitOpen => Self {
+                code: CIRCUIT_OPEN_STATUS,
+                message: "circuit breaker open: failing fast".to_string(),
+            },
+            ResilienceError::Sdk(err) => err,
+        }
+    }
+}
 
 /// Returns `true` ONLY for transient transport I/O failures (`DAGGER_ERR_IO = 12`).
 ///
@@ -51,8 +91,15 @@ impl RetryPolicy {
         max_delay: Duration,
         jitter_percent: u8,
     ) -> Self {
+        let capped = if max_attempts == 0 {
+            1
+        } else if max_attempts > MAX_RETRY_ATTEMPTS {
+            MAX_RETRY_ATTEMPTS
+        } else {
+            max_attempts
+        };
         Self {
-            max_attempts,
+            max_attempts: capped,
             base_delay,
             max_delay,
             jitter_percent,
@@ -79,8 +126,12 @@ impl RetryPolicy {
         z ^= z >> 31;
 
         let span = exp_ms.saturating_mul(jitter_pct) / 100;
-        let offset = if span == 0 { 0 } else { z % (span + 1) };
-        Duration::from_millis(exp_ms.saturating_add(offset).min(max_ms))
+        let offset = if span == 0 {
+            0
+        } else {
+            span.checked_add(1).map_or(z, |denom| z % denom)
+        };
+        Duration::from_millis(exp_ms.checked_add(offset).unwrap_or(max_ms).min(max_ms))
     }
 }
 
@@ -197,7 +248,7 @@ impl CircuitBreaker {
                 }
             }
             CircuitState::Open => {
-                guard.opened_at = Some(Instant::now());
+                // Preserve the original `opened_at` timestamp so cooldown expires deterministically.
                 guard.half_open_probe_in_flight = false;
             }
         }
@@ -211,6 +262,19 @@ impl CircuitBreaker {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.state == CircuitState::HalfOpen {
             guard.half_open_probe_in_flight = false;
+        }
+    }
+}
+
+struct ProbeGuard<'a> {
+    breaker: &'a CircuitBreaker,
+    active: bool,
+}
+
+impl Drop for ProbeGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.breaker.release_probe();
         }
     }
 }
@@ -245,45 +309,70 @@ impl ResilientExecutor {
         self.execute_with_cancel(|| false, op)
     }
 
+    /// Executes `op` with bounded retries and circuit breaking, returning typed [`ResilienceError`].
+    pub fn execute_typed<T, F>(&self, op: F) -> Result<T, ResilienceError>
+    where
+        F: FnMut() -> Result<T, SdkError>,
+    {
+        self.execute_with_cancel_typed(|| false, op)
+    }
+
     /// Executes `op` with bounded retries, circuit breaking, and cooperative cancellation
     /// checked before every attempt and during retry backoff sleep.
     pub fn execute_with_cancel<T, F>(
         &self,
         is_cancelled: impl Fn() -> bool,
-        mut op: F,
+        op: F,
     ) -> Result<T, SdkError>
     where
         F: FnMut() -> Result<T, SdkError>,
     {
-        let attempts = self.policy.max_attempts.max(1);
+        self.execute_with_cancel_typed(is_cancelled, op)
+            .map_err(Into::into)
+    }
+
+    /// Executes `op` with bounded retries, circuit breaking, and cooperative cancellation,
+    /// returning typed [`ResilienceError`].
+    pub fn execute_with_cancel_typed<T, F>(
+        &self,
+        is_cancelled: impl Fn() -> bool,
+        mut op: F,
+    ) -> Result<T, ResilienceError>
+    where
+        F: FnMut() -> Result<T, SdkError>,
+    {
+        let attempts = self.policy.max_attempts.clamp(1, MAX_RETRY_ATTEMPTS);
         let mut last_err: Option<SdkError> = None;
 
         for attempt in 0..attempts {
             if is_cancelled() {
-                return Err(SdkError {
+                return Err(ResilienceError::Sdk(SdkError {
                     code: DaggerStatus::ErrCancelled as i32,
                     message: "operation cancelled before attempt".to_string(),
-                });
+                }));
             }
             if !self.breaker.allow_request() {
-                return Err(SdkError {
-                    code: DaggerStatus::ErrIo as i32,
-                    message: "circuit breaker open: failing fast".to_string(),
-                });
+                return Err(ResilienceError::CircuitOpen);
             }
 
+            let mut probe_guard = ProbeGuard {
+                breaker: &self.breaker,
+                active: true,
+            };
             match op() {
                 Ok(val) => {
+                    probe_guard.active = false;
                     self.breaker.record_success();
                     return Ok(val);
                 }
                 Err(err) => {
                     if !is_retryable_status(err.code) {
-                        self.breaker.release_probe();
-                        return Err(err);
+                        drop(probe_guard);
+                        return Err(ResilienceError::Sdk(err));
                     }
+                    probe_guard.active = false;
                     self.breaker.record_failure();
-                    let is_last = attempt + 1 >= attempts;
+                    let is_last = attempt.saturating_add(1) >= attempts;
                     last_err = Some(err);
                     if is_last {
                         break;
@@ -292,34 +381,43 @@ impl ResilientExecutor {
                         .policy
                         .delay_for_attempt(attempt, 0xD466_E200_0000_0001);
                     if sleep_cancellable(delay, &is_cancelled) {
-                        return Err(SdkError {
+                        return Err(ResilienceError::Sdk(SdkError {
                             code: DaggerStatus::ErrCancelled as i32,
                             message: "operation cancelled during retry backoff".to_string(),
-                        });
+                        }));
                     }
                 }
             }
         }
 
-        Err(last_err.unwrap_or_else(|| SdkError {
+        Err(ResilienceError::Sdk(last_err.unwrap_or_else(|| SdkError {
             code: DaggerStatus::ErrIo as i32,
             message: "retry attempts exhausted".to_string(),
-        }))
+        })))
     }
 }
 
 fn sleep_cancellable(total: Duration, is_cancelled: &impl Fn() -> bool) -> bool {
     const SLICE: Duration = Duration::from_millis(5);
-    let deadline = Instant::now() + total;
+    let start = Instant::now();
+    let deadline = start.checked_add(total);
     loop {
         if is_cancelled() {
             return true;
         }
-        let now = Instant::now();
-        if now >= deadline {
-            return false;
-        }
-        let remaining = deadline - now;
+        let remaining = if let Some(dl) = deadline {
+            let now = Instant::now();
+            if now >= dl {
+                return false;
+            }
+            dl.saturating_duration_since(now)
+        } else {
+            let elapsed = start.elapsed();
+            if elapsed >= total {
+                return false;
+            }
+            total.saturating_sub(elapsed)
+        };
         std::thread::sleep(remaining.min(SLICE));
     }
 }

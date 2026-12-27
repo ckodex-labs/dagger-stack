@@ -14,7 +14,11 @@ pub const HTTP2_PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
 const MAX_H2_INITIAL_BYTES: usize = 128 * 1024;
 const MAX_H2_FRAME_PAYLOAD: usize = 64 * 1024;
+const MAX_H2_FRAME_WRITE_PAYLOAD: usize = 16 * 1024;
+const MAX_U24_FRAME_LEN: usize = 0x00ff_ffff;
 const MAX_DYNAMIC_TABLE_BYTES: usize = 4096;
+pub const MAX_H2_HEADER_COUNT: usize = 128;
+pub const MAX_H2_HEADER_BYTES: usize = 64 * 1024;
 const PUMP_BUF_CAP: usize = 64 * 1024;
 
 const FRAME_HEADERS: u8 = 0x01;
@@ -27,12 +31,21 @@ const FLAG_END_HEADERS: u8 = 0x04;
 const FLAG_PADDED: u8 = 0x08;
 const FLAG_PRIORITY: u8 = 0x20;
 
+/// Error returned by [`read_initial_h2_request`], carrying the exact HTTP/2 stream ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct H2ReadError {
+    pub stream_id: u32,
+    pub message: &'static str,
+}
+
 /// Parsed initial HTTP/2 request headers along with the exact raw bytes
-/// (preface + frames read so far) to replay verbatim to the upstream engine.
+/// (preface + frames read so far) and pre-HEADERS prefix frames for safe header rewriting.
 #[derive(Debug, Clone)]
 pub struct H2InitialRequest {
     pub stream_id: u32,
+    pub end_stream: bool,
     pub headers: Vec<(String, String)>,
+    pub prefix_frames: Vec<u8>,
     pub raw_bytes: Vec<u8>,
 }
 
@@ -113,6 +126,9 @@ const STATIC_TABLE: &[(&str, &str)] = &[
 ];
 
 fn read_hpack_int(data: &[u8], pos: &mut usize, prefix_bits: u8) -> Result<usize, &'static str> {
+    if prefix_bits == 0 || prefix_bits > 8 {
+        return Err("HPACK integer prefix width must be in 1..=8");
+    }
     let first = *data.get(*pos).ok_or("HPACK integer truncated")?;
     *pos += 1;
     let mask = ((1u16 << prefix_bits) - 1) as u8;
@@ -141,7 +157,8 @@ fn read_hpack_int(data: &[u8], pos: &mut usize, prefix_bits: u8) -> Result<usize
 }
 
 fn write_hpack_int(out: &mut Vec<u8>, mut val: usize, prefix_bits: u8, high_bits: u8) {
-    let mask = (1usize << prefix_bits) - 1;
+    let clamped = prefix_bits.clamp(1, 8);
+    let mask = (1usize << clamped) - 1;
     if val < mask {
         out.push(high_bits | (val as u8));
         return;
@@ -541,20 +558,49 @@ fn push_dynamic_table(
     }
 }
 
-/// Decodes an RFC 7541 HPACK header block with bounded dynamic table state.
+/// Decodes an RFC 7541 HPACK header block with bounded dynamic table state, header count,
+/// decoded byte ceiling, and strict RFC 7541 §4.2 table-size update rules.
 pub fn decode_hpack_headers(block: &[u8]) -> Result<Vec<(String, String)>, &'static str> {
     let mut headers = Vec::new();
     let mut dyn_table: VecDeque<(String, String)> = VecDeque::new();
     let mut dyn_size = 0usize;
     let mut max_dyn_size = MAX_DYNAMIC_TABLE_BYTES;
+    let mut total_bytes = 0usize;
+    let mut table_update_allowed = true;
     let mut pos = 0usize;
+
+    let record_header = |headers: &mut Vec<(String, String)>,
+                         total_bytes: &mut usize,
+                         name: String,
+                         value: String|
+     -> Result<(), &'static str> {
+        if headers.len() >= MAX_H2_HEADER_COUNT {
+            return Err("HPACK header count exceeds maximum bound");
+        }
+        let field_bytes = name
+            .len()
+            .checked_add(value.len())
+            .ok_or("HPACK decoded header size overflow")?;
+        let next_total = total_bytes
+            .checked_add(field_bytes)
+            .ok_or("HPACK decoded header size overflow")?;
+        if next_total > MAX_H2_HEADER_BYTES {
+            return Err("HPACK decoded header bytes exceed maximum bound");
+        }
+        *total_bytes = next_total;
+        headers.push((name, value));
+        Ok(())
+    };
 
     while pos < block.len() {
         let b = block[pos];
         if (b & 0x80) != 0 {
+            table_update_allowed = false;
             let idx = read_hpack_int(block, &mut pos, 7)?;
-            headers.push(lookup_hpack_table(&dyn_table, idx)?);
+            let (name, value) = lookup_hpack_table(&dyn_table, idx)?;
+            record_header(&mut headers, &mut total_bytes, name, value)?;
         } else if (b & 0xc0) == 0x40 {
+            table_update_allowed = false;
             let idx = read_hpack_int(block, &mut pos, 6)?;
             let name = if idx == 0 {
                 read_hpack_string(block, &mut pos)?
@@ -569,16 +615,23 @@ pub fn decode_hpack_headers(block: &[u8]) -> Result<Vec<(String, String)>, &'sta
                 name.clone(),
                 value.clone(),
             );
-            headers.push((name, value));
+            record_header(&mut headers, &mut total_bytes, name, value)?;
         } else if (b & 0xe0) == 0x20 {
+            if !table_update_allowed {
+                return Err("HPACK dynamic table size update must precede header fields");
+            }
             let new_max = read_hpack_int(block, &mut pos, 5)?;
-            max_dyn_size = new_max.min(MAX_DYNAMIC_TABLE_BYTES);
+            if new_max > MAX_DYNAMIC_TABLE_BYTES {
+                return Err("HPACK dynamic table size update exceeds protocol limit");
+            }
+            max_dyn_size = new_max;
             while dyn_size > max_dyn_size && !dyn_table.is_empty() {
                 if let Some((old_k, old_v)) = dyn_table.pop_back() {
                     dyn_size = dyn_size.saturating_sub(old_k.len() + old_v.len() + 32);
                 }
             }
         } else {
+            table_update_allowed = false;
             let idx = read_hpack_int(block, &mut pos, 4)?;
             let name = if idx == 0 {
                 read_hpack_string(block, &mut pos)?
@@ -586,43 +639,53 @@ pub fn decode_hpack_headers(block: &[u8]) -> Result<Vec<(String, String)>, &'sta
                 lookup_hpack_table(&dyn_table, idx)?.0
             };
             let value = read_hpack_string(block, &mut pos)?;
-            headers.push((name, value));
+            record_header(&mut headers, &mut total_bytes, name, value)?;
         }
     }
     Ok(headers)
 }
 
 /// Reads the HTTP/2 connection preface and frames up to the first complete `HEADERS` block
-/// (including any `CONTINUATION` frames), preserving exact wire bytes for upstream replay.
+/// (including any `CONTINUATION` frames), preserving exact wire bytes and pre-HEADERS prefix frames.
 pub fn read_initial_h2_request<R: Read>(
     stream: &mut R,
     pre_read: &[u8],
-) -> Result<H2InitialRequest, &'static str> {
+) -> Result<H2InitialRequest, H2ReadError> {
     let mut raw_bytes = pre_read.to_vec();
     if raw_bytes.len() < HTTP2_PREFACE.len() {
         let need = HTTP2_PREFACE.len() - raw_bytes.len();
         let mut rest = vec![0u8; need];
-        stream
-            .read_exact(&mut rest)
-            .map_err(|_| "failed reading HTTP/2 preface")?;
+        stream.read_exact(&mut rest).map_err(|_| H2ReadError {
+            stream_id: 0,
+            message: "failed reading HTTP/2 preface",
+        })?;
         raw_bytes.extend_from_slice(&rest);
     }
     if &raw_bytes[..HTTP2_PREFACE.len()] != HTTP2_PREFACE {
-        return Err("invalid HTTP/2 connection preface");
+        return Err(H2ReadError {
+            stream_id: 0,
+            message: "invalid HTTP/2 connection preface",
+        });
     }
 
+    let mut prefix_frames = raw_bytes.clone();
     let mut header_block = Vec::new();
     let mut req_stream_id: Option<u32> = None;
+    let mut end_stream = false;
     let mut awaiting_continuation = false;
 
     loop {
         if raw_bytes.len() > MAX_H2_INITIAL_BYTES {
-            return Err("HTTP/2 initial frames exceed maximum bound");
+            return Err(H2ReadError {
+                stream_id: req_stream_id.unwrap_or(0),
+                message: "HTTP/2 initial frames exceed maximum bound",
+            });
         }
         let mut fhdr = [0u8; 9];
-        stream
-            .read_exact(&mut fhdr)
-            .map_err(|_| "failed reading HTTP/2 frame header")?;
+        stream.read_exact(&mut fhdr).map_err(|_| H2ReadError {
+            stream_id: req_stream_id.unwrap_or(0),
+            message: "failed reading HTTP/2 frame header",
+        })?;
         let length =
             ((usize::from(fhdr[0])) << 16) | ((usize::from(fhdr[1])) << 8) | usize::from(fhdr[2]);
         let ftype = fhdr[3];
@@ -630,39 +693,72 @@ pub fn read_initial_h2_request<R: Read>(
         let sid = u32::from_be_bytes([fhdr[5] & 0x7f, fhdr[6], fhdr[7], fhdr[8]]);
 
         if length > MAX_H2_FRAME_PAYLOAD {
-            return Err("HTTP/2 frame payload exceeds maximum bound");
+            return Err(H2ReadError {
+                stream_id: req_stream_id.unwrap_or(sid),
+                message: "HTTP/2 frame payload exceeds maximum bound",
+            });
         }
         let mut payload = vec![0u8; length];
         if length > 0 {
-            stream
-                .read_exact(&mut payload)
-                .map_err(|_| "failed reading HTTP/2 frame payload")?;
+            stream.read_exact(&mut payload).map_err(|_| H2ReadError {
+                stream_id: req_stream_id.unwrap_or(sid),
+                message: "failed reading HTTP/2 frame payload",
+            })?;
         }
         raw_bytes.extend_from_slice(&fhdr);
         raw_bytes.extend_from_slice(&payload);
 
         match ftype {
+            FRAME_SETTINGS if !awaiting_continuation => {
+                if sid != 0 {
+                    return Err(H2ReadError {
+                        stream_id: 0,
+                        message: "HTTP/2 SETTINGS frame on non-zero stream",
+                    });
+                }
+                prefix_frames.extend_from_slice(&fhdr);
+                prefix_frames.extend_from_slice(&payload);
+            }
             FRAME_HEADERS if !awaiting_continuation => {
                 if sid == 0 {
-                    return Err("HTTP/2 HEADERS frame on stream 0");
+                    return Err(H2ReadError {
+                        stream_id: 0,
+                        message: "HTTP/2 HEADERS frame on stream 0",
+                    });
+                }
+                if sid.is_multiple_of(2) {
+                    return Err(H2ReadError {
+                        stream_id: sid,
+                        message: "HTTP/2 client stream ID must be odd",
+                    });
                 }
                 let mut slice = &payload[..];
                 let mut pad_len = 0usize;
                 if (flags & FLAG_PADDED) != 0 {
-                    pad_len = usize::from(*slice.first().ok_or("missing H2 pad length")?);
+                    pad_len = usize::from(*slice.first().ok_or(H2ReadError {
+                        stream_id: sid,
+                        message: "missing H2 pad length",
+                    })?);
                     slice = &slice[1..];
                 }
                 if (flags & FLAG_PRIORITY) != 0 {
                     if slice.len() < 5 {
-                        return Err("truncated H2 priority block");
+                        return Err(H2ReadError {
+                            stream_id: sid,
+                            message: "truncated H2 priority block",
+                        });
                     }
                     slice = &slice[5..];
                 }
                 if pad_len > slice.len() {
-                    return Err("invalid H2 pad length");
+                    return Err(H2ReadError {
+                        stream_id: sid,
+                        message: "invalid H2 pad length",
+                    });
                 }
                 slice = &slice[..slice.len() - pad_len];
                 req_stream_id = Some(sid);
+                end_stream = (flags & FLAG_END_STREAM) != 0;
                 header_block.extend_from_slice(slice);
                 if (flags & FLAG_END_HEADERS) != 0 {
                     break;
@@ -671,7 +767,10 @@ pub fn read_initial_h2_request<R: Read>(
             }
             FRAME_CONTINUATION if awaiting_continuation => {
                 if Some(sid) != req_stream_id {
-                    return Err("H2 CONTINUATION stream ID mismatch");
+                    return Err(H2ReadError {
+                        stream_id: req_stream_id.unwrap_or(sid),
+                        message: "H2 CONTINUATION stream ID mismatch",
+                    });
                 }
                 header_block.extend_from_slice(&payload);
                 if (flags & FLAG_END_HEADERS) != 0 {
@@ -680,16 +779,28 @@ pub fn read_initial_h2_request<R: Read>(
             }
             _ => {
                 if awaiting_continuation {
-                    return Err("expected H2 CONTINUATION frame");
+                    return Err(H2ReadError {
+                        stream_id: req_stream_id.unwrap_or(0),
+                        message: "expected H2 CONTINUATION frame",
+                    });
                 }
+                prefix_frames.extend_from_slice(&fhdr);
+                prefix_frames.extend_from_slice(&payload);
             }
         }
     }
 
-    let headers = decode_hpack_headers(&header_block)?;
+    let stream_id = req_stream_id.ok_or(H2ReadError {
+        stream_id: 0,
+        message: "missing H2 request stream",
+    })?;
+    let headers = decode_hpack_headers(&header_block)
+        .map_err(|message| H2ReadError { stream_id, message })?;
     Ok(H2InitialRequest {
-        stream_id: req_stream_id.ok_or("missing H2 request stream")?,
+        stream_id,
+        end_stream,
         headers,
+        prefix_frames,
         raw_bytes,
     })
 }
@@ -702,6 +813,12 @@ fn write_h2_frame<W: Write>(
     payload: &[u8],
 ) -> std::io::Result<()> {
     let len = payload.len();
+    if len > MAX_U24_FRAME_LEN {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "HTTP/2 frame payload exceeds 24-bit length limit",
+        ));
+    }
     let sid_be = (stream_id & 0x7fff_ffff).to_be_bytes();
     let hdr = [
         ((len >> 16) & 0xff) as u8,
@@ -719,6 +836,62 @@ fn write_h2_frame<W: Write>(
         stream.write_all(payload)?;
     }
     Ok(())
+}
+
+/// Encodes a sanitized HTTP/2 `HEADERS` block (splitting into `CONTINUATION` frames if needed).
+pub fn encode_h2_headers_frame(
+    stream_id: u32,
+    headers: &[(String, String)],
+    end_stream: bool,
+) -> std::io::Result<Vec<u8>> {
+    if stream_id == 0 || stream_id.is_multiple_of(2) {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "HTTP/2 client stream_id must be non-zero and odd",
+        ));
+    }
+    let mut block = Vec::new();
+    for (name, value) in headers {
+        if name.is_empty()
+            || name.bytes().any(|b| b <= 0x20 || b >= 0x7f)
+            || value.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+        {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "invalid CTL or whitespace character in HTTP/2 header",
+            ));
+        }
+        let lower = name.to_ascii_lowercase();
+        encode_hpack_literal_without_indexing(&mut block, &lower, value);
+    }
+
+    let mut out = Vec::with_capacity(block.len() + 9);
+    let mut offset = 0usize;
+    let mut first = true;
+    loop {
+        let end = (offset + MAX_H2_FRAME_WRITE_PAYLOAD).min(block.len());
+        let is_last = end == block.len();
+        let chunk = &block[offset..end];
+        let ftype = if first {
+            FRAME_HEADERS
+        } else {
+            FRAME_CONTINUATION
+        };
+        let mut flags = 0u8;
+        if first && end_stream {
+            flags |= FLAG_END_STREAM;
+        }
+        if is_last {
+            flags |= FLAG_END_HEADERS;
+        }
+        write_h2_frame(&mut out, ftype, flags, stream_id, chunk)?;
+        if is_last {
+            break;
+        }
+        offset = end;
+        first = false;
+    }
+    Ok(out)
 }
 
 /// Emits a valid HTTP/2 + gRPC error response (`SETTINGS` + `HEADERS` + `GOAWAY`).
@@ -780,9 +953,25 @@ pub fn pump_bidirectional<C: DuplexIo, U: DuplexIo>(
     upstream: &mut U,
     idle_timeout: Duration,
 ) -> std::io::Result<()> {
-    client.set_nonblocking_io(true)?;
-    upstream.set_nonblocking_io(true)?;
+    pump_bidirectional_with_deadline(client, upstream, idle_timeout, None)
+}
 
+/// Full-duplex HTTP/2 streaming pump enforcing both `idle_timeout` and an optional
+/// hard `max_duration` (used for Leased Scope `deadline_ms`), always restoring blocking
+/// mode on both endpoints before returning and propagating write/flush/IO errors.
+pub fn pump_bidirectional_with_deadline<C: DuplexIo, U: DuplexIo>(
+    client: &mut C,
+    upstream: &mut U,
+    idle_timeout: Duration,
+    max_duration: Option<Duration>,
+) -> std::io::Result<()> {
+    client.set_nonblocking_io(true)?;
+    if let Err(e) = upstream.set_nonblocking_io(true) {
+        let _ = client.set_nonblocking_io(false);
+        return Err(e);
+    }
+
+    let hard_deadline = max_duration.and_then(|d| Instant::now().checked_add(d));
     let mut c2u = Vec::with_capacity(PUMP_BUF_CAP);
     let mut u2c = Vec::with_capacity(PUMP_BUF_CAP);
     let mut tmp = [0u8; 16 * 1024];
@@ -791,7 +980,14 @@ pub fn pump_bidirectional<C: DuplexIo, U: DuplexIo>(
     let mut last_activity = Instant::now();
     let mut idle_sleep_ms: u64 = 1;
 
-    loop {
+    let loop_res: std::io::Result<()> = loop {
+        if hard_deadline.is_some_and(|dl| Instant::now() >= dl) {
+            break Err(std::io::Error::new(
+                ErrorKind::TimedOut,
+                "leased scope deadline expired during H2 stream",
+            ));
+        }
+
         let mut progressed = false;
 
         if !client_eof && c2u.len() < PUMP_BUF_CAP {
@@ -806,32 +1002,35 @@ pub fn pump_bidirectional<C: DuplexIo, U: DuplexIo>(
                 }
                 Err(e)
                     if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
-                Err(_) => {
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
                     client_eof = true;
                     progressed = true;
                 }
+                Err(e) => break Err(e),
             }
         }
 
         if !c2u.is_empty() {
             match upstream.write(&c2u) {
                 Ok(0) => {
-                    upstream_eof = true;
-                    c2u.clear();
-                    progressed = true;
+                    break Err(std::io::Error::new(
+                        ErrorKind::WriteZero,
+                        "upstream accepted 0 bytes during H2 pump",
+                    ));
                 }
                 Ok(n) => {
                     c2u.drain(..n);
-                    let _ = upstream.flush();
+                    if let Err(e) = upstream.flush()
+                        && e.kind() != ErrorKind::WouldBlock
+                        && e.kind() != ErrorKind::Interrupted
+                    {
+                        break Err(e);
+                    }
                     progressed = true;
                 }
                 Err(e)
                     if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
-                Err(_) => {
-                    upstream_eof = true;
-                    c2u.clear();
-                    progressed = true;
-                }
+                Err(e) => break Err(e),
             }
         }
 
@@ -847,32 +1046,35 @@ pub fn pump_bidirectional<C: DuplexIo, U: DuplexIo>(
                 }
                 Err(e)
                     if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
-                Err(_) => {
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
                     upstream_eof = true;
                     progressed = true;
                 }
+                Err(e) => break Err(e),
             }
         }
 
         if !u2c.is_empty() {
             match client.write(&u2c) {
                 Ok(0) => {
-                    client_eof = true;
-                    u2c.clear();
-                    progressed = true;
+                    break Err(std::io::Error::new(
+                        ErrorKind::WriteZero,
+                        "client accepted 0 bytes during H2 pump",
+                    ));
                 }
                 Ok(n) => {
                     u2c.drain(..n);
-                    let _ = client.flush();
+                    if let Err(e) = client.flush()
+                        && e.kind() != ErrorKind::WouldBlock
+                        && e.kind() != ErrorKind::Interrupted
+                    {
+                        break Err(e);
+                    }
                     progressed = true;
                 }
                 Err(e)
                     if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
-                Err(_) => {
-                    client_eof = true;
-                    u2c.clear();
-                    progressed = true;
-                }
+                Err(e) => break Err(e),
             }
         }
 
@@ -880,18 +1082,15 @@ pub fn pump_bidirectional<C: DuplexIo, U: DuplexIo>(
             last_activity = Instant::now();
             idle_sleep_ms = 1;
         }
-        if (client_eof && c2u.is_empty()) && (upstream_eof && u2c.is_empty()) {
-            break;
+        if client_eof && c2u.is_empty() && upstream_eof && u2c.is_empty() {
+            break Ok(());
         }
-        if client_eof && c2u.is_empty() && upstream_eof {
-            break;
-        }
-        if upstream_eof && u2c.is_empty() && client_eof {
-            break;
+        if upstream_eof && u2c.is_empty() && c2u.is_empty() {
+            break Ok(());
         }
         if !progressed {
             if last_activity.elapsed() >= idle_timeout {
-                break;
+                break Ok(());
             }
             thread::sleep(Duration::from_millis(idle_sleep_ms));
             idle_sleep_ms = match idle_sleep_ms {
@@ -900,8 +1099,11 @@ pub fn pump_bidirectional<C: DuplexIo, U: DuplexIo>(
                 _ => 10,
             };
         }
-    }
-    Ok(())
+    };
+
+    let restore_c = client.set_nonblocking_io(false);
+    let restore_u = upstream.set_nonblocking_io(false);
+    loop_res.and(restore_c).and(restore_u)
 }
 
 #[cfg(test)]
@@ -971,5 +1173,17 @@ mod tests {
             Some("/moby.buildkit.v1.Control/Session")
         );
         assert_eq!(req.raw_bytes, wire);
+    }
+
+    #[test]
+    fn enforces_prefix_bits_and_u24_frame_length_bounds() {
+        let mut pos = 0usize;
+        assert!(read_hpack_int(&[0x01], &mut pos, 0).is_err());
+        pos = 0;
+        assert!(read_hpack_int(&[0x01], &mut pos, 9).is_err());
+
+        let oversized = vec![0u8; MAX_U24_FRAME_LEN + 1];
+        let mut out = Vec::new();
+        assert!(write_h2_frame(&mut out, FRAME_HEADERS, 0, 1, &oversized).is_err());
     }
 }

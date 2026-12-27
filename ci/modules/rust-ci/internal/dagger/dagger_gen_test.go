@@ -71,11 +71,13 @@ func TestDaggerGenGoWireCapture(t *testing.T) {
 	}
 
 	mu.Lock()
-	defer mu.Unlock()
-	if len(queries) < 3 {
-		t.Fatalf("expected at least 3 queries (dir ID, cache ID, stdout), got %d: %v", len(queries), queries)
+	qCopy := append([]string(nil), queries...)
+	ahCopy := append([]string(nil), authHeaders...)
+	mu.Unlock()
+	if len(qCopy) < 3 {
+		t.Fatalf("expected at least 3 queries (dir ID, cache ID, stdout), got %d: %v", len(qCopy), qCopy)
 	}
-	finalQ := queries[len(queries)-1]
+	finalQ := qCopy[len(qCopy)-1]
 	opens := strings.Count(finalQ, "{")
 	closes := strings.Count(finalQ, "}")
 	if opens != closes {
@@ -90,17 +92,17 @@ func TestDaggerGenGoWireCapture(t *testing.T) {
 	if strings.Contains(finalQ, "my-raw-cache-key") {
 		t.Fatalf("raw cache key leaked instead of CacheVolumeID: %s", finalQ)
 	}
-	for _, ah := range authHeaders {
+	for _, ah := range ahCopy {
 		if !strings.HasPrefix(ah, "Basic ") {
 			t.Fatalf("expected Basic auth header, got %q", ah)
 		}
 	}
 
 	// HTTP 200 GraphQL error must return non-nil Go error
+	mu.Lock()
 	returnGqlError = true
 	mu.Unlock()
 	_, err = c.Container().From("img").Stdout(context.Background())
-	mu.Lock()
 	if err == nil || !strings.Contains(err.Error(), "injected gql failure") {
 		t.Fatalf("expected GraphQL error on HTTP 200, got: %v", err)
 	}

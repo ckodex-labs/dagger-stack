@@ -78,7 +78,10 @@ Design rationale, trust-zone architecture, interactive local visuals, and Archit
 
 **Viewing HTML Visuals Locally:** GitHub renders `.html` files as source code rather than executing them. Open or serve these files locally instead of viewing raw HTML on GitHub:
 
-- **Editorial Overview & Standalone Diagrams:** Open `docs/architecture/dagger-stack-overview.html` or `docs/architecture/visuals/01_trust_zone_cutaway.html`–`03_offline_evidence_chain.html` directly in a local browser.
+- **Editorial Overview & Standalone Diagrams:** Open [dagger-stack-overview.html](architecture/dagger-stack-overview.html) or the three standalone visual figures directly in a local browser:
+  - [01_trust_zone_cutaway.html](architecture/visuals/01_trust_zone_cutaway.html) — trust-zone cutaway (`Z0`–`Z4` and `LIBDAGGER_1.1` choke point)
+  - [02_sdk_benchmark_multiples.html](architecture/visuals/02_sdk_benchmark_multiples.html) — cross-SDK benchmark small multiples (`ce69cfed`)
+  - [03_offline_evidence_chain.html](architecture/visuals/03_offline_evidence_chain.html) — offline assurance and evidence pipeline (`13/13` gates, `37` files)
 - **Interactive 3D Explainer (ES modules):** Serve locally over loopback HTTP (`python3 -m http.server -d docs/architecture 8080`) and open `http://127.0.0.1:8080/dagger-stack-3d-explainer.html` (or `http://127.0.0.1:8080/dagger-stack-overview.html`).
 
 ### Architecture Decision Records (ADRs)

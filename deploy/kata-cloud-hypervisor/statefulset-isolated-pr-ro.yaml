@@ -21,6 +21,8 @@ spec:
     spec:
       runtimeClassName: kata-clh
       serviceAccountName: dagger-engine-pr
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -73,9 +75,16 @@ spec:
             requests:
               cpu: "1"
               memory: "2Gi"
+              ephemeral-storage: "1Gi"
             limits:
               cpu: "4"
               memory: "8Gi"
+              ephemeral-storage: "4Gi"
+          startupProbe:
+            tcpSocket:
+              port: tls-grpc
+            periodSeconds: 5
+            failureThreshold: 24
           readinessProbe:
             tcpSocket:
               port: tls-grpc

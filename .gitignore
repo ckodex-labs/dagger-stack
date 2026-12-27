@@ -37,5 +37,6 @@ specs/upstream/drift-report.json
 .DS_Store
 .claude/
 .100x/
+third_party/vendor-*/vendor/
 !specs/proto/ckx/evidence/
 !specs/proto/ckx/evidence/**

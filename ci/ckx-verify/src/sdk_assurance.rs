@@ -8,27 +8,10 @@ use std::process::Command;
 use libdagger_adapters::{MlDsa87Signer, OFFLINE_BUNDLE_CONTEXT, SignedOfflineBundle};
 use serde_json::{Value, json};
 
-use crate::{rel_posix, sha256_hex, sha384_hex, walk_files};
-
-const SKIP_DIRS: &[&str] = &[
-    "target",
-    "target-cabi",
-    "target-cabi-fips",
-    "target-wasm",
-    ".win-target",
-    ".build",
-    "bin",
-    "obj",
-    ".zig-cache",
-    "zig-out",
-    "zig-out-fips",
-    ".git",
-    ".cache",
-    "artifacts",
-    "__pycache__",
-    "node_modules",
-    "engineering-audit",
-];
+use crate::{
+    SKIP_DIRS, git_commit_and_clean, parse_sha384sums, read_release_version, rel_posix, sha256_hex,
+    sha384_hex, strip_rust_cfg_test_blocks, strip_zig_test_blocks, walk_files,
+};
 
 const MANIFEST_SCHEMA: &str = "ckodex.dagger.sdk-release-manifest.v1";
 
@@ -117,16 +100,18 @@ fn read_dir_text(dir: &Path, exts: &[&str]) -> Result<String, String> {
     walk_files(dir, SKIP_DIRS, &mut files)?;
     let mut combined = String::new();
     for path in files {
-        let ext_ok = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| exts.contains(&e));
-        if !ext_ok {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !exts.contains(&ext) {
             continue;
         }
-        let content =
+        let raw =
             fs::read_to_string(&path).map_err(|e| format!("read '{}': {e}", path.display()))?;
-        combined.push_str(&content);
+        let active = match ext {
+            "rs" => strip_rust_cfg_test_blocks(&raw),
+            "zig" => strip_zig_test_blocks(&raw),
+            _ => raw,
+        };
+        combined.push_str(&active);
         combined.push('\n');
     }
     Ok(combined)
@@ -410,36 +395,13 @@ fn source_date_epoch(root: &Path) -> u64 {
     crate::resolve_source_date_epoch(root)
 }
 
-fn read_release_version(root: &Path) -> Result<String, String> {
-    let p = root.join("RELEASE_VERSION");
-    let v = fs::read_to_string(&p)
-        .map_err(|e| format!("read '{}': {e}", p.display()))?
-        .trim()
-        .to_string();
-    if v.is_empty() {
-        return Err("RELEASE_VERSION is empty".to_string());
+fn replace_required(text: &str, from: &str, to: &str, rel: &str) -> Result<String, String> {
+    if !text.contains(from) {
+        return Err(format!(
+            "expected rewrite needle '{from}' not found in '{rel}'"
+        ));
     }
-    Ok(v)
-}
-
-fn git_commit_and_clean(root: &Path) -> (String, bool) {
-    let commit = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .unwrap_or_else(|| "0".repeat(40));
-    let clean = Command::new("git")
-        .args(["status", "--short"])
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim().is_empty());
-    (commit, clean)
+    Ok(text.replace(from, to))
 }
 
 fn write_octal(field: &mut [u8], value: u64) {
@@ -555,7 +517,7 @@ fn compute_sdk_bundle_root(entries: &[(&str, &str)]) -> String {
 pub fn package_sdks(root: &Path, out_dir: &Path) -> Result<(), String> {
     let version = read_release_version(root)?;
     let epoch = source_date_epoch(root);
-    let (git_commit, git_tree_clean) = git_commit_and_clean(root);
+    let (git_commit, git_tree_clean) = git_commit_and_clean(root)?;
 
     if out_dir.exists() {
         fs::remove_dir_all(out_dir).map_err(|e| format!("clean '{}': {e}", out_dir.display()))?;
@@ -598,39 +560,53 @@ pub fn package_sdks(root: &Path, out_dir: &Path) -> Result<(), String> {
             let archive_path = format!("{}/{}", spec.name, rel);
             let mut src_for_tar = f.clone();
             if spec.name == "rust" && rel == "dagger-client/Cargo.toml" {
-                let txt = fs::read_to_string(&f)
-                    .map_err(|e| format!("read '{}': {e}", f.display()))?
-                    .replace("../../../client-core/rust/", "../client-core/rust/");
+                let raw =
+                    fs::read_to_string(&f).map_err(|e| format!("read '{}': {e}", f.display()))?;
+                let txt = replace_required(
+                    &raw,
+                    "../../../client-core/rust/",
+                    "../client-core/rust/",
+                    &rel,
+                )?;
                 let rewritten = stage_dir.join("dagger-client.Cargo.toml");
                 fs::write(&rewritten, txt)
                     .map_err(|e| format!("write '{}': {e}", rewritten.display()))?;
                 src_for_tar = rewritten;
             } else if spec.name == "wasm-browser" && rel == "kernel/Cargo.toml" {
-                let txt = fs::read_to_string(&f)
-                    .map_err(|e| format!("read '{}': {e}", f.display()))?
-                    .replace(
-                        "../../../client-core/rust/libdagger-domain",
-                        "../client-core/rust/libdagger-domain",
-                    );
+                let raw =
+                    fs::read_to_string(&f).map_err(|e| format!("read '{}': {e}", f.display()))?;
+                let txt = replace_required(
+                    &raw,
+                    "../../../client-core/rust/libdagger-domain",
+                    "../client-core/rust/libdagger-domain",
+                    &rel,
+                )?;
                 let rewritten = stage_dir.join("kernel.Cargo.toml");
                 fs::write(&rewritten, txt)
                     .map_err(|e| format!("write '{}': {e}", rewritten.display()))?;
                 src_for_tar = rewritten;
             } else if spec.name == "wasm-browser" && rel == "kernel/src/kernel.rs" {
-                let txt = fs::read_to_string(&f)
-                    .map_err(|e| format!("read '{}': {e}", f.display()))?
-                    .replace("../../../../specs/policy/", "../../specs/policy/");
+                let raw =
+                    fs::read_to_string(&f).map_err(|e| format!("read '{}': {e}", f.display()))?;
+                let txt = replace_required(
+                    &raw,
+                    "../../../../specs/policy/",
+                    "../../specs/policy/",
+                    &rel,
+                )?;
                 let rewritten = stage_dir.join("kernel.rs");
                 fs::write(&rewritten, txt)
                     .map_err(|e| format!("write '{}': {e}", rewritten.display()))?;
                 src_for_tar = rewritten;
             } else if spec.name == "zig" && rel == "build.zig.zon" {
-                let txt = fs::read_to_string(&f)
-                    .map_err(|e| format!("read '{}': {e}", f.display()))?
-                    .replace(
-                        "../../client-core/zig/libdagger-zig",
-                        "vendor/libdagger-zig",
-                    );
+                let raw =
+                    fs::read_to_string(&f).map_err(|e| format!("read '{}': {e}", f.display()))?;
+                let txt = replace_required(
+                    &raw,
+                    "../../client-core/zig/libdagger-zig",
+                    "vendor/libdagger-zig",
+                    &rel,
+                )?;
                 let rewritten = stage_dir.join("build.zig.zon");
                 fs::write(&rewritten, txt)
                     .map_err(|e| format!("write '{}': {e}", rewritten.display()))?;
@@ -750,7 +726,7 @@ pub fn package_sdks(root: &Path, out_dir: &Path) -> Result<(), String> {
         epoch,
         &sdk_sbom_entries,
         &abi_sbom_entries,
-    );
+    )?;
     let sbom_bytes =
         serde_json::to_vec_pretty(&sbom_doc).map_err(|e| format!("serialize {sbom_name}: {e}"))?;
     let sbom_path = out_dir.join(sbom_name);
@@ -874,8 +850,13 @@ pub fn verify_package(pkg_dir: &Path) -> Result<(), String> {
         return Err("unexpected SDK_RELEASE_MANIFEST.json schema".to_string());
     }
     let git_commit = manifest["git_commit"].as_str().unwrap_or("");
-    if git_commit.len() != 40 || !git_commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("SDK_RELEASE_MANIFEST.json missing valid 40-hex git_commit".to_string());
+    if git_commit.len() != 40
+        || !git_commit.bytes().all(|b| b.is_ascii_hexdigit())
+        || git_commit.bytes().all(|b| b == b'0')
+    {
+        return Err(
+            "SDK_RELEASE_MANIFEST.json missing valid non-zero 40-hex git_commit".to_string(),
+        );
     }
 
     let sdks = manifest["sdks"]
@@ -947,7 +928,11 @@ pub fn verify_package(pkg_dir: &Path) -> Result<(), String> {
                 .output()
                 .map_err(|e| format!("tar extract '{member}' from '{archive}': {e}"))?;
             if !cat_out.status.success() {
-                continue;
+                return Err(format!(
+                    "tar extract '{member}' from '{archive}' failed ({}): {}",
+                    cat_out.status,
+                    String::from_utf8_lossy(&cat_out.stderr).trim()
+                ));
             }
             let text = String::from_utf8_lossy(&cat_out.stdout);
             for line in text.lines() {
@@ -1037,19 +1022,21 @@ pub fn verify_package(pkg_dir: &Path) -> Result<(), String> {
 
     let sums_raw = fs::read_to_string(pkg_dir.join("SHA384SUMS"))
         .map_err(|e| format!("read SHA384SUMS: {e}"))?;
-    let mut seen_sums: BTreeMap<String, String> = BTreeMap::new();
-    for line in sums_raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Some((digest, rel)) = trimmed.split_once("  ") else {
-            return Err(format!("malformed SHA384SUMS line: '{trimmed}'"));
-        };
-        seen_sums.insert(rel.to_string(), digest.to_string());
-    }
+    let seen_sums = parse_sha384sums(&sums_raw)?;
     if seen_sums != expected_sums {
         return Err("SHA384SUMS mismatch against verified SDK package contents".to_string());
+    }
+    let mut disk_files = Vec::new();
+    walk_files(pkg_dir, &[], &mut disk_files)?;
+    let mut expected_disk: BTreeSet<String> = expected_sums.keys().cloned().collect();
+    expected_disk.insert("SHA384SUMS".to_string());
+    let actual_disk: BTreeSet<String> = disk_files.iter().map(|p| rel_posix(pkg_dir, p)).collect();
+    if actual_disk != expected_disk {
+        let extra: Vec<&String> = actual_disk.difference(&expected_disk).collect();
+        let missing: Vec<&String> = expected_disk.difference(&actual_disk).collect();
+        return Err(format!(
+            "SDK package directory contents mismatch: extra={extra:?}, missing={missing:?}"
+        ));
     }
 
     println!(
@@ -1068,8 +1055,7 @@ mod tests {
     #[test]
     fn sdk_package_builds_verifies_and_rejects_tamper() {
         let root = default_repo_root();
-        let out_dir =
-            std::env::temp_dir().join(format!("ckx-sdk-package-test-{}", std::process::id()));
+        let out_dir = crate::unique_temp_dir("ckx-sdk-package-test");
         let _ = fs::remove_dir_all(&out_dir);
 
         package_sdks(&root, &out_dir).unwrap();
@@ -1103,7 +1089,7 @@ mod tests {
 
     #[test]
     fn sdk_audit_passes_complete_fixture_and_fails_missing_marker() {
-        let tmp = std::env::temp_dir().join(format!("ckx-sdk-audit-test-{}", std::process::id()));
+        let tmp = crate::unique_temp_dir("ckx-sdk-audit-test");
         let _ = fs::remove_dir_all(&tmp);
 
         let files: &[(&str, &str)] = &[

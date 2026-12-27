@@ -1,5 +1,7 @@
 //! Structured NIST SP 800-53 AU-12 audit record formatting, sinks, and ML-DSA-87 signed receipts.
 
+use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -8,6 +10,9 @@ use libdagger_domain::{DomainError, MerkleFlightRecorder, MerkleInclusionProof, 
 
 /// Domain-separation context string for FIPS 204 ML-DSA-87 signed LB AU-12 audit records.
 pub const LB_AUDIT_CONTEXT: &[u8] = b"ckodex.dagger-lb.audit.v1";
+
+/// Maximum number of retained in-memory AU-12 audit records (ring-buffer cap).
+pub const MAX_AUDIT_RECORDS: usize = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuditVerdict {
@@ -77,9 +82,14 @@ fn json_str(s: &str) -> String {
         match ch {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000c}' => out.push_str("\\f"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if (c as u32) <= 0x1f => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }
@@ -93,7 +103,7 @@ pub trait AuditSink: Send + Sync {
 
 #[derive(Debug, Default)]
 pub struct MemoryAuditSink {
-    records: Arc<Mutex<Vec<AuditRecord>>>,
+    records: Arc<Mutex<VecDeque<AuditRecord>>>,
 }
 
 impl MemoryAuditSink {
@@ -102,19 +112,29 @@ impl MemoryAuditSink {
     }
 
     pub fn snapshot(&self) -> Vec<AuditRecord> {
-        self.records
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        match self.records.lock() {
+            Ok(guard) => guard.iter().cloned().collect(),
+            Err(_) => {
+                eprintln!("dagger-lb-rs: MemoryAuditSink mutex poisoned");
+                Vec::new()
+            }
+        }
     }
 }
 
 impl AuditSink for MemoryAuditSink {
     fn emit(&self, record: AuditRecord) {
-        self.records
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(record);
+        match self.records.lock() {
+            Ok(mut guard) => {
+                if guard.len() >= MAX_AUDIT_RECORDS {
+                    guard.pop_front();
+                }
+                guard.push_back(record);
+            }
+            Err(_) => {
+                eprintln!("dagger-lb-rs: MemoryAuditSink mutex poisoned during emit");
+            }
+        }
     }
 }
 
@@ -165,33 +185,11 @@ impl SignedAuditRecord {
                 "signed AU-12 audit payload digest mismatch".to_string(),
             ));
         }
-        let pk_bytes = decode_hex(&self.verifying_key_hex)?;
-        let sig_bytes = decode_hex(&self.signature_hex)?;
+        let pk_bytes = hex::decode(&self.verifying_key_hex)
+            .map_err(|e| DomainError::SlsaUnverified(format!("invalid audit pk hex: {e}")))?;
+        let sig_bytes = hex::decode(&self.signature_hex)
+            .map_err(|e| DomainError::SlsaUnverified(format!("invalid audit sig hex: {e}")))?;
         MlDsa87Signer::verify_with_context(&pk_bytes, line.as_bytes(), LB_AUDIT_CONTEXT, &sig_bytes)
-    }
-}
-
-fn decode_hex(s: &str) -> Result<Vec<u8>, DomainError> {
-    if !s.len().is_multiple_of(2) {
-        return Err(DomainError::SlsaUnverified(
-            "odd-length hex string".to_string(),
-        ));
-    }
-    let mut out = Vec::with_capacity(s.len() / 2);
-    for pair in s.as_bytes().as_chunks::<2>().0 {
-        let hi = from_hex_nibble(pair[0])?;
-        let lo = from_hex_nibble(pair[1])?;
-        out.push((hi << 4) | lo);
-    }
-    Ok(out)
-}
-
-fn from_hex_nibble(b: u8) -> Result<u8, DomainError> {
-    match b {
-        b'0'..=b'9' => Ok(b - b'0'),
-        b'a'..=b'f' => Ok(b - b'a' + 10),
-        b'A'..=b'F' => Ok(b - b'A' + 10),
-        _ => Err(DomainError::SlsaUnverified("invalid hex digit".to_string())),
     }
 }
 
@@ -199,7 +197,7 @@ fn from_hex_nibble(b: u8) -> Result<u8, DomainError> {
 /// and appending each receipt to an RFC 9162 SHA-384 Merkle flight recorder.
 pub struct SignedMemoryAuditSink {
     signer: Arc<MlDsa87Signer>,
-    records: Arc<Mutex<Vec<SignedAuditRecord>>>,
+    records: Arc<Mutex<VecDeque<SignedAuditRecord>>>,
     merkle: Arc<Mutex<MerkleFlightRecorder>>,
 }
 
@@ -208,31 +206,37 @@ impl SignedMemoryAuditSink {
     pub fn new(signer: Arc<MlDsa87Signer>) -> Self {
         Self {
             signer,
-            records: Arc::new(Mutex::new(Vec::new())),
+            records: Arc::new(Mutex::new(VecDeque::new())),
             merkle: Arc::new(Mutex::new(MerkleFlightRecorder::new())),
         }
     }
 
     #[must_use]
     pub fn snapshot_signed(&self) -> Vec<SignedAuditRecord> {
-        self.records
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        match self.records.lock() {
+            Ok(guard) => guard.iter().cloned().collect(),
+            Err(_) => {
+                eprintln!("dagger-lb-rs: SignedMemoryAuditSink records mutex poisoned");
+                Vec::new()
+            }
+        }
     }
 
     #[must_use]
     pub fn merkle_root_hex(&self) -> String {
-        self.merkle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .root_hex()
+        match self.merkle.lock() {
+            Ok(guard) => guard.root_hex(),
+            Err(_) => {
+                eprintln!("dagger-lb-rs: SignedMemoryAuditSink merkle mutex poisoned");
+                String::new()
+            }
+        }
     }
 
     pub fn inclusion_proof(&self, index: usize) -> Result<MerkleInclusionProof, DomainError> {
         self.merkle
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map_err(|_| DomainError::Io("audit merkle mutex poisoned".to_string()))?
             .inclusion_proof(index)
     }
 }
@@ -248,15 +252,17 @@ impl AuditSink for SignedMemoryAuditSink {
             eprintln!("dagger-lb-rs: ML-DSA-87 audit signing failed");
             return;
         };
-        let signature_hex = encode_hex(&sig);
+        let signature_hex = hex::encode(sig);
         let verifying_key_hex = self.signer.verifying_key_hex();
         let leaf = format!("{payload_sha384}|{verifying_key_hex}|{signature_hex}");
 
-        let (merkle_index, merkle_root_hex) = self
-            .merkle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .append(leaf.as_bytes());
+        let (merkle_index, merkle_root_hex) = match self.merkle.lock() {
+            Ok(mut guard) => guard.append(leaf.as_bytes()),
+            Err(_) => {
+                eprintln!("dagger-lb-rs: SignedMemoryAuditSink merkle mutex poisoned during emit");
+                return;
+            }
+        };
 
         let signed = SignedAuditRecord {
             record,
@@ -267,19 +273,16 @@ impl AuditSink for SignedMemoryAuditSink {
             merkle_index,
             merkle_root_hex,
         };
-        self.records
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(signed);
+        match self.records.lock() {
+            Ok(mut guard) => {
+                if guard.len() >= MAX_AUDIT_RECORDS {
+                    guard.pop_front();
+                }
+                guard.push_back(signed);
+            }
+            Err(_) => {
+                eprintln!("dagger-lb-rs: SignedMemoryAuditSink records mutex poisoned during emit");
+            }
+        }
     }
-}
-
-fn encode_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
 }

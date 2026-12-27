@@ -1,9 +1,9 @@
+ignore = ["target/", ".zig-cache/", "zig-out/", ".git/", "artifacts/"]
+check-generated = true
+
 # Inherit shared corporate tool pins and policies (one [[include]] supported)
 [[include]]
 source = "git.internal.corp/platform/dagger-base@v1.4.0"
-
-ignore = ["target/", ".zig-cache/", "zig-out/", ".git/", "artifacts/"]
-check-generated = true
 
 [modules.rust-ci]
 source = "./modules/rust-ci"

@@ -1,0 +1,10 @@
+exclude:
+  - "./artifacts/**"
+  - "./.win-target/**"
+  - "./.cache/**"
+  - "**/target-*/**"
+  - "**/.zig-cache/**"
+  - "**/zig-out*/**"
+  - "**/bin/**"
+  - "**/obj/**"
+  - "**/.build/**"

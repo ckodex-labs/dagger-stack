@@ -103,35 +103,44 @@ impl GovernedDagRunner {
         Ok(())
     }
 
-    /// Expands a dynamic matrix while enforcing `policy.max_dynamic_expansion`.
+    /// Expands a dynamic matrix while enforcing `policy.max_dynamic_expansion`,
+    /// `policy.max_nodes`, and duplicate node-ID rejection atomically before mutating `self.nodes`.
     pub fn expand_dynamic<T, F>(&mut self, items: &[T], mut build: F) -> Result<usize, SdkError>
     where
         F: FnMut(&T) -> Result<(WorkflowNodeSpec, NodeFn), SdkError>,
     {
         let existing_dynamic = self.nodes.iter().filter(|(s, _)| s.dynamic).count();
-        if existing_dynamic.saturating_add(items.len()) > self.policy.max_dynamic_expansion {
+        let next_dynamic = existing_dynamic.saturating_add(items.len());
+        if next_dynamic > self.policy.max_dynamic_expansion {
             return Err(SdkError {
                 code: DaggerStatus::ErrScopeBudgetExhausted as i32,
                 message: format!(
-                    "dynamic expansion {} exceeds max_dynamic_expansion {}",
-                    existing_dynamic.saturating_add(items.len()),
+                    "dynamic expansion {next_dynamic} exceeds max_dynamic_expansion {}",
                     self.policy.max_dynamic_expansion
                 ),
             });
         }
-        let mut added = 0usize;
+        if self.nodes.len().saturating_add(items.len()) > self.policy.max_nodes {
+            return Err(SdkError {
+                code: DaggerStatus::ErrScopeBudgetExhausted as i32,
+                message: format!("workflow max_nodes ({}) reached", self.policy.max_nodes),
+            });
+        }
+        let mut seen: BTreeSet<String> = self.nodes.iter().map(|(s, _)| s.id.clone()).collect();
+        let mut staged: Vec<(WorkflowNodeSpec, NodeFn)> = Vec::with_capacity(items.len());
         for item in items {
             let (mut spec, f) = build(item)?;
             spec.dynamic = true;
-            if self.nodes.len() >= self.policy.max_nodes {
+            if !seen.insert(spec.id.clone()) {
                 return Err(SdkError {
-                    code: DaggerStatus::ErrScopeBudgetExhausted as i32,
-                    message: format!("workflow max_nodes ({}) reached", self.policy.max_nodes),
+                    code: DaggerStatus::ErrInvalidArg as i32,
+                    message: format!("duplicate workflow node id '{}'", spec.id),
                 });
             }
-            self.nodes.push((spec, f));
-            added += 1;
+            staged.push((spec, f));
         }
+        let added = staged.len();
+        self.nodes.extend(staged);
         Ok(added)
     }
 
@@ -160,7 +169,10 @@ impl GovernedDagRunner {
             let mut to_run: Vec<(&WorkflowNodeSpec, &NodeFn)> = Vec::new();
             for node_id in wave {
                 let Some((spec, func)) = node_map.get(node_id.as_str()) else {
-                    continue;
+                    return Err(SdkError {
+                        code: DaggerStatus::ErrInternal as i32,
+                        message: format!("workflow validator returned unknown node id '{node_id}'"),
+                    });
                 };
                 if cancel.is_some_and(CancelToken::is_cancelled) {
                     outcomes.insert(
@@ -209,7 +221,8 @@ impl GovernedDagRunner {
                             cache_mode: &cache_mode,
                             cancel,
                         };
-                        handles.push(scope.spawn(move || {
+                        let t_dispatch = Instant::now();
+                        let h = scope.spawn(move || {
                             let t0 = Instant::now();
                             let res = func(&ctx);
                             let dur = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -241,9 +254,31 @@ impl GovernedDagRunner {
                                     detail: err.message,
                                 },
                             }
-                        }));
+                        });
+                        handles.push((spec, t_dispatch, h));
                     }
-                    handles.into_iter().filter_map(|h| h.join().ok()).collect()
+                    handles
+                        .into_iter()
+                        .map(|(spec, t_dispatch, h)| match h.join() {
+                            Ok(outcome) => outcome,
+                            Err(payload) => {
+                                let reason = payload
+                                    .downcast_ref::<&str>()
+                                    .map(|s| (*s).to_string())
+                                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                                    .unwrap_or_else(|| "unknown panic payload".to_string());
+                                NodeOutcome {
+                                    node_id: spec.id.clone(),
+                                    mandatory: spec.mandatory,
+                                    verdict: NodeVerdict::Failed,
+                                    duration_ms: u64::try_from(t_dispatch.elapsed().as_millis())
+                                        .unwrap_or(u64::MAX),
+                                    evidence_sha384: String::new(),
+                                    detail: format!("worker thread panicked: {reason}"),
+                                }
+                            }
+                        })
+                        .collect()
                 });
                 for outcome in chunk_results {
                     outcomes.insert(outcome.node_id.clone(), outcome);
@@ -286,33 +321,75 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    fn spawn_mock_dagger() -> (String, Arc<AtomicBool>, thread::JoinHandle<()>) {
+    fn read_http_request(sock: &mut std::net::TcpStream) -> Result<String, String> {
+        let mut data = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end = loop {
+            let n = sock.read(&mut chunk).map_err(|e| format!("read: {e}"))?;
+            if n == 0 {
+                return Err("unexpected EOF reading headers".to_string());
+            }
+            data.extend_from_slice(&chunk[..n]);
+            if let Some(idx) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                break idx + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&data[..header_end]);
+        let content_len = headers
+            .lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        while data.len().saturating_sub(header_end) < content_len {
+            let n = sock
+                .read(&mut chunk)
+                .map_err(|e| format!("read body: {e}"))?;
+            if n == 0 {
+                return Err("unexpected EOF reading body".to_string());
+            }
+            data.extend_from_slice(&chunk[..n]);
+        }
+        Ok(String::from_utf8_lossy(&data).into_owned())
+    }
+
+    fn spawn_mock_dagger() -> (
+        String,
+        Arc<AtomicBool>,
+        thread::JoinHandle<Result<(), String>>,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
-        let h = thread::spawn(move || {
+        let h = thread::spawn(move || -> Result<(), String> {
             while !stop_bg.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut sock, _)) => {
-                        let _ = sock.set_nonblocking(false);
-                        let mut buf = [0u8; 4096];
-                        let _ = sock.read(&mut buf);
+                        sock.set_nonblocking(false)
+                            .map_err(|e| format!("set_nonblocking: {e}"))?;
+                        let _ = read_http_request(&mut sock)?;
                         let body = r#"{"data":{"version":"v1.0.0+workflow-test"}}"#;
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
                         );
-                        let _ = sock.write_all(resp.as_bytes());
-                        let _ = sock.flush();
+                        sock.write_all(resp.as_bytes())
+                            .map_err(|e| format!("write: {e}"))?;
+                        sock.flush().map_err(|e| format!("flush: {e}"))?;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(2));
                     }
-                    Err(_) => break,
+                    Err(e) => return Err(format!("accept: {e}")),
                 }
             }
+            Ok(())
         });
         (format!("http://{addr}/query"), stop, h)
     }
@@ -432,6 +509,78 @@ mod tests {
         );
 
         stop.store(true, Ordering::SeqCst);
-        let _ = srv.join();
+        srv.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn workflow_maps_panicked_worker_to_failed_and_validates_expand_dynamic_atomically() {
+        let _ = DaggerRuntime::init_with_fips(CryptoProfile::Cnsa2Strict, false);
+        let client = DaggerClient::open("unix:///tmp/nonexistent-workflow-panic.sock").unwrap();
+        let exec = ResilientExecutor::new(
+            RetryPolicy::default(),
+            CircuitBreaker::new(3, Duration::from_secs(10)),
+        );
+        let policy = WorkflowGraphPolicy {
+            max_nodes: 3,
+            max_parallelism: 2,
+            max_dynamic_expansion: 3,
+            mandatory_node_ids: BTreeSet::from(["root".to_string()]),
+        };
+
+        let mut runner = GovernedDagRunner::new(policy.clone());
+        runner
+            .add_node(spec("root", &[], true), |_| {
+                panic!("simulated worker panic");
+            })
+            .unwrap();
+        runner
+            .add_node(spec("after", &["root"], true), |_| {
+                Ok(NodeExecutionOutput {
+                    verdict: NodeVerdict::Passed,
+                    evidence_sha384: String::new(),
+                    detail: "must be skipped".to_string(),
+                })
+            })
+            .unwrap();
+
+        let report = runner
+            .execute(&client, &exec, CacheMode::FreshCleanRoom, None)
+            .unwrap();
+        assert!(!report.fan_in.complete);
+        let root_out = report.outcomes.get("root").unwrap();
+        assert_eq!(root_out.verdict, NodeVerdict::Failed);
+        assert!(root_out.detail.contains("panicked"));
+        assert_eq!(
+            report.outcomes.get("after").unwrap().verdict,
+            NodeVerdict::Skipped
+        );
+
+        // Atomic duplicate rejection leaves existing nodes untouched
+        let mut atomic = GovernedDagRunner::new(policy);
+        atomic
+            .add_node(spec("root", &[], true), |_| {
+                Ok(NodeExecutionOutput {
+                    verdict: NodeVerdict::Passed,
+                    evidence_sha384: String::new(),
+                    detail: "ok".to_string(),
+                })
+            })
+            .unwrap();
+        let dup_err = atomic
+            .expand_dynamic(&["dyn-1", "root"], |name| {
+                Ok((
+                    spec(name, &[], false),
+                    Box::new(|_| {
+                        Ok(NodeExecutionOutput {
+                            verdict: NodeVerdict::Passed,
+                            evidence_sha384: String::new(),
+                            detail: "ok".to_string(),
+                        })
+                    }),
+                ))
+            })
+            .unwrap_err();
+        assert_eq!(dup_err.code, DaggerStatus::ErrInvalidArg as i32);
+        assert_eq!(atomic.nodes.len(), 1);
     }
 }
