@@ -14,6 +14,7 @@ namespace Ckodex.Dagger
     public sealed unsafe class DaggerCancelToken : IDisposable
     {
         private readonly NativeFunctionTable _fn;
+        internal NativeFunctionTable Functions => _fn;
         internal readonly DaggerCancelTokenSafeHandle Handle;
         private int _disposed;
 
@@ -216,6 +217,80 @@ namespace Ckodex.Dagger
             }
         }
 
+        public nint WaitHandle
+        {
+            get
+            {
+                EnsureNotDisposed();
+                bool added = false;
+                try
+                {
+                    _handle.DangerousAddRef(ref added);
+                    return _fn.ClientWaitHandle(_handle.DangerousGetHandle());
+                }
+                finally
+                {
+                    if (added) _handle.DangerousRelease();
+                }
+            }
+        }
+
+        private void EnsureSameLibrary(DaggerCancelToken cancelToken)
+        {
+            if (!ReferenceEquals(cancelToken.Functions, _fn))
+            {
+                throw new ArgumentException("cancelToken belongs to a different LibDagger instance", nameof(cancelToken));
+            }
+        }
+
+        private void EnsureSameLibrary(DaggerScope scope)
+        {
+            if (!ReferenceEquals(scope.Functions, _fn))
+            {
+                throw new ArgumentException("scope belongs to a different libdagger instance", nameof(scope));
+            }
+        }
+
+        public ulong EvalSubmit(string query, DaggerCancelToken? cancelToken = null)
+        {
+            EnsureNotDisposed();
+            byte[] qBytes = Encoding.UTF8.GetBytes(query);
+            bool cliAdded = false;
+            bool tokAdded = false;
+            try
+            {
+                _handle.DangerousAddRef(ref cliAdded);
+                nint tokPtr = 0;
+                if (cancelToken is not null)
+                {
+                    cancelToken.EnsureNotDisposed();
+                    EnsureSameLibrary(cancelToken);
+                    cancelToken.Handle.DangerousAddRef(ref tokAdded);
+                    tokPtr = cancelToken.Handle.DangerousGetHandle();
+                }
+                ulong requestId = 0;
+                nint errPtr = 0;
+                int st;
+                fixed (byte* qPtr = qBytes)
+                {
+                    st = _fn.EvalSubmit(
+                        _handle.DangerousGetHandle(),
+                        qPtr,
+                        (nuint)qBytes.Length,
+                        tokPtr,
+                        &requestId,
+                        &errPtr);
+                }
+                _fn.CheckStatus(st, errPtr);
+                return requestId;
+            }
+            finally
+            {
+                if (tokAdded && cancelToken is not null) cancelToken.Handle.DangerousRelease();
+                if (cliAdded) _handle.DangerousRelease();
+            }
+        }
+
         public string ExecuteGraphQl(string query, DaggerCancelToken? cancelToken = null)
         {
             EnsureNotDisposed();
@@ -229,6 +304,7 @@ namespace Ckodex.Dagger
                 if (cancelToken is not null)
                 {
                     cancelToken.EnsureNotDisposed();
+                    EnsureSameLibrary(cancelToken);
                     cancelToken.Handle.DangerousAddRef(ref tokAdded);
                     tokPtr = cancelToken.Handle.DangerousGetHandle();
                 }
@@ -578,6 +654,7 @@ namespace Ckodex.Dagger
             EnsureNotDisposed();
             ArgumentNullException.ThrowIfNull(scope);
             scope.EnsureNotDisposed();
+            EnsureSameLibrary(scope);
             byte[] qBytes = Encoding.UTF8.GetBytes(query);
             bool cliAdded = false;
             bool scopeAdded = false;

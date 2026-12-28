@@ -21,7 +21,25 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def shared_ext() -> str:
-    return "dylib" if sys.platform == "darwin" else "so"
+    if sys.platform == "win32":
+        return "dll"
+    if sys.platform == "darwin":
+        return "dylib"
+    return "so"
+
+
+def wait_client_ready(api: ld.LibDagger, client: ctypes.c_void_p | ld.DaggerClient, timeout_ms: int) -> bool:
+    if sys.platform == "win32":
+        handle = client.wait_handle() if isinstance(client, ld.DaggerClient) else api.wait_handle(client)
+        if not handle:
+            return False
+        rc = ctypes.windll.kernel32.WaitForSingleObject(ctypes.c_void_p(handle), int(timeout_ms))
+        return rc == 0
+    pfd = client.poll_fd() if isinstance(client, ld.DaggerClient) else int(api.lib.dagger_client_poll_fd(client))
+    poller = select.poll()
+    poller.register(pfd, select.POLLIN)
+    ready = poller.poll(timeout_ms)
+    return bool(ready and (ready[0][1] & select.POLLIN))
 
 
 def run_suite_for_lib(name: str, lib_path: Path) -> None:
@@ -29,7 +47,7 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
         raise FileNotFoundError(f"Missing shared library for {name}: {lib_path}")
 
     api = ld.LibDagger(lib_path)
-    assert api.abi_version() == 0x00010100, f"{name}: bad abi_version"
+    assert api.abi_version() == 0x00010200, f"{name}: bad abi_version"
 
     # 1. Fail-closed FIPS POST test + bad struct_size / unknown flags / NULL pointers
     try:
@@ -147,11 +165,7 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
             )
             assert done_flag["called"] and done_flag["logged"]
 
-            pfd = api.lib.dagger_client_poll_fd(client)
-            poller = select.poll()
-            poller.register(pfd, select.POLLIN)
-            ready = poller.poll(500)
-            assert ready and (ready[0][1] & select.POLLIN)
+            assert wait_client_ready(api, client, 500)
 
             ev_arr = (ld.DaggerEvent * 2)()
             count = ctypes.c_size_t(0)
@@ -159,6 +173,21 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
             assert count.value == 1
             assert b'"python_cabi":"ok"' in ev_arr[0].payload.to_bytes()
             api.lib.dagger_bytes_free(ctypes.byref(ev_arr[0].payload))
+
+            # LIBDAGGER_1.2: wait_handle (0 on POSIX) + non-blocking eval_submit
+            if sys.platform != "win32":
+                assert api.wait_handle(client) == 0
+            sub_req_id = api.eval_submit(client, "{version}")
+            assert sub_req_id > 0
+            assert wait_client_ready(api, client, 5000)
+            sub_ev_arr = (ld.DaggerEvent * 2)()
+            sub_count = ctypes.c_size_t(0)
+            assert api.lib.dagger_client_drain_events(client, sub_ev_arr, 2, ctypes.byref(sub_count), ctypes.byref(err)) == ld.DAGGER_OK
+            assert sub_count.value == 1
+            assert int(sub_ev_arr[0].request_id) == sub_req_id
+            assert int(sub_ev_arr[0].status) == ld.DAGGER_OK
+            assert b'"python_cabi":"ok"' in sub_ev_arr[0].payload.to_bytes()
+            api.lib.dagger_bytes_free(ctypes.byref(sub_ev_arr[0].payload))
 
             # Secret 11-scheme parity (llmconfig://)
             sec_h = ctypes.c_void_p()
@@ -420,8 +449,20 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
         # drain_events(0) and pre-cancelled CancelToken
         with api.client_handle(f"http://127.0.0.1:{port}/query") as d_cli:
             assert d_cli.drain_events(0) == []
+            if sys.platform != "win32":
+                assert d_cli.wait_handle() == 0
+            m_req_id = d_cli.eval_submit("{version}")
+            assert m_req_id > 0
+            assert wait_client_ready(api, d_cli, 5000)
+            m_evs = d_cli.drain_events(4)
+            assert len(m_evs) == 1 and m_evs[0][0] == m_req_id and m_evs[0][1] == ld.DAGGER_OK
             with api.cancel_token() as pre_tok:
                 pre_tok.cancel()
+                c_req_id = d_cli.eval_submit("{version}", cancel_token=pre_tok)
+                assert c_req_id > m_req_id
+                assert wait_client_ready(api, d_cli, 5000)
+                c_evs = d_cli.drain_events(4)
+                assert len(c_evs) == 1 and c_evs[0][0] == c_req_id and c_evs[0][1] == ld.DAGGER_ERR_CANCELLED
                 try:
                     d_cli.execute_graphql("{version}", cancel_token=pre_tok)
                     raise AssertionError(f"{name}: pre-cancelled token did not fail")
@@ -610,14 +651,48 @@ def run_live(name: str, lib_path: Path) -> None:
         print(f"LIVE PASS: Python -> {name} -> Dagger engine ({v_resp.strip()})")
 
 
+def run_cross_library_affinity_test(rust_lib: Path, zig_lib: Path) -> None:
+    if not rust_lib.exists() or not zig_lib.exists():
+        return
+    rust_api = ld.LibDagger(rust_lib)
+    zig_api = ld.LibDagger(zig_lib)
+    rust_api.init(profile=ld.DAGGER_CRYPTO_CNSA2_STRICT, simulate_post_failure=False, require_fips_post=False)
+    zig_api.init(profile=ld.DAGGER_CRYPTO_CNSA2_STRICT, simulate_post_failure=False, require_fips_post=False)
+    with rust_api.client_handle("http://127.0.0.1:1/query") as rust_cli, zig_api.cancel_token() as zig_tok:
+        for label, fn in (
+            ("execute_graphql", lambda: rust_cli.execute_graphql("{version}", cancel_token=zig_tok)),
+            ("eval_submit", lambda: rust_cli.eval_submit("{version}", cancel_token=zig_tok)),
+        ):
+            try:
+                fn()
+                raise AssertionError(f"cross-lib: {label} accepted foreign CancelToken")
+            except ValueError:
+                pass
+        with zig_tok._borrow_ptr() as foreign_raw_ptr:
+            for label, fn in (
+                ("raw execute_graphql", lambda: rust_cli.execute_graphql("{version}", cancel_token=foreign_raw_ptr)),
+                ("raw eval_submit", lambda: rust_cli.eval_submit("{version}", cancel_token=foreign_raw_ptr)),
+            ):
+                try:
+                    fn()
+                    raise AssertionError(f"cross-lib: {label} accepted foreign raw cancel_token pointer")
+                except ValueError:
+                    pass
+    print("PASS: Python cross-library cancel_token affinity rejection (typed + raw pointer)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true", help="Run against live DAGGER_SESSION_PORT")
     args = parser.parse_args()
 
     ext = shared_ext()
-    rust_lib = REPO_ROOT / f"client-core/rust/target-cabi/debug/liblibdagger_ffi.{ext}"
-    zig_lib = REPO_ROOT / f"client-core/zig/libdagger-zig/zig-out/lib/libdagger_zig.{ext}"
+    if sys.platform == "win32":
+        rust_lib = REPO_ROOT / f"client-core/rust/target-cabi/debug/libdagger_ffi.{ext}"
+        zig_lib = REPO_ROOT / f"client-core/zig/libdagger-zig/zig-out/bin/dagger_zig.{ext}"
+    else:
+        rust_lib = REPO_ROOT / f"client-core/rust/target-cabi/debug/liblibdagger_ffi.{ext}"
+        zig_lib = REPO_ROOT / f"client-core/zig/libdagger-zig/zig-out/lib/libdagger_zig.{ext}"
 
     if args.live:
         run_live("rust-ffi", rust_lib)
@@ -625,6 +700,7 @@ def main() -> int:
     else:
         run_suite_for_lib("rust-ffi", rust_lib)
         run_suite_for_lib("zig-cabi", zig_lib)
+        run_cross_library_affinity_test(rust_lib, zig_lib)
         print("UNIVERSAL PYTHON C ABI SUITE: 2/2 IMPLEMENTATIONS PASSED")
     return 0
 

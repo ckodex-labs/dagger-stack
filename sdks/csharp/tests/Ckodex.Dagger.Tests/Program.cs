@@ -546,6 +546,43 @@ namespace Ckodex.Dagger.Tests
                     DaggerStatus.ErrCancelled);
             });
 
+            // 9b. LIBDAGGER_1.2: WaitHandle & non-blocking EvalSubmit
+            RunTest(bname, "eval_submit_and_wait_handle", () =>
+            {
+                if (!OperatingSystem.IsWindows())
+                {
+                    AssertEqual(client.WaitHandle, (nint)0, "POSIX WaitHandle must be IntPtr.Zero");
+                }
+                ulong reqId = client.EvalSubmit("{version}");
+                Assert(reqId > 0, $"expected monotonic request id > 0, got {reqId}");
+                IReadOnlyList<DaggerEvent> submitted = Array.Empty<DaggerEvent>();
+                long deadline = Environment.TickCount64 + 5000;
+                while (submitted.Count == 0 && Environment.TickCount64 < deadline)
+                {
+                    submitted = client.DrainEvents(4);
+                    if (submitted.Count == 0) Thread.Sleep(10);
+                }
+                AssertEqual(submitted.Count, 1, "eval_submit event count");
+                AssertEqual(submitted[0].RequestId, reqId, "eval_submit request id");
+                AssertEqual(submitted[0].Status, DaggerStatus.Ok, "eval_submit status");
+                Assert(submitted[0].Payload.Contains("v1.0.0-csharp"), $"unexpected eval_submit payload: {submitted[0].Payload}");
+
+                using var cancelTok = lib.NewCancelToken();
+                cancelTok.Cancel();
+                ulong cancelReqId = client.EvalSubmit("{version}", cancelTok);
+                Assert(cancelReqId > reqId, $"expected monotonic cancel request id > {reqId}, got {cancelReqId}");
+                IReadOnlyList<DaggerEvent> cancelledEvs = Array.Empty<DaggerEvent>();
+                deadline = Environment.TickCount64 + 5000;
+                while (cancelledEvs.Count == 0 && Environment.TickCount64 < deadline)
+                {
+                    cancelledEvs = client.DrainEvents(4);
+                    if (cancelledEvs.Count == 0) Thread.Sleep(10);
+                }
+                AssertEqual(cancelledEvs.Count, 1, "cancelled eval_submit event count");
+                AssertEqual(cancelledEvs[0].RequestId, cancelReqId, "cancelled eval_submit request id");
+                AssertEqual(cancelledEvs[0].Status, DaggerStatus.ErrCancelled, "cancelled eval_submit status");
+            });
+
             // 10. Secret 11-scheme parity + oversized/invalid URI rejection
             RunTest(bname, "secrets_11_schemes_and_adversarial_limits", () =>
             {
@@ -1305,6 +1342,49 @@ namespace Ckodex.Dagger.Tests
             return 0;
         }
 
+        private static void RunCrossLibraryAffinityTest(string repoRoot, string? rustLibOverride)
+        {
+            string rustPath = string.IsNullOrWhiteSpace(rustLibOverride)
+                ? NativeFunctionTable.DefaultLibraryPath(DaggerBackendKind.RustFfi, repoRoot)
+                : rustLibOverride;
+            string zigPath = NativeFunctionTable.DefaultLibraryPath(DaggerBackendKind.ZigCabi, repoRoot);
+            if (!SysFile.Exists(rustPath) || !SysFile.Exists(zigPath))
+            {
+                return;
+            }
+            using var rustLib = new DaggerLibrary(rustPath);
+            using var zigLib = new DaggerLibrary(zigPath);
+            rustLib.Initialize(DaggerCryptoProfile.Cnsa2Strict, requireFipsPost: false);
+            zigLib.Initialize(DaggerCryptoProfile.Cnsa2Strict, requireFipsPost: false);
+            using DaggerClient rustClient = rustLib.OpenClient("http://127.0.0.1:1/query");
+            using DaggerCancelToken zigToken = zigLib.NewCancelToken();
+
+            RunTest("cross-lib", "reject_foreign_cancel_token", () =>
+            {
+                bool execThrew = false;
+                try
+                {
+                    _ = rustClient.ExecuteGraphQl("{version}", zigToken);
+                }
+                catch (ArgumentException)
+                {
+                    execThrew = true;
+                }
+                Assert(execThrew, "ExecuteGraphQl must throw ArgumentException for foreign cancelToken");
+
+                bool submitThrew = false;
+                try
+                {
+                    _ = rustClient.EvalSubmit("{version}", zigToken);
+                }
+                catch (ArgumentException)
+                {
+                    submitThrew = true;
+                }
+                Assert(submitThrew, "EvalSubmit must throw ArgumentException for foreign cancelToken");
+            });
+        }
+
         private static int Main(string[] args)
         {
             bool live = false;
@@ -1388,6 +1468,7 @@ namespace Ckodex.Dagger.Tests
             if (!requireLiveFips)
             {
                 RunSuiteForBackend(repoRoot, DaggerBackendKind.ZigCabi);
+                RunCrossLibraryAffinityTest(repoRoot, rustLibOverride);
             }
 
             Console.WriteLine($"UNIVERSAL C# C ABI SUITE: passed={_passed}, failed={_failed}");

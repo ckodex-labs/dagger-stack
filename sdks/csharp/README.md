@@ -1,6 +1,6 @@
 # Ckodex.Dagger (.NET / C# Pure-BCL Client SDK)
 
-Zero-NuGet, air-gap-ready C# client SDK consuming the universal Zone Z2 C11 ABI (`LIBDAGGER_1.1`, all 32 exports) across **both** Rust (`liblibdagger_ffi`) and Zig (`libdagger_zig`) shared libraries on macOS, Linux, and Windows.
+Zero-NuGet, air-gap-ready C# client SDK consuming the universal Zone Z2 C11 ABI (`LIBDAGGER_1.2`, all 34 exports) across **both** Rust (`liblibdagger_ffi`) and Zig (`libdagger_zig`) shared libraries on macOS, Linux, and Windows.
 
 ## Properties
 

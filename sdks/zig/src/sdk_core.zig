@@ -171,7 +171,8 @@ pub const querybuilder = struct {
             .@"struct" => |info| {
                 try buf.append(allocator, '{');
                 var first = true;
-                inline for (info.field_names) |field_name| {
+                inline for (comptime if (@hasField(@TypeOf(info), "field_names")) info.field_names else info.fields) |field_entry| {
+                    const field_name = if (@typeInfo(@TypeOf(field_entry)) == .pointer) field_entry else field_entry.name;
                     if (!isValidGraphqlIdent(field_name)) return error.InvalidGraphqlIdentifier;
                     if (!first) try buf.append(allocator, ',');
                     first = false;

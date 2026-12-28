@@ -8,6 +8,7 @@ namespace Ckodex.Dagger
     public sealed unsafe class DaggerScope : IDisposable
     {
         private readonly NativeFunctionTable _fn;
+        internal NativeFunctionTable Functions => _fn;
         internal readonly DaggerScopeSafeHandle Handle;
         private int _disposed;
 

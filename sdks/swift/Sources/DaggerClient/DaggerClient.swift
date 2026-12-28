@@ -144,6 +144,7 @@ private typealias FnFipsStatus = @convention(c) (UnsafeMutablePointer<dagger_fip
 private typealias FnClientOpen = @convention(c) (UnsafePointer<dagger_client_options_t>?, UnsafeMutablePointer<OpaquePointer?>?, UnsafeMutablePointer<OpaquePointer?>?) -> dagger_status_t
 private typealias FnClientClose = @convention(c) (OpaquePointer?) -> Void
 private typealias FnClientPollFD = @convention(c) (OpaquePointer?) -> Int32
+private typealias FnClientWaitHandle = @convention(c) (OpaquePointer?) -> UnsafeMutableRawPointer?
 private typealias FnClientDrainEvents = @convention(c) (OpaquePointer?, UnsafeMutablePointer<dagger_event_t>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<OpaquePointer?>?) -> dagger_status_t
 private typealias FnClientSetSecret = @convention(c) (OpaquePointer?, UnsafePointer<dagger_secret_options_t>?, UnsafeMutablePointer<OpaquePointer?>?, UnsafeMutablePointer<OpaquePointer?>?) -> dagger_status_t
 private typealias FnQueryBuilderNew = @convention(c) (UnsafeMutablePointer<OpaquePointer?>?, UnsafeMutablePointer<OpaquePointer?>?) -> dagger_status_t
@@ -153,6 +154,7 @@ private typealias FnQueryBuilderBuild = @convention(c) (OpaquePointer?, UnsafeMu
 private typealias FnQueryBuilderFree = @convention(c) (OpaquePointer?) -> Void
 private typealias FnExecuteGraphQL = @convention(c) (OpaquePointer?, UnsafePointer<CChar>?, Int, OpaquePointer?, UnsafeMutablePointer<dagger_bytes_t>?, UnsafeMutablePointer<OpaquePointer?>?) -> dagger_status_t
 private typealias FnEvalAsync = @convention(c) (OpaquePointer?, UnsafePointer<CChar>?, Int, OpaquePointer?, dagger_eval_complete_cb?, dagger_log_cb?, UnsafeMutableRawPointer?, UnsafeMutablePointer<OpaquePointer?>?) -> dagger_status_t
+private typealias FnEvalSubmit = @convention(c) (OpaquePointer?, UnsafePointer<CChar>?, Int, OpaquePointer?, UnsafeMutablePointer<UInt64>?, UnsafeMutablePointer<OpaquePointer?>?) -> dagger_status_t
 private typealias FnCancelTokenNew = @convention(c) (UnsafeMutablePointer<OpaquePointer?>?, UnsafeMutablePointer<OpaquePointer?>?) -> dagger_status_t
 private typealias FnCancelTokenCancel = @convention(c) (OpaquePointer?) -> Void
 private typealias FnCancelTokenFree = @convention(c) (OpaquePointer?) -> Void
@@ -269,6 +271,7 @@ public final class LibDagger: @unchecked Sendable {
     fileprivate let fnClientOpen: FnClientOpen
     fileprivate let fnClientClose: FnClientClose
     fileprivate let fnClientPollFD: FnClientPollFD
+    fileprivate let fnClientWaitHandle: FnClientWaitHandle
     fileprivate let fnClientDrainEvents: FnClientDrainEvents
     fileprivate let fnClientSetSecret: FnClientSetSecret
     fileprivate let fnQueryBuilderNew: FnQueryBuilderNew
@@ -278,6 +281,7 @@ public final class LibDagger: @unchecked Sendable {
     fileprivate let fnQueryBuilderFree: FnQueryBuilderFree
     fileprivate let fnExecuteGraphQL: FnExecuteGraphQL
     fileprivate let fnEvalAsync: FnEvalAsync
+    fileprivate let fnEvalSubmit: FnEvalSubmit
     fileprivate let fnCancelTokenNew: FnCancelTokenNew
     fileprivate let fnCancelTokenCancel: FnCancelTokenCancel
     fileprivate let fnCancelTokenFree: FnCancelTokenFree
@@ -346,6 +350,7 @@ public final class LibDagger: @unchecked Sendable {
             let fnClientOpen = vt.client_open,
             let fnClientClose = vt.client_close,
             let fnClientPollFD = vt.client_poll_fd,
+            let fnClientWaitHandle = vt.client_wait_handle,
             let fnClientDrainEvents = vt.client_drain_events,
             let fnClientSetSecret = vt.client_set_secret,
             let fnQueryBuilderNew = vt.query_builder_new,
@@ -355,6 +360,7 @@ public final class LibDagger: @unchecked Sendable {
             let fnQueryBuilderFree = vt.query_builder_free,
             let fnExecuteGraphQL = vt.execute_graphql,
             let fnEvalAsync = vt.eval_async,
+            let fnEvalSubmit = vt.eval_submit,
             let fnCancelTokenNew = vt.cancel_token_new,
             let fnCancelTokenCancel = vt.cancel_token_cancel,
             let fnCancelTokenFree = vt.cancel_token_free,
@@ -381,6 +387,7 @@ public final class LibDagger: @unchecked Sendable {
         self.fnClientOpen = fnClientOpen
         self.fnClientClose = fnClientClose
         self.fnClientPollFD = fnClientPollFD
+        self.fnClientWaitHandle = fnClientWaitHandle
         self.fnClientDrainEvents = fnClientDrainEvents
         self.fnClientSetSecret = fnClientSetSecret
         self.fnQueryBuilderNew = fnQueryBuilderNew
@@ -390,6 +397,7 @@ public final class LibDagger: @unchecked Sendable {
         self.fnQueryBuilderFree = fnQueryBuilderFree
         self.fnExecuteGraphQL = fnExecuteGraphQL
         self.fnEvalAsync = fnEvalAsync
+        self.fnEvalSubmit = fnEvalSubmit
         self.fnCancelTokenNew = fnCancelTokenNew
         self.fnCancelTokenCancel = fnCancelTokenCancel
         self.fnCancelTokenFree = fnCancelTokenFree
@@ -550,7 +558,7 @@ private func handleClosedError() -> DaggerError {
 }
 
 public final class CancelToken: @unchecked Sendable {
-    private let lib: LibDagger
+    fileprivate let lib: LibDagger
     private let box: HandleBorrowBox
 
     fileprivate init(lib: LibDagger, handle: OpaquePointer) {
@@ -843,8 +851,60 @@ public final class DaggerClient: @unchecked Sendable {
         (try? box.borrow { h in lib.fnClientPollFD(h) }) ?? -1
     }
 
+    public var waitHandle: UnsafeMutableRawPointer? {
+        (try? box.borrow { h in lib.fnClientWaitHandle(h) }) ?? nil
+    }
+
+    private func ensureSameLibrary(_ cancelToken: CancelToken) throws {
+        guard cancelToken.lib === self.lib else {
+            throw DaggerError.abiError(
+                code: DaggerStatusCode.invalidArg.rawValue,
+                message: "cancelToken belongs to a different LibDagger instance"
+            )
+        }
+    }
+
+    private func ensureSameLibrary(_ scope: DaggerScope) throws {
+        guard scope.lib === self.lib else {
+            throw DaggerError.abiError(
+                code: DaggerStatusCode.invalidArg.rawValue,
+                message: "scope belongs to a different libdagger instance"
+            )
+        }
+    }
+
+    public func evalSubmit(_ query: String, cancelToken: CancelToken? = nil) throws -> UInt64 {
+        if let cancelToken {
+            try ensureSameLibrary(cancelToken)
+        }
+        return try box.borrow { h in
+            var requestId: UInt64 = 0
+            var errPtr: OpaquePointer? = nil
+            let queryBytes = Array(query.utf8)
+            let status: dagger_status_t
+            if let cancelToken {
+                status = try cancelToken.withHandle { tokH in
+                    queryBytes.withUnsafeBytes { rawBuf in
+                        let ptr = rawBuf.bindMemory(to: CChar.self).baseAddress
+                        return lib.fnEvalSubmit(h, ptr, queryBytes.count, tokH, &requestId, &errPtr)
+                    }
+                }
+            } else {
+                status = queryBytes.withUnsafeBytes { rawBuf in
+                    let ptr = rawBuf.bindMemory(to: CChar.self).baseAddress
+                    return lib.fnEvalSubmit(h, ptr, queryBytes.count, nil, &requestId, &errPtr)
+                }
+            }
+            try lib.checkStatus(status, errPtr)
+            return requestId
+        }
+    }
+
     public func executeGraphQL(_ query: String, cancelToken: CancelToken? = nil) throws -> String {
-        try box.borrow { h in
+        if let cancelToken {
+            try ensureSameLibrary(cancelToken)
+        }
+        return try box.borrow { h in
             var resp = dagger_bytes_t()
             var errPtr: OpaquePointer? = nil
             defer { lib.fnBytesFree(&resp) }
@@ -876,6 +936,9 @@ public final class DaggerClient: @unchecked Sendable {
         cancelToken: CancelToken? = nil,
         onLog: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
+        if let cancelToken {
+            try ensureSameLibrary(cancelToken)
+        }
         let token = try cancelToken ?? lib.newCancelToken()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -1043,7 +1106,8 @@ public final class DaggerClient: @unchecked Sendable {
     }
 
     public func executeGraphQLScoped(scope: DaggerScope, query: String) throws -> String {
-        try box.borrow { h in
+        try ensureSameLibrary(scope)
+        return try box.borrow { h in
             var resp = dagger_bytes_t(data: nil, len: 0)
             var cancelRcpt = dagger_bytes_t(data: nil, len: 0)
             var errPtr: OpaquePointer? = nil

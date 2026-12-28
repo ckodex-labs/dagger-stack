@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	ABIVersionExpected = uint32((1 << 16) | (1 << 8))
+	ABIVersionExpected = uint32((1 << 16) | (2 << 8))
 	SecretMaxBytes     = 128000
 )
 
@@ -235,8 +235,10 @@ type Event struct {
 
 // LibDagger holds registered purego bindings for one loaded C11 ABI shared library.
 type LibDagger struct {
-	mu     sync.RWMutex
-	handle atomic.Uintptr
+	mu             sync.RWMutex
+	handle         atomic.Uintptr
+	activeHandles  atomic.Int64
+	closeRequested atomic.Bool
 
 	fnAbiVersion        func() uint32
 	fnInit              func(opts *DaggerInitOptions, errOut *uintptr) int32
@@ -244,6 +246,7 @@ type LibDagger struct {
 	fnClientOpen        func(opts *DaggerClientOptions, cliOut *uintptr, errOut *uintptr) int32
 	fnClientClose       func(cli uintptr)
 	fnClientPollFD      func(cli uintptr) int32
+	fnClientWaitHandle  func(cli uintptr) uintptr
 	fnClientDrainEvents func(cli uintptr, eventsOut *DaggerEvent, maxEvents uintptr, countOut *uintptr, errOut *uintptr) int32
 	fnClientSetSecret   func(cli uintptr, opts *DaggerSecretOptions, handleOut *uintptr, errOut *uintptr) int32
 	fnQbNew             func(qbOut *uintptr, errOut *uintptr) int32
@@ -253,6 +256,7 @@ type LibDagger struct {
 	fnQbFree            func(qb uintptr)
 	fnExecGraphQL       func(cli uintptr, query *byte, queryLen uintptr, cancelTok uintptr, respOut *DaggerBytes, errOut *uintptr) int32
 	fnEvalAsync         func(cli uintptr, query *byte, queryLen uintptr, cancelTok uintptr, onComplete uintptr, onLog uintptr, userdata uintptr, errOut *uintptr) int32
+	fnEvalSubmit        func(cli uintptr, query *byte, queryLen uintptr, cancelTok uintptr, reqIDOut *uint64, errOut *uintptr) int32
 	fnCancelNew         func(tokOut *uintptr, errOut *uintptr) int32
 	fnCancelCancel      func(tok uintptr)
 	fnCancelFree        func(tok uintptr)
@@ -299,6 +303,7 @@ func Open(libPath string) (*LibDagger, error) {
 		{&l.fnClientOpen, "dagger_client_open"},
 		{&l.fnClientClose, "dagger_client_close"},
 		{&l.fnClientPollFD, "dagger_client_poll_fd"},
+		{&l.fnClientWaitHandle, "dagger_client_wait_handle"},
 		{&l.fnClientDrainEvents, "dagger_client_drain_events"},
 		{&l.fnClientSetSecret, "dagger_client_set_secret"},
 		{&l.fnQbNew, "dagger_query_builder_new"},
@@ -308,6 +313,7 @@ func Open(libPath string) (*LibDagger, error) {
 		{&l.fnQbFree, "dagger_query_builder_free"},
 		{&l.fnExecGraphQL, "dagger_execute_graphql"},
 		{&l.fnEvalAsync, "dagger_eval_async"},
+		{&l.fnEvalSubmit, "dagger_eval_submit"},
 		{&l.fnCancelNew, "dagger_cancel_token_new"},
 		{&l.fnCancelCancel, "dagger_cancel_token_cancel"},
 		{&l.fnCancelFree, "dagger_cancel_token_free"},
@@ -337,17 +343,47 @@ func Open(libPath string) (*LibDagger, error) {
 }
 
 // Close unloads the underlying shared library handle exactly once.
+// If any native handle (Client, SecretHandle, QueryBuilder, CancelToken, or CabiScope) is still open,
+// Close prevents new handles from opening and defers unloading the shared library until
+// the last open handle is closed.
 func (l *LibDagger) Close() error {
 	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
-	h := l.handle.Swap(0)
+	l.closeRequested.Store(true)
+	var h uintptr
+	if l.activeHandles.Load() == 0 {
+		h = l.handle.Swap(0)
+	}
 	l.mu.Unlock()
 	if h == 0 {
 		return nil
 	}
 	return closeLibrary(h)
+}
+
+func (l *LibDagger) acquireHandleLocked() error {
+	if l.closeRequested.Load() || l.handle.Load() == 0 {
+		return errHandleClosed()
+	}
+	l.activeHandles.Add(1)
+	return nil
+}
+
+func (l *LibDagger) releaseHandle() {
+	var h uintptr
+	remaining := l.activeHandles.Add(-1)
+	if remaining == 0 && l.closeRequested.Load() {
+		l.mu.Lock()
+		if l.activeHandles.Load() == 0 && l.closeRequested.Load() {
+			h = l.handle.Swap(0)
+		}
+		l.mu.Unlock()
+	}
+	if h != 0 {
+		_ = closeLibrary(h)
+	}
 }
 
 func cStrChecked(s, field string) ([]byte, *byte, error) {
@@ -503,10 +539,22 @@ func (l *LibDagger) FipsStatus() (FipsInfo, error) {
 	}, nil
 }
 
+type clientState struct {
+	mu     sync.RWMutex
+	raw    uintptr
+	closed bool
+}
+
 type Client struct {
-	mu  sync.RWMutex
-	lib *LibDagger
-	raw uintptr
+	lib   *LibDagger
+	state *clientState
+}
+
+func (c *Client) clientState() *clientState {
+	if c == nil {
+		return nil
+	}
+	return c.state
 }
 
 func (l *LibDagger) OpenClient(engineURI string) (*Client, error) {
@@ -515,9 +563,15 @@ func (l *LibDagger) OpenClient(engineURI string) (*Client, error) {
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	if l.handle.Load() == 0 {
-		return nil, errHandleClosed()
+	if err := l.acquireHandleLocked(); err != nil {
+		return nil, err
 	}
+	acquired := true
+	defer func() {
+		if acquired {
+			l.activeHandles.Add(-1)
+		}
+	}()
 	uriBuf, uriPtr, err := cStrChecked(engineURI, "engineURI")
 	if err != nil {
 		return nil, err
@@ -535,33 +589,43 @@ func (l *LibDagger) OpenClient(engineURI string) (*Client, error) {
 	if err := l.checkErrLocked(rc, errPtr); err != nil {
 		return nil, err
 	}
-	return &Client{lib: l, raw: cli}, nil
+	acquired = false
+	return &Client{lib: l, state: &clientState{raw: cli}}, nil
 }
 
 func (c *Client) Close() {
-	if c == nil {
+	st := c.clientState()
+	if st == nil {
 		return
 	}
-	c.mu.Lock()
-	raw := c.raw
-	c.raw = 0
-	c.mu.Unlock()
-	if raw != 0 {
-		c.lib.mu.RLock()
-		if c.lib.handle.Load() != 0 {
-			c.lib.fnClientClose(raw)
-		}
-		c.lib.mu.RUnlock()
+	st.mu.Lock()
+	if st.closed || st.raw == 0 {
+		st.closed = true
+		st.raw = 0
+		st.mu.Unlock()
+		return
 	}
+	raw := st.raw
+	st.raw = 0
+	st.closed = true
+	st.mu.Unlock()
+	lib := c.lib
+	lib.mu.RLock()
+	if lib.handle.Load() != 0 {
+		lib.fnClientClose(raw)
+	}
+	lib.mu.RUnlock()
+	lib.releaseHandle()
 }
 
 func (c *Client) PollFD() int {
-	if c == nil {
+	st := c.clientState()
+	if st == nil {
 		return -1
 	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.raw == 0 {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed || st.raw == 0 {
 		return -1
 	}
 	c.lib.mu.RLock()
@@ -569,7 +633,32 @@ func (c *Client) PollFD() int {
 	if c.lib.handle.Load() == 0 {
 		return -1
 	}
-	return int(c.lib.fnClientPollFD(c.raw))
+	return int(c.lib.fnClientPollFD(st.raw))
+}
+
+// WaitHandle returns a borrowed native waitable manual-reset Win32 Event HANDLE on Windows
+// (signaled whenever the pending event queue is non-empty), or 0 on POSIX / closed client.
+//
+// Lifetime: the returned HANDLE is owned by the Client and remains valid only while the
+// Client remains open. It is signaled on shutdown to wake waiters; callers must not wait
+// on it concurrently with Client.Close() without external synchronization or first
+// duplicating it via Win32 DuplicateHandle.
+func (c *Client) WaitHandle() uintptr {
+	st := c.clientState()
+	if st == nil {
+		return 0
+	}
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed || st.raw == 0 {
+		return 0
+	}
+	c.lib.mu.RLock()
+	defer c.lib.mu.RUnlock()
+	if c.lib.handle.Load() == 0 {
+		return 0
+	}
+	return c.lib.fnClientWaitHandle(st.raw)
 }
 
 // SecretHandle wraps an opaque dagger_handle_t returned by SetSecretHandle.
@@ -610,19 +699,26 @@ func (c *Client) SetSecretHandle(providerURI, cacheKey string, plaintext []byte)
 }
 
 func (c *Client) SetSecret(providerURI, cacheKey string, plaintext []byte) (uintptr, error) {
-	if c == nil {
+	st := c.clientState()
+	if st == nil {
 		return 0, errHandleClosed()
 	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.raw == 0 {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed || st.raw == 0 {
 		return 0, errHandleClosed()
 	}
 	c.lib.mu.RLock()
 	defer c.lib.mu.RUnlock()
-	if c.lib.handle.Load() == 0 {
-		return 0, errHandleClosed()
+	if err := c.lib.acquireHandleLocked(); err != nil {
+		return 0, err
 	}
+	acquired := true
+	defer func() {
+		if acquired {
+			c.lib.activeHandles.Add(-1)
+		}
+	}()
 	uriBuf, uriPtr, err := cStrChecked(providerURI, "providerURI")
 	if err != nil {
 		return 0, err
@@ -653,7 +749,7 @@ func (c *Client) SetSecret(providerURI, cacheKey string, plaintext []byte) (uint
 	}
 	var handle uintptr
 	var errPtr uintptr
-	rc := c.lib.fnClientSetSecret(c.raw, &opts, &handle, &errPtr)
+	rc := c.lib.fnClientSetSecret(st.raw, &opts, &handle, &errPtr)
 	runtime.KeepAlive(uriBuf)
 	runtime.KeepAlive(keyBuf)
 	runtime.KeepAlive(ptBuf)
@@ -663,6 +759,7 @@ func (c *Client) SetSecret(providerURI, cacheKey string, plaintext []byte) (uint
 		}
 		return 0, err
 	}
+	acquired = false
 	return handle, nil
 }
 
@@ -671,19 +768,25 @@ func (l *LibDagger) ReleaseHandle(h uintptr) {
 		return
 	}
 	l.mu.RLock()
-	defer l.mu.RUnlock()
+	released := false
 	if l.handle.Load() != 0 {
 		l.fnHandleRelease(h)
+		released = true
+	}
+	l.mu.RUnlock()
+	if released {
+		l.releaseHandle()
 	}
 }
 
 func (c *Client) ExecuteGraphQL(query string, cancel *CancelToken) ([]byte, error) {
-	if c == nil {
+	st := c.clientState()
+	if st == nil {
 		return nil, errHandleClosed()
 	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.raw == 0 {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed || st.raw == 0 {
 		return nil, errHandleClosed()
 	}
 	var qPtr *byte
@@ -694,6 +797,12 @@ func (c *Client) ExecuteGraphQL(query string, cancel *CancelToken) ([]byte, erro
 	}
 	var tokPtr uintptr
 	if cancel != nil {
+		if cancel.lib != c.lib {
+			return nil, &AbiError{
+				Status:  StatusErrInvalidArg,
+				Message: "cross-library cancel token rejected",
+			}
+		}
 		cancel.mu.RLock()
 		defer cancel.mu.RUnlock()
 		if cancel.raw == 0 {
@@ -709,7 +818,7 @@ func (c *Client) ExecuteGraphQL(query string, cancel *CancelToken) ([]byte, erro
 	var out DaggerBytes
 	var errPtr uintptr
 	defer c.lib.fnBytesFree(&out)
-	rc := c.lib.fnExecGraphQL(c.raw, qPtr, uintptr(len(qBytes)), tokPtr, &out, &errPtr)
+	rc := c.lib.fnExecGraphQL(st.raw, qPtr, uintptr(len(qBytes)), tokPtr, &out, &errPtr)
 	runtime.KeepAlive(qBytes)
 	runtime.KeepAlive(cancel)
 	if err := c.lib.checkErrLocked(rc, errPtr); err != nil {
@@ -721,12 +830,13 @@ func (c *Client) ExecuteGraphQL(query string, cancel *CancelToken) ([]byte, erro
 // EvalAsyncNoCallback submits an async GraphQL evaluation with zero C-to-Go callbacks;
 // callers read completion readiness via PollFD() and DrainEvents().
 func (c *Client) EvalAsyncNoCallback(query string, cancel *CancelToken) error {
-	if c == nil {
+	st := c.clientState()
+	if st == nil {
 		return errHandleClosed()
 	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.raw == 0 {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed || st.raw == 0 {
 		return errHandleClosed()
 	}
 	var qPtr *byte
@@ -737,6 +847,12 @@ func (c *Client) EvalAsyncNoCallback(query string, cancel *CancelToken) error {
 	}
 	var tokPtr uintptr
 	if cancel != nil {
+		if cancel.lib != c.lib {
+			return &AbiError{
+				Status:  StatusErrInvalidArg,
+				Message: "cross-library cancel token rejected",
+			}
+		}
 		cancel.mu.RLock()
 		defer cancel.mu.RUnlock()
 		if cancel.raw == 0 {
@@ -750,19 +866,70 @@ func (c *Client) EvalAsyncNoCallback(query string, cancel *CancelToken) error {
 		return errHandleClosed()
 	}
 	var errPtr uintptr
-	rc := c.lib.fnEvalAsync(c.raw, qPtr, uintptr(len(qBytes)), tokPtr, 0, 0, 0, &errPtr)
+	rc := c.lib.fnEvalAsync(st.raw, qPtr, uintptr(len(qBytes)), tokPtr, 0, 0, 0, &errPtr)
 	runtime.KeepAlive(qBytes)
 	runtime.KeepAlive(cancel)
 	return c.lib.checkErrLocked(rc, errPtr)
 }
 
+// EvalSubmit performs a non-blocking asynchronous GraphQL submission (LIBDAGGER_1.2).
+// It returns a monotonic request ID immediately; both success and failure outcomes are
+// delivered via DrainEvents() and wake PollFD() (POSIX) or WaitHandle() (Windows).
+func (c *Client) EvalSubmit(query string, cancel *CancelToken) (uint64, error) {
+	st := c.clientState()
+	if st == nil {
+		return 0, errHandleClosed()
+	}
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed || st.raw == 0 {
+		return 0, errHandleClosed()
+	}
+	var qPtr *byte
+	var qBytes []byte
+	if len(query) > 0 {
+		qBytes = []byte(query)
+		qPtr = &qBytes[0]
+	}
+	var tokPtr uintptr
+	if cancel != nil {
+		if cancel.lib != c.lib {
+			return 0, &AbiError{
+				Status:  StatusErrInvalidArg,
+				Message: "cross-library cancel token rejected",
+			}
+		}
+		cancel.mu.RLock()
+		defer cancel.mu.RUnlock()
+		if cancel.raw == 0 {
+			return 0, errHandleClosed()
+		}
+		tokPtr = cancel.raw
+	}
+	c.lib.mu.RLock()
+	defer c.lib.mu.RUnlock()
+	if c.lib.handle.Load() == 0 {
+		return 0, errHandleClosed()
+	}
+	var reqID uint64
+	var errPtr uintptr
+	rc := c.lib.fnEvalSubmit(st.raw, qPtr, uintptr(len(qBytes)), tokPtr, &reqID, &errPtr)
+	runtime.KeepAlive(qBytes)
+	runtime.KeepAlive(cancel)
+	if err := c.lib.checkErrLocked(rc, errPtr); err != nil {
+		return 0, err
+	}
+	return reqID, nil
+}
+
 func (c *Client) DrainEvents(maxEvents int) ([]Event, error) {
-	if c == nil {
+	st := c.clientState()
+	if st == nil {
 		return nil, errHandleClosed()
 	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.raw == 0 {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed || st.raw == 0 {
 		return nil, errHandleClosed()
 	}
 	if maxEvents <= 0 {
@@ -787,7 +954,7 @@ func (c *Client) DrainEvents(maxEvents int) ([]Event, error) {
 	}()
 	var count uintptr
 	var errPtr uintptr
-	rc := c.lib.fnClientDrainEvents(c.raw, &buf[0], uintptr(maxEvents), &count, &errPtr)
+	rc := c.lib.fnClientDrainEvents(st.raw, &buf[0], uintptr(maxEvents), &count, &errPtr)
 	runtime.KeepAlive(buf)
 	if err := c.lib.checkErrLocked(rc, errPtr); err != nil {
 		return nil, err
@@ -815,12 +982,13 @@ func (c *Client) DrainEvents(maxEvents int) ([]Event, error) {
 }
 
 func (c *Client) VerifyArtifact(digestRef, bundlePath, trustedRootPath string, requireOffline bool) error {
-	if c == nil {
+	st := c.clientState()
+	if st == nil {
 		return errHandleClosed()
 	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.raw == 0 {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed || st.raw == 0 {
 		return errHandleClosed()
 	}
 	c.lib.mu.RLock()
@@ -849,7 +1017,7 @@ func (c *Client) VerifyArtifact(digestRef, bundlePath, trustedRootPath string, r
 		RequireOffline:    requireOffline,
 	}
 	var errPtr uintptr
-	rc := c.lib.fnVerifyArtifact(c.raw, &opts, &errPtr)
+	rc := c.lib.fnVerifyArtifact(st.raw, &opts, &errPtr)
 	runtime.KeepAlive(refBuf)
 	runtime.KeepAlive(bunBuf)
 	runtime.KeepAlive(rootBuf)
@@ -868,15 +1036,22 @@ func (l *LibDagger) NewQueryBuilder() (*QueryBuilder, error) {
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	if l.handle.Load() == 0 {
-		return nil, errHandleClosed()
+	if err := l.acquireHandleLocked(); err != nil {
+		return nil, err
 	}
+	acquired := true
+	defer func() {
+		if acquired {
+			l.activeHandles.Add(-1)
+		}
+	}()
 	var raw uintptr
 	var errPtr uintptr
 	rc := l.fnQbNew(&raw, &errPtr)
 	if err := l.checkErrLocked(rc, errPtr); err != nil {
 		return nil, err
 	}
+	acquired = false
 	return &QueryBuilder{lib: l, raw: raw}, nil
 }
 
@@ -975,6 +1150,7 @@ func (qb *QueryBuilder) Close() {
 			qb.lib.fnQbFree(raw)
 		}
 		qb.lib.mu.RUnlock()
+		qb.lib.releaseHandle()
 	}
 }
 
@@ -990,15 +1166,22 @@ func (l *LibDagger) NewCancelToken() (*CancelToken, error) {
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	if l.handle.Load() == 0 {
-		return nil, errHandleClosed()
+	if err := l.acquireHandleLocked(); err != nil {
+		return nil, err
 	}
+	acquired := true
+	defer func() {
+		if acquired {
+			l.activeHandles.Add(-1)
+		}
+	}()
 	var raw uintptr
 	var errPtr uintptr
 	rc := l.fnCancelNew(&raw, &errPtr)
 	if err := l.checkErrLocked(rc, errPtr); err != nil {
 		return nil, err
 	}
+	acquired = false
 	return &CancelToken{lib: l, raw: raw}, nil
 }
 
@@ -1031,6 +1214,7 @@ func (t *CancelToken) Close() {
 			t.lib.fnCancelFree(raw)
 		}
 		t.lib.mu.RUnlock()
+		t.lib.releaseHandle()
 	}
 }
 
@@ -1068,9 +1252,15 @@ func (l *LibDagger) BootScopeWithOptions(optsIn BootScopeOptions) (*CabiScope, [
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	if l.handle.Load() == 0 {
-		return nil, nil, errHandleClosed()
+	if err := l.acquireHandleLocked(); err != nil {
+		return nil, nil, err
 	}
+	acquired := true
+	defer func() {
+		if acquired {
+			l.activeHandles.Add(-1)
+		}
+	}()
 	lidBuf, lidPtr, err := cStrChecked(optsIn.LeaseID, "leaseID")
 	if err != nil {
 		return nil, nil, err
@@ -1149,6 +1339,7 @@ func (l *LibDagger) BootScopeWithOptions(optsIn BootScopeOptions) (*CabiScope, [
 		}
 		return nil, nil, copyErr
 	}
+	acquired = false
 	return &CabiScope{lib: l, raw: raw}, rcptBytes, nil
 }
 
@@ -1198,9 +1389,15 @@ func (s *CabiScope) Derive(
 	}
 	s.lib.mu.RLock()
 	defer s.lib.mu.RUnlock()
-	if s.lib.handle.Load() == 0 {
-		return nil, errHandleClosed()
+	if err := s.lib.acquireHandleLocked(); err != nil {
+		return nil, err
 	}
+	acquired := true
+	defer func() {
+		if acquired {
+			s.lib.activeHandles.Add(-1)
+		}
+	}()
 	cidBuf, cidPtr, err := cStrChecked(childLeaseID, "childLeaseID")
 	if err != nil {
 		return nil, err
@@ -1231,6 +1428,7 @@ func (s *CabiScope) Derive(
 	if err := s.lib.checkErrLocked(rc, errPtr); err != nil {
 		return nil, err
 	}
+	acquired = false
 	return &CabiScope{lib: s.lib, raw: child}, nil
 }
 
@@ -1325,13 +1523,20 @@ func (s *CabiScope) ExportObservability() ([]byte, error) {
 }
 
 func (c *Client) ExecuteGraphQLCabiScoped(scope *CabiScope, query string) ([]byte, []byte, error) {
-	if c == nil || scope == nil {
+	st := c.clientState()
+	if st == nil || scope == nil {
 		return nil, nil, errHandleClosed()
 	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.raw == 0 {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed || st.raw == 0 {
 		return nil, nil, errHandleClosed()
+	}
+	if scope.lib != c.lib {
+		return nil, nil, &AbiError{
+			Status:  StatusErrInvalidArg,
+			Message: "cross-library scope rejected",
+		}
 	}
 	scope.mu.RLock()
 	defer scope.mu.RUnlock()
@@ -1352,7 +1557,7 @@ func (c *Client) ExecuteGraphQLCabiScoped(scope *CabiScope, query string) ([]byt
 	var errPtr uintptr
 	defer c.lib.fnBytesFree(&resp)
 	defer c.lib.fnBytesFree(&cancelRcpt)
-	rc := c.lib.fnExecGraphQLScoped(c.raw, scope.raw, qPtr, uintptr(len(query)), &resp, &cancelRcpt, &errPtr)
+	rc := c.lib.fnExecGraphQLScoped(st.raw, scope.raw, qPtr, uintptr(len(query)), &resp, &cancelRcpt, &errPtr)
 	runtime.KeepAlive(qBuf)
 	runtime.KeepAlive(scope)
 	respBytes, respErr := copyBytesChecked(resp.Data, resp.Len)
@@ -1412,5 +1617,6 @@ func (s *CabiScope) Close() {
 			s.lib.fnScopeFree(raw)
 		}
 		s.lib.mu.RUnlock()
+		s.lib.releaseHandle()
 	}
 }

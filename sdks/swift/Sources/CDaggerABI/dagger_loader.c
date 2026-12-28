@@ -45,6 +45,7 @@ int dagger_load_vtable(void *dl, dagger_vtable_t *out, char *missing_buf, size_t
     LOAD_SYM(client_open, "dagger_client_open");
     LOAD_SYM(client_close, "dagger_client_close");
     LOAD_SYM(client_poll_fd, "dagger_client_poll_fd");
+    LOAD_SYM(client_wait_handle, "dagger_client_wait_handle");
     LOAD_SYM(client_drain_events, "dagger_client_drain_events");
     LOAD_SYM(client_set_secret, "dagger_client_set_secret");
     LOAD_SYM(query_builder_new, "dagger_query_builder_new");
@@ -54,6 +55,7 @@ int dagger_load_vtable(void *dl, dagger_vtable_t *out, char *missing_buf, size_t
     LOAD_SYM(query_builder_free, "dagger_query_builder_free");
     LOAD_SYM(execute_graphql, "dagger_execute_graphql");
     LOAD_SYM(eval_async, "dagger_eval_async");
+    LOAD_SYM(eval_submit, "dagger_eval_submit");
     LOAD_SYM(cancel_token_new, "dagger_cancel_token_new");
     LOAD_SYM(cancel_token_cancel, "dagger_cancel_token_cancel");
     LOAD_SYM(cancel_token_free, "dagger_cancel_token_free");

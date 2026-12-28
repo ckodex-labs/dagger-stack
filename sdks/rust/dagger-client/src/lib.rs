@@ -24,10 +24,11 @@ use libdagger_ffi::{
     DaggerSecretOptions, DaggerStatus, DaggerVerifyOptions, dagger_abi_version, dagger_bytes_free,
     dagger_cancel_token_cancel, dagger_cancel_token_free, dagger_cancel_token_new,
     dagger_client_close, dagger_client_drain_events, dagger_client_open, dagger_client_poll_fd,
-    dagger_client_set_secret, dagger_error_free, dagger_error_message, dagger_eval_async,
-    dagger_execute_graphql, dagger_fips_status, dagger_handle_release, dagger_init,
-    dagger_query_builder_arg_str, dagger_query_builder_build, dagger_query_builder_free,
-    dagger_query_builder_new, dagger_query_builder_select, dagger_verify_artifact,
+    dagger_client_set_secret, dagger_client_wait_handle, dagger_error_free, dagger_error_message,
+    dagger_eval_async, dagger_eval_submit, dagger_execute_graphql, dagger_fips_status,
+    dagger_handle_release, dagger_init, dagger_query_builder_arg_str, dagger_query_builder_build,
+    dagger_query_builder_free, dagger_query_builder_new, dagger_query_builder_select,
+    dagger_verify_artifact,
 };
 
 /// Active cryptographic profile matching `dagger_crypto_profile_t` in `specs/abi/dagger.h`.
@@ -557,6 +558,38 @@ impl DaggerClient {
     pub fn poll_fd(&self) -> i32 {
         // SAFETY: `self.raw` is valid for the lifetime of `&self`.
         unsafe { dagger_client_poll_fd(self.raw) }
+    }
+
+    /// Returns a native waitable manual-reset Win32 Event `HANDLE` on Windows
+    /// (signaled whenever the pending event queue is non-empty), or `0` on POSIX.
+    #[must_use]
+    pub fn wait_handle(&self) -> usize {
+        // SAFETY: `self.raw` is valid for the lifetime of `&self`.
+        unsafe { dagger_client_wait_handle(self.raw) as usize }
+    }
+
+    /// Submits a GraphQL query asynchronously without blocking.
+    ///
+    /// Returns a monotonic `request_id` immediately; both success and failure
+    /// outcomes are delivered to [`Self::drain_events`] and wake
+    /// [`Self::poll_fd`] (POSIX) / [`Self::wait_handle`] (Windows).
+    pub fn eval_submit(&self, query: &str, cancel: Option<&CancelToken>) -> Result<u64, SdkError> {
+        let mut request_id = 0u64;
+        let mut err: *mut DaggerError = ptr::null_mut();
+        let tok_ptr = cancel.map_or(ptr::null(), |t| t.raw.cast_const());
+        // SAFETY: `self.raw`, query buffer, and output pointers are valid.
+        let rc = unsafe {
+            dagger_eval_submit(
+                self.raw,
+                query.as_ptr().cast::<c_char>(),
+                query.len(),
+                tok_ptr,
+                &raw mut request_id,
+                &raw mut err,
+            )
+        };
+        check_status(rc, err)?;
+        Ok(request_id)
     }
 
     pub fn set_secret(

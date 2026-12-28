@@ -243,6 +243,7 @@ namespace Ckodex.Dagger
         public readonly delegate* unmanaged[Cdecl]<NativeDaggerClientOptions*, nint*, nint*, int> ClientOpen;
         public readonly delegate* unmanaged[Cdecl]<nint, void> ClientClose;
         public readonly delegate* unmanaged[Cdecl]<nint, int> ClientPollFd;
+        public readonly delegate* unmanaged[Cdecl]<nint, nint> ClientWaitHandle;
         public readonly delegate* unmanaged[Cdecl]<nint, NativeDaggerEvent*, nuint, nuint*, nint*, int> ClientDrainEvents;
         public readonly delegate* unmanaged[Cdecl]<nint, NativeDaggerSecretOptions*, nint*, nint*, int> ClientSetSecret;
         public readonly delegate* unmanaged[Cdecl]<nint*, nint*, int> QueryBuilderNew;
@@ -261,6 +262,7 @@ namespace Ckodex.Dagger
             nint,
             nint*,
             int> EvalAsync;
+        public readonly delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, ulong*, nint*, int> EvalSubmit;
         public readonly delegate* unmanaged[Cdecl]<nint*, nint*, int> CancelTokenNew;
         public readonly delegate* unmanaged[Cdecl]<nint, void> CancelTokenCancel;
         public readonly delegate* unmanaged[Cdecl]<nint, void> CancelTokenFree;
@@ -295,6 +297,7 @@ namespace Ckodex.Dagger
                 ClientOpen = (delegate* unmanaged[Cdecl]<NativeDaggerClientOptions*, nint*, nint*, int>)NativeLibrary.GetExport(handle, "dagger_client_open");
                 ClientClose = (delegate* unmanaged[Cdecl]<nint, void>)NativeLibrary.GetExport(handle, "dagger_client_close");
                 ClientPollFd = (delegate* unmanaged[Cdecl]<nint, int>)NativeLibrary.GetExport(handle, "dagger_client_poll_fd");
+                ClientWaitHandle = (delegate* unmanaged[Cdecl]<nint, nint>)NativeLibrary.GetExport(handle, "dagger_client_wait_handle");
                 ClientDrainEvents = (delegate* unmanaged[Cdecl]<nint, NativeDaggerEvent*, nuint, nuint*, nint*, int>)NativeLibrary.GetExport(handle, "dagger_client_drain_events");
                 ClientSetSecret = (delegate* unmanaged[Cdecl]<nint, NativeDaggerSecretOptions*, nint*, nint*, int>)NativeLibrary.GetExport(handle, "dagger_client_set_secret");
                 QueryBuilderNew = (delegate* unmanaged[Cdecl]<nint*, nint*, int>)NativeLibrary.GetExport(handle, "dagger_query_builder_new");
@@ -313,6 +316,7 @@ namespace Ckodex.Dagger
                     nint,
                     nint*,
                     int>)NativeLibrary.GetExport(handle, "dagger_eval_async");
+                EvalSubmit = (delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, ulong*, nint*, int>)NativeLibrary.GetExport(handle, "dagger_eval_submit");
                 CancelTokenNew = (delegate* unmanaged[Cdecl]<nint*, nint*, int>)NativeLibrary.GetExport(handle, "dagger_cancel_token_new");
                 CancelTokenCancel = (delegate* unmanaged[Cdecl]<nint, void>)NativeLibrary.GetExport(handle, "dagger_cancel_token_cancel");
                 CancelTokenFree = (delegate* unmanaged[Cdecl]<nint, void>)NativeLibrary.GetExport(handle, "dagger_cancel_token_free");

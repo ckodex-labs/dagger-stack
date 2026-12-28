@@ -15,6 +15,7 @@ typedef struct dagger_vtable_s {
     dagger_status_t (*client_open)(const dagger_client_options_t *, dagger_client_t **, dagger_error_t **);
     void (*client_close)(dagger_client_t *);
     int (*client_poll_fd)(const dagger_client_t *);
+    void *(*client_wait_handle)(const dagger_client_t *);
     dagger_status_t (*client_drain_events)(dagger_client_t *, dagger_event_t *, size_t, size_t *, dagger_error_t **);
     dagger_status_t (*client_set_secret)(dagger_client_t *, const dagger_secret_options_t *, dagger_handle_t **, dagger_error_t **);
     dagger_status_t (*query_builder_new)(dagger_query_builder_t **, dagger_error_t **);
@@ -24,6 +25,7 @@ typedef struct dagger_vtable_s {
     void (*query_builder_free)(dagger_query_builder_t *);
     dagger_status_t (*execute_graphql)(dagger_client_t *, const char *, size_t, const dagger_cancel_token_t *, dagger_bytes_t *, dagger_error_t **);
     dagger_status_t (*eval_async)(dagger_client_t *, const char *, size_t, const dagger_cancel_token_t *, dagger_eval_complete_cb, dagger_log_cb, void *, dagger_error_t **);
+    dagger_status_t (*eval_submit)(dagger_client_t *, const char *, size_t, const dagger_cancel_token_t *, uint64_t *, dagger_error_t **);
     dagger_status_t (*cancel_token_new)(dagger_cancel_token_t **, dagger_error_t **);
     void (*cancel_token_cancel)(dagger_cancel_token_t *);
     void (*cancel_token_free)(dagger_cancel_token_t *);

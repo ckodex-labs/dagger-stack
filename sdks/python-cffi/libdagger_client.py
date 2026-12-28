@@ -246,6 +246,7 @@ def _destroy_handle_once(
     state: _HandleState,
     c_lib: ctypes.CDLL,
     destroy_fn_name: str,
+    on_destroy: Callable[[int], None] | None = None,
 ) -> None:
     with cond:
         state.closing = True
@@ -256,13 +257,23 @@ def _destroy_handle_once(
             state.ptr = None
             return
         state.ptr = None
-    getattr(c_lib, destroy_fn_name)(c_void_p(raw_ptr))
+    try:
+        if on_destroy is not None:
+            on_destroy(raw_ptr)
+    finally:
+        getattr(c_lib, destroy_fn_name)(c_void_p(raw_ptr))
 
 
 class _ManagedHandle:
     """Thread-safe RAII wrapper with borrow-counted close, weakref.finalize, and strong library retention."""
 
-    def __init__(self, api: LibDagger, raw_ptr: c_void_p, destroy_fn_name: str) -> None:
+    def __init__(
+        self,
+        api: LibDagger,
+        raw_ptr: c_void_p,
+        destroy_fn_name: str,
+        on_destroy: Callable[[int], None] | None = None,
+    ) -> None:
         ptr_val = raw_ptr.value if isinstance(raw_ptr, c_void_p) else int(raw_ptr)
         if not ptr_val:
             raise DaggerAbiError(DAGGER_ERR_INTERNAL, f"null native handle for {type(self).__name__}")
@@ -277,6 +288,7 @@ class _ManagedHandle:
             self._state,
             self._c_lib,
             destroy_fn_name,
+            on_destroy,
         )
         self._destroy_fn_name = destroy_fn_name
 
@@ -315,7 +327,7 @@ class _ManagedHandle:
 
 class CancelToken(_ManagedHandle):
     def __init__(self, api: LibDagger, raw_ptr: c_void_p) -> None:
-        super().__init__(api, raw_ptr, "dagger_cancel_token_free")
+        super().__init__(api, raw_ptr, "dagger_cancel_token_free", on_destroy=api._unregister_token)
 
     def cancel(self) -> None:
         with self._borrow_ptr() as ptr:
@@ -434,9 +446,27 @@ class DaggerClient(_ManagedHandle):
         with self._borrow_ptr() as ptr:
             return int(self._c_lib.dagger_client_poll_fd(ptr))
 
+    def wait_handle(self) -> int:
+        with self._borrow_ptr() as ptr:
+            return self._api.wait_handle(ptr)
+
+    def _ensure_same_library(self, handle: CancelToken | DaggerScope) -> None:
+        if handle._api is not self._api:
+            label = "cancel_token" if isinstance(handle, CancelToken) else "scope"
+            raise ValueError(f"{label} belongs to a different LibDagger instance")
+
+    def eval_submit(self, query: str, cancel_token: CancelToken | c_void_p | None = None) -> int:
+        with self._borrow_ptr() as ptr:
+            if isinstance(cancel_token, CancelToken):
+                self._ensure_same_library(cancel_token)
+                with cancel_token._borrow_ptr() as tok_ptr:
+                    return self._api.eval_submit(ptr, query, tok_ptr)
+            return self._api.eval_submit(ptr, query, cancel_token)
+
     def execute_graphql(self, query: str, cancel_token: CancelToken | c_void_p | None = None) -> bytes:
         with self._borrow_ptr() as ptr:
             if isinstance(cancel_token, CancelToken):
+                self._ensure_same_library(cancel_token)
                 with cancel_token._borrow_ptr() as tok_ptr:
                     return self._api.execute_graphql(ptr, query, tok_ptr)
             return self._api.execute_graphql(ptr, query, cancel_token)
@@ -444,6 +474,7 @@ class DaggerClient(_ManagedHandle):
     def execute_graphql_scoped(self, scope: DaggerScope | c_void_p, query: str) -> bytes:
         with self._borrow_ptr() as ptr:
             if isinstance(scope, DaggerScope):
+                self._ensure_same_library(scope)
                 with scope._borrow_ptr() as scope_ptr:
                     return self._api.execute_graphql_scoped(ptr, scope_ptr, query)
             return self._api.execute_graphql_scoped(ptr, scope, query)
@@ -669,10 +700,50 @@ def execute_graphql_resilient(
             raise
 
 
+_ALL_TOKEN_OWNERS_LOCK = threading.Lock()
+_ALL_TOKEN_OWNERS: dict[int, weakref.ReferenceType[LibDagger]] = {}
+
+
 class LibDagger:
     def __init__(self, shared_lib_path: str | Path) -> None:
         self.lib = ctypes.CDLL(str(shared_lib_path))
+        self._tokens: set[int] = set()
+        self._tokens_lock = threading.Lock()
         self._bind()
+
+    def _register_token(self, ptr_val: int) -> None:
+        with self._tokens_lock:
+            self._tokens.add(ptr_val)
+        with _ALL_TOKEN_OWNERS_LOCK:
+            _ALL_TOKEN_OWNERS[ptr_val] = weakref.ref(self)
+
+    def _unregister_token(self, ptr_val: int) -> None:
+        with self._tokens_lock:
+            self._tokens.discard(ptr_val)
+        with _ALL_TOKEN_OWNERS_LOCK:
+            owner_ref = _ALL_TOKEN_OWNERS.get(ptr_val)
+            if owner_ref is not None:
+                owner = owner_ref()
+                if owner is None or owner is self:
+                    _ALL_TOKEN_OWNERS.pop(ptr_val, None)
+
+    def _validate_cancel_token(self, cancel_token: c_void_p | None) -> None:
+        if cancel_token is None:
+            return
+        raw_val = cancel_token.value if isinstance(cancel_token, c_void_p) else int(cancel_token)
+        if not raw_val:
+            return
+        with self._tokens_lock:
+            if raw_val in self._tokens:
+                return
+        with _ALL_TOKEN_OWNERS_LOCK:
+            owner_ref = _ALL_TOKEN_OWNERS.get(raw_val)
+            if owner_ref is not None:
+                owner = owner_ref()
+                if owner is None:
+                    _ALL_TOKEN_OWNERS.pop(raw_val, None)
+                elif owner is not self:
+                    raise ValueError("cancel_token pointer belongs to a different LibDagger instance")
 
     def _bind(self) -> None:
         L = self.lib
@@ -693,6 +764,9 @@ class LibDagger:
 
         L.dagger_client_poll_fd.argtypes = [c_void_p]
         L.dagger_client_poll_fd.restype = c_int
+
+        L.dagger_client_wait_handle.argtypes = [c_void_p]
+        L.dagger_client_wait_handle.restype = c_void_p
 
         L.dagger_client_drain_events.argtypes = [
             c_void_p,
@@ -742,6 +816,16 @@ class LibDagger:
             POINTER(c_void_p),
         ]
         L.dagger_eval_async.restype = c_int
+
+        L.dagger_eval_submit.argtypes = [
+            c_void_p,
+            c_char_p,
+            c_size_t,
+            c_void_p,
+            POINTER(c_uint64),
+            POINTER(c_void_p),
+        ]
+        L.dagger_eval_submit.restype = c_int
 
         L.dagger_cancel_token_new.argtypes = [POINTER(c_void_p), POINTER(c_void_p)]
         L.dagger_cancel_token_new.restype = c_int
@@ -880,6 +964,8 @@ class LibDagger:
         err = c_void_p()
         st = self.lib.dagger_cancel_token_new(byref(tok), byref(err))
         self._raise_if_err(st, err)
+        if tok.value:
+            self._register_token(int(tok.value))
         return CancelToken(self, tok)
 
     def set_secret(
@@ -931,6 +1017,7 @@ class LibDagger:
             self.close_client(client)
 
     def execute_graphql(self, client: c_void_p, query: str, cancel_token: c_void_p | None = None) -> bytes:
+        self._validate_cancel_token(cancel_token)
         q_bytes = _encode_c_str(query, "query")
         resp = DaggerBytes()
         err = c_void_p()
@@ -940,6 +1027,20 @@ class LibDagger:
             return resp.to_bytes()
         finally:
             self.lib.dagger_bytes_free(byref(resp))
+
+    def wait_handle(self, client: c_void_p) -> int:
+        return int(self.lib.dagger_client_wait_handle(client) or 0)
+
+    def eval_submit(self, client: c_void_p, query: str, cancel_token: c_void_p | None = None) -> int:
+        self._validate_cancel_token(cancel_token)
+        q_bytes = _encode_c_str(query, "query")
+        request_id = c_uint64(0)
+        err = c_void_p()
+        st = self.lib.dagger_eval_submit(
+            client, q_bytes, len(q_bytes), cancel_token, byref(request_id), byref(err)
+        )
+        self._raise_if_err(st, err)
+        return int(request_id.value)
 
     def boot_scope(
         self,

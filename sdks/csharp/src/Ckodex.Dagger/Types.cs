@@ -7,7 +7,7 @@ namespace Ckodex.Dagger
     public static class DaggerConstants
     {
         public const uint AbiMajor = 1u;
-        public const uint AbiMinor = 1u;
+        public const uint AbiMinor = 2u;
         public const uint AbiPatch = 0u;
         public const uint ExpectedAbiVersion = (AbiMajor << 16) | (AbiMinor << 8) | AbiPatch;
         public const int SecretMaxBytes = 128000;

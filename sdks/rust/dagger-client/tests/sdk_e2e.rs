@@ -50,7 +50,7 @@ fn read_http_request(stream: &mut impl Read) -> Result<String, String> {
 
 #[test]
 fn sdk_runtime_fips_status_and_rejects_tcp() {
-    assert_eq!(DaggerRuntime::abi_version(), (1 << 16) | (1 << 8));
+    assert_eq!(DaggerRuntime::abi_version(), (1 << 16) | (2 << 8));
     DaggerRuntime::init_with_fips(CryptoProfile::Cnsa2Strict, cfg!(feature = "fips")).unwrap();
     let fips = DaggerRuntime::fips_status().unwrap();
     if cfg!(feature = "fips") {
@@ -502,6 +502,71 @@ fn scoped_dagger_client_derives_cancels_emits_receipt_and_enforces_quarantine_ga
     .unwrap();
     ready2.verify().unwrap();
     assert_eq!(rebooted.phase(), ScopePhase::Serving);
+
+    srv.join().unwrap().unwrap();
+}
+
+#[test]
+fn sdk_eval_submit_and_wait_handle_deliver_event() {
+    DaggerRuntime::init_with_fips(CryptoProfile::Cnsa2Strict, cfg!(feature = "fips")).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = thread::spawn(move || -> Result<(), String> {
+        let (mut sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
+        let _ = read_http_request(&mut sock)?;
+        let body = r#"{"data":{"eval_submit":"ok"}}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        sock.write_all(resp.as_bytes())
+            .map_err(|e| format!("write: {e}"))?;
+        Ok(())
+    });
+
+    let client = DaggerClient::open(&format!("http://{addr}/query")).unwrap();
+    if cfg!(unix) {
+        assert_eq!(client.wait_handle(), 0);
+        assert!(client.poll_fd() >= 0);
+    }
+
+    let req_id = client.eval_submit("{eval_submit}", None).unwrap();
+    assert!(req_id > 0);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut events = Vec::new();
+    while events.is_empty() && std::time::Instant::now() < deadline {
+        events = client.drain_events(4).unwrap();
+        if events.is_empty() {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].request_id, req_id);
+    assert_eq!(events[0].status, 0);
+    assert_eq!(events[0].payload, r#"{"data":{"eval_submit":"ok"}}"#);
+
+    // Pre-cancelled eval_submit returns req_id and delivers ErrCancelled event.
+    let cancel = CancelToken::new().unwrap();
+    cancel.cancel();
+    let cancel_req_id = client.eval_submit("{eval_submit}", Some(&cancel)).unwrap();
+    assert!(cancel_req_id > req_id);
+    let mut cancel_events = Vec::new();
+    let cancel_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while cancel_events.is_empty() && std::time::Instant::now() < cancel_deadline {
+        cancel_events = client.drain_events(4).unwrap();
+        if cancel_events.is_empty() {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    assert_eq!(cancel_events.len(), 1);
+    assert_eq!(cancel_events[0].request_id, cancel_req_id);
+    assert_eq!(
+        cancel_events[0].status,
+        libdagger_ffi::DaggerStatus::ErrCancelled as i32
+    );
 
     srv.join().unwrap().unwrap();
 }

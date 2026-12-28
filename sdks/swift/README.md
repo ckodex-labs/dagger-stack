@@ -1,6 +1,6 @@
 # Swift 6 Dagger 1.0 SDK (`sdks/swift`)
 
-Zone `Z3` zero-cryptography Swift 6 binding consuming the universal Zone `Z2` C11 ABI (`LIBDAGGER_1.1`, `0x00010100`, 32 exports) over both Rust (`liblibdagger_ffi`) and Zig (`libdagger_zig`) shared libraries.
+Zone `Z3` zero-cryptography Swift 6 binding consuming the universal Zone `Z2` C11 ABI (`LIBDAGGER_1.2`, `0x00010200`, 34 exports) over both Rust (`liblibdagger_ffi`) and Zig (`libdagger_zig`) shared libraries.
 
 ## Key Modules
 

@@ -10486,7 +10486,8 @@ test "gen compiles cleanly with sdk_core and returns valid enums" {
     };
     try std.testing.expectEqual(AgentState.RUNNING, try ag.state());
     _ = q;
-    inline for (comptime std.meta.declarations(@This())) |decl_name| {
+    inline for (comptime std.meta.declarations(@This())) |decl| {
+        const decl_name = if (@typeInfo(@TypeOf(decl)) == .pointer) decl else decl.name;
         const val = @field(@This(), decl_name);
         if (@TypeOf(val) == type) {
             switch (@typeInfo(val)) {
