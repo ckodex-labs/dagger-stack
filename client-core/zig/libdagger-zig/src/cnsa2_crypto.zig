@@ -573,10 +573,25 @@ pub fn extractSpiffeUriSan(allocator: std.mem.Allocator, cert_der: []const u8) !
     return null;
 }
 
+pub const NonBlockHandshakeStep = enum {
+    connected,
+    want_read,
+    want_write,
+    err,
+};
+
 pub const NonBlockIoResult = union(enum) {
     data: usize,
     would_block,
     eof,
+    err,
+};
+
+pub const NonBlockIoResultEx = union(enum) {
+    data: usize,
+    eof,
+    want_read,
+    want_write,
     err,
 };
 
@@ -641,6 +656,19 @@ pub const Cnsa2TlsStream = struct {
         return .err;
     }
 
+    pub fn readNonBlockingEx(self: *Cnsa2TlsStream, buf: []u8) NonBlockIoResultEx {
+        if (buf.len == 0) return .{ .data = 0 };
+        const max_chunk: usize = @intCast(std.math.maxInt(c_int));
+        const req_len: c_int = @intCast(@min(buf.len, max_chunk));
+        const n = ossl.SSL_read(self.ssl, buf.ptr, req_len);
+        if (n > 0) return .{ .data = @intCast(n) };
+        const code = ossl.SSL_get_error(self.ssl, n);
+        if (code == ossl.SSL_ERROR_WANT_READ) return .want_read;
+        if (code == ossl.SSL_ERROR_WANT_WRITE) return .want_write;
+        if (code == ossl.SSL_ERROR_ZERO_RETURN) return .eof;
+        return .err;
+    }
+
     pub fn writeAll(self: *Cnsa2TlsStream, data: []const u8) CryptoError!void {
         const max_chunk: usize = @intCast(std.math.maxInt(c_int));
         var offset: usize = 0;
@@ -663,6 +691,32 @@ pub const Cnsa2TlsStream = struct {
         if (code == ossl.SSL_ERROR_WANT_READ or code == ossl.SSL_ERROR_WANT_WRITE) return .would_block;
         if (code == ossl.SSL_ERROR_ZERO_RETURN) return .eof;
         return .err;
+    }
+
+    pub fn writeNonBlockingEx(self: *Cnsa2TlsStream, data: []const u8) NonBlockIoResultEx {
+        if (data.len == 0) return .{ .data = 0 };
+        const max_chunk: usize = @intCast(std.math.maxInt(c_int));
+        const req_len: c_int = @intCast(@min(data.len, max_chunk));
+        const n = ossl.SSL_write(self.ssl, data.ptr, req_len);
+        if (n > 0) return .{ .data = @intCast(n) };
+        const code = ossl.SSL_get_error(self.ssl, n);
+        if (code == ossl.SSL_ERROR_WANT_READ) return .want_read;
+        if (code == ossl.SSL_ERROR_WANT_WRITE) return .want_write;
+        if (code == ossl.SSL_ERROR_ZERO_RETURN) return .eof;
+        return .err;
+    }
+
+    pub fn stepConnect(self: *Cnsa2TlsStream) NonBlockHandshakeStep {
+        const rc = ossl.SSL_connect(self.ssl);
+        if (rc == 1) return .connected;
+        const code = ossl.SSL_get_error(self.ssl, rc);
+        if (code == ossl.SSL_ERROR_WANT_READ) return .want_read;
+        if (code == ossl.SSL_ERROR_WANT_WRITE) return .want_write;
+        return .err;
+    }
+
+    pub fn verifyClientHandshake(self: *Cnsa2TlsStream, profile: Cnsa2Profile) CryptoError!void {
+        try verifyNegotiatedHandshake(self.ssl, profile, true);
     }
 
     pub fn closeGracefully(self: *Cnsa2TlsStream) void {
@@ -814,6 +868,41 @@ pub const Cnsa2TlsClientCtx = struct {
 
     pub fn deinit(self: *Cnsa2TlsClientCtx) void {
         ossl.SSL_CTX_free(self.ctx);
+    }
+
+    pub fn initClientStream(
+        self: *Cnsa2TlsClientCtx,
+        fd: c.fd_t,
+        server_name: [:0]const u8,
+    ) CryptoError!Cnsa2TlsStream {
+        const ssl = ossl.SSL_new(self.ctx) orelse return CryptoError.OpenSslFailed;
+        errdefer ossl.SSL_free(ssl);
+
+        if (ossl.SSL_set_fd(ssl, fd) != 1) return CryptoError.OpenSslFailed;
+        if (isIpLiteral(server_name)) {
+            const param = ossl.SSL_get0_param(ssl) orelse return CryptoError.OpenSslFailed;
+            if (ossl.X509_VERIFY_PARAM_set1_ip_asc(param, server_name.ptr) != 1) {
+                return CryptoError.CryptoPolicyViolation;
+            }
+        } else {
+            if (ossl.SSL_ctrl(
+                ssl,
+                ossl.SSL_CTRL_SET_TLSEXT_HOSTNAME,
+                ossl.TLSEXT_NAMETYPE_host_name,
+                @ptrCast(@constCast(server_name.ptr)),
+            ) != 1) {
+                return CryptoError.OpenSslFailed;
+            }
+            if (ossl.SSL_set1_host(ssl, server_name.ptr) != 1) {
+                return CryptoError.CryptoPolicyViolation;
+            }
+        }
+        return .{
+            .allocator = self.allocator,
+            .ssl = ssl,
+            .fd = fd,
+            .peer_spiffe_id = null,
+        };
     }
 
     pub fn connectFd(

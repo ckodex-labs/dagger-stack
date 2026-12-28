@@ -630,7 +630,7 @@ impl Cnsa2OrasClient {
                     key_path: self.config.key_path.clone(),
                 },
                 profile: self.config.profile,
-                session_token: String::new(),
+                session_token: String::new().into(),
                 timeout: self.config.timeout,
             };
             let (mut tls_stream, _info) = client.connect_verified()?;

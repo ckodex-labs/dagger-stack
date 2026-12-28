@@ -98,6 +98,21 @@ fn e2e_zygote_unix_socket_lifecycle_and_hardened_spec_cache() {
         fsopen_proc: true,
     };
 
+    #[cfg(target_os = "linux")]
+    if let Ok(uid_map) = std::fs::read_to_string("/proc/self/uid_map")
+        && ckx_zygote::verify_uid_map_not_host_root(&uid_map).is_err()
+    {
+        let err = match ZygoteServer::start(&sock, caps) {
+            Ok(srv) => {
+                srv.shutdown();
+                panic!("expected PermissionDenied when /proc/self/uid_map maps host root");
+            }
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        return;
+    }
+
     let server = ZygoteServer::start(&sock, caps).unwrap();
 
     // 1. ProbeCapabilities

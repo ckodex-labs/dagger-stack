@@ -252,7 +252,7 @@ impl OidcDiscoveryClient {
                 key_path: None,
             },
             profile: self.config.tls_profile,
-            session_token: String::new(),
+            session_token: String::new().into(),
             timeout,
         };
         let (mut tls_stream, _) =

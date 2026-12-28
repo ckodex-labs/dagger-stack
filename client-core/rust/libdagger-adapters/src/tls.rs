@@ -10,7 +10,7 @@
 //!   before transmitting any HTTP/GraphQL payload.
 
 use std::collections::HashMap;
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -21,17 +21,19 @@ use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{
-    CipherSuite, ClientConfig, ClientConnection, NamedGroup, ProtocolVersion, RootCertStore,
-    ServerConfig, ServerConnection, SignatureScheme, StreamOwned,
+    CipherSuite, ClientConfig, ClientConnection, ConnectionCommon, NamedGroup, ProtocolVersion,
+    RootCertStore, ServerConfig, ServerConnection, SignatureScheme, StreamOwned,
 };
 use rustls_pki_types::pem::PemObject;
 
 use crate::http::{
-    WireScopeHeaders, execute_http1_graphql, execute_http1_graphql_scoped, has_crlf_or_nul,
-    split_host_and_port,
+    CANCEL_POLL_SLICE, HttpCancel, HttpTarget, WireScopeHeaders, connect_tcp_bounded,
+    execute_http1_graphql_scoped_with_deadline, execute_http1_graphql_with_deadline,
+    has_crlf_or_nul, split_host_and_port,
 };
 use crate::pki_guard::TrustStoreGuard;
 use libdagger_domain::DomainError;
+use zeroize::Zeroizing;
 
 /// Selects the active CNSA 2.0 TLS verification posture matching `dagger_crypto_profile_t`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -568,6 +570,227 @@ pub struct TlsServerConfigSpec {
     pub require_client_auth: bool,
 }
 
+fn drive_handshake_bounded<D>(
+    conn: &mut ConnectionCommon<D>,
+    sock: &mut TcpStream,
+    hs_deadline: Instant,
+    cancel: HttpCancel<'_>,
+    label: &str,
+) -> Result<(), DomainError> {
+    while conn.is_handshaking() || conn.wants_write() {
+        if cancel.is_cancelled() {
+            return Err(DomainError::Cancelled);
+        }
+        let remaining = hs_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(DomainError::Io("TLS 1.3 handshake timed out".to_string()));
+        }
+        let slice = CANCEL_POLL_SLICE.min(remaining);
+        sock.set_read_timeout(Some(slice))
+            .map_err(|e| DomainError::Io(e.to_string()))?;
+        sock.set_write_timeout(Some(slice))
+            .map_err(|e| DomainError::Io(e.to_string()))?;
+        if conn.wants_write() {
+            match conn.write_tls(sock) {
+                Ok(0) => {
+                    return Err(DomainError::CryptoPolicyViolation(format!(
+                        "{label} failed closed: write returned 0 bytes"
+                    )));
+                }
+                Ok(_) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                    ) => {}
+                Err(e) => {
+                    return Err(DomainError::CryptoPolicyViolation(format!(
+                        "{label} failed closed: {e}"
+                    )));
+                }
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(DomainError::Cancelled);
+        }
+        if Instant::now() >= hs_deadline {
+            return Err(DomainError::Io("TLS 1.3 handshake timed out".to_string()));
+        }
+        if conn.is_handshaking() && conn.wants_read() {
+            match conn.read_tls(sock) {
+                Ok(0) => {
+                    return Err(DomainError::CryptoPolicyViolation(format!(
+                        "{label} failed closed: unexpected EOF"
+                    )));
+                }
+                Ok(_) => {
+                    if let Err(e) = conn.process_new_packets() {
+                        return Err(DomainError::CryptoPolicyViolation(format!(
+                            "{label} failed closed: {e}"
+                        )));
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e) => {
+                    return Err(DomainError::CryptoPolicyViolation(format!(
+                        "{label} failed closed: {e}"
+                    )));
+                }
+            }
+        }
+    }
+    if cancel.is_cancelled() {
+        return Err(DomainError::Cancelled);
+    }
+    if Instant::now() >= hs_deadline {
+        return Err(DomainError::Io("TLS 1.3 handshake timed out".to_string()));
+    }
+    Ok(())
+}
+
+fn flush_close_notify_bounded<D>(conn: &mut ConnectionCommon<D>, sock: &mut TcpStream) {
+    conn.send_close_notify();
+    let dl = Instant::now() + Duration::from_millis(250);
+    while conn.wants_write() {
+        let rem = dl.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        if sock
+            .set_write_timeout(Some(CANCEL_POLL_SLICE.min(rem)))
+            .is_err()
+        {
+            break;
+        }
+        match conn.write_tls(sock) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) => {}
+            Err(_) => break,
+        }
+    }
+}
+
+struct BoundedTlsStream<'a> {
+    conn: ClientConnection,
+    sock: TcpStream,
+    cancel: HttpCancel<'a>,
+    deadline: Option<Instant>,
+}
+
+impl<'a> BoundedTlsStream<'a> {
+    fn from_stream_owned(
+        stream: StreamOwned<ClientConnection, TcpStream>,
+        cancel: HttpCancel<'a>,
+        deadline: Option<Instant>,
+    ) -> Self {
+        Self {
+            conn: stream.conn,
+            sock: stream.sock,
+            cancel,
+            deadline,
+        }
+    }
+
+    fn check_and_slice(&self) -> std::io::Result<Duration> {
+        if self.cancel.is_cancelled() {
+            return Err(std::io::Error::new(ErrorKind::TimedOut, "cancelled"));
+        }
+        match self.deadline {
+            Some(dl) => {
+                let rem = dl.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    return Err(std::io::Error::new(
+                        ErrorKind::TimedOut,
+                        "deadline exceeded",
+                    ));
+                }
+                Ok(CANCEL_POLL_SLICE.min(rem))
+            }
+            None => Ok(CANCEL_POLL_SLICE),
+        }
+    }
+
+    fn flush_pending_tls(&mut self) -> std::io::Result<()> {
+        while self.conn.wants_write() {
+            let slice = self.check_and_slice()?;
+            self.sock.set_write_timeout(Some(slice))?;
+            match self.conn.write_tls(&mut self.sock) {
+                Ok(0) => {
+                    return Err(std::io::Error::new(
+                        ErrorKind::WriteZero,
+                        "TLS write returned 0 bytes",
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Read for BoundedTlsStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            match self.conn.reader().read(buf) {
+                Ok(n) => return Ok(n),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e),
+            }
+            self.flush_pending_tls()?;
+            let slice = self.check_and_slice()?;
+            self.sock.set_read_timeout(Some(slice))?;
+            match self.conn.read_tls(&mut self.sock) {
+                Ok(0) => {
+                    let _ = self.conn.process_new_packets();
+                    return self.conn.reader().read(buf);
+                }
+                Ok(_) => {
+                    self.conn
+                        .process_new_packets()
+                        .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Write for BoundedTlsStream<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.flush_pending_tls()?;
+        let _ = self.check_and_slice()?;
+        let n = self.conn.writer().write(buf)?;
+        if let Err(e) = self.flush_pending_tls()
+            && !matches!(
+                e.kind(),
+                ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+            )
+        {
+            return Err(e);
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.conn.writer().flush()?;
+        self.flush_pending_tls()?;
+        self.sock.flush()
+    }
+}
+
 /// Verified server-side CNSA 2.0 TLS 1.3 mTLS stream carrying negotiated parameters
 /// and the single authenticated SPIFFE X.509-SVID URI SAN (if client auth presented one).
 pub struct Cnsa2TlsServerStream {
@@ -605,8 +828,7 @@ impl Cnsa2TlsServerStream {
     }
 
     pub fn close_gracefully(&mut self) {
-        self.inner.conn.send_close_notify();
-        let _ = self.inner.conn.complete_io(&mut self.inner.sock);
+        flush_close_notify_bounded(&mut self.inner.conn, &mut self.inner.sock);
     }
 }
 
@@ -725,12 +947,14 @@ impl Cnsa2TlsAcceptor {
             DomainError::CryptoPolicyViolation(format!("TLS server init failed: {e}"))
         })?;
         let mut tls_stream = StreamOwned::new(conn, tcp);
-        tls_stream
-            .conn
-            .complete_io(&mut tls_stream.sock)
-            .map_err(|e| {
-                DomainError::CryptoPolicyViolation(format!("TLS 1.3 accept failed closed: {e}"))
-            })?;
+        let hs_deadline = Instant::now() + Duration::from_secs(15);
+        drive_handshake_bounded(
+            &mut tls_stream.conn,
+            &mut tls_stream.sock,
+            hs_deadline,
+            HttpCancel::default(),
+            "TLS 1.3 accept",
+        )?;
 
         let negotiated = verify_cnsa2_handshake(
             tls_stream.conn.protocol_version(),
@@ -785,8 +1009,7 @@ impl Cnsa2TlsClientStream {
     }
 
     pub fn close_gracefully(&mut self) {
-        self.inner.conn.send_close_notify();
-        let _ = self.inner.conn.complete_io(&mut self.inner.sock);
+        flush_close_notify_bounded(&mut self.inner.conn, &mut self.inner.sock);
     }
 }
 
@@ -811,7 +1034,7 @@ impl Write for Cnsa2TlsClientStream {
 pub struct TlsSessionClient {
     pub config: TlsEngineConfig,
     pub profile: Cnsa2TlsProfile,
-    pub session_token: String,
+    pub session_token: Zeroizing<String>,
     pub timeout: Duration,
 }
 
@@ -826,7 +1049,7 @@ impl TlsSessionClient {
         Ok(Self {
             config,
             profile,
-            session_token: session_token.into(),
+            session_token: Zeroizing::new(session_token.into()),
             timeout: crate::http::resolve_session_timeout(),
         })
     }
@@ -920,6 +1143,27 @@ impl TlsSessionClient {
         alpn_protocols: &[&[u8]],
         io_timeout: Duration,
     ) -> Result<(StreamOwned<ClientConnection, TcpStream>, NegotiatedTlsInfo), DomainError> {
+        let deadline = Instant::now().checked_add(io_timeout);
+        self.connect_verified_addrs_with_alpn_timeout_and_cancel(
+            addrs,
+            alpn_protocols,
+            io_timeout,
+            deadline,
+            HttpCancel::default(),
+        )
+    }
+
+    fn connect_verified_addrs_with_alpn_timeout_and_cancel(
+        &self,
+        addrs: &[SocketAddr],
+        alpn_protocols: &[&[u8]],
+        io_timeout: Duration,
+        deadline: Option<Instant>,
+        cancel: HttpCancel<'_>,
+    ) -> Result<(StreamOwned<ClientConnection, TcpStream>, NegotiatedTlsInfo), DomainError> {
+        if cancel.is_cancelled() {
+            return Err(DomainError::Cancelled);
+        }
         let client_cfg = self.build_client_config_with_alpn(alpn_protocols)?;
         let server_name = ServerName::try_from(self.config.server_name.clone()).map_err(|_| {
             DomainError::InvalidArgument(format!(
@@ -928,61 +1172,57 @@ impl TlsSessionClient {
             ))
         })?;
 
-        let handshake_timeout = Duration::from_secs(15).min(io_timeout);
         if addrs.is_empty() {
             return Err(DomainError::Io(format!(
                 "TLS resolve {}: no addresses returned",
                 self.config.host_port
             )));
         }
-        let deadline = Instant::now().checked_add(handshake_timeout);
+        let hs_cap = Instant::now() + Duration::from_secs(15);
+        let hs_deadline = match deadline {
+            Some(dl) => dl.min(hs_cap),
+            None => hs_cap,
+        };
+        let hs_timeout = hs_deadline.saturating_duration_since(Instant::now());
+        if hs_timeout.is_zero() {
+            return Err(DomainError::Io("TLS 1.3 handshake timed out".to_string()));
+        }
         let mut connected = None;
         let mut last_err = None;
         for addr in addrs {
-            let remaining = deadline
-                .map(|d| d.saturating_duration_since(Instant::now()))
-                .unwrap_or(handshake_timeout);
-            if remaining.is_zero() {
-                return Err(DomainError::Io(format!(
-                    "TLS connect {}: timed out",
-                    self.config.host_port
-                )));
-            }
-            match TcpStream::connect_timeout(addr, remaining) {
+            match connect_tcp_bounded(*addr, Some(hs_deadline), hs_timeout, cancel) {
                 Ok(stream) => {
                     connected = Some(stream);
                     break;
                 }
+                Err(DomainError::Cancelled) => return Err(DomainError::Cancelled),
                 Err(e) => last_err = Some(e),
             }
         }
         let tcp = match connected {
             Some(stream) => stream,
             None => {
-                let err_msg = last_err
-                    .map(|e| e.to_string())
-                    .unwrap_or_else(|| "no reachable addresses".to_string());
+                if let Some(err) = last_err {
+                    return Err(err);
+                }
                 return Err(DomainError::Io(format!(
-                    "TLS connect {}: {err_msg}",
+                    "TLS connect {}: no reachable addresses",
                     self.config.host_port
                 )));
             }
         };
-        tcp.set_read_timeout(Some(handshake_timeout))
-            .map_err(|e| DomainError::Io(e.to_string()))?;
-        tcp.set_write_timeout(Some(handshake_timeout))
-            .map_err(|e| DomainError::Io(e.to_string()))?;
 
         let conn = ClientConnection::new(client_cfg, server_name).map_err(|e| {
             DomainError::CryptoPolicyViolation(format!("TLS client init failed: {e}"))
         })?;
         let mut tls_stream = StreamOwned::new(conn, tcp);
-        tls_stream
-            .conn
-            .complete_io(&mut tls_stream.sock)
-            .map_err(|e| {
-                DomainError::CryptoPolicyViolation(format!("TLS 1.3 handshake failed closed: {e}"))
-            })?;
+        drive_handshake_bounded(
+            &mut tls_stream.conn,
+            &mut tls_stream.sock,
+            hs_deadline,
+            cancel,
+            "TLS 1.3 handshake",
+        )?;
         // Apply caller I/O timeout for subsequent GraphQL requests.
         tls_stream
             .sock
@@ -1029,19 +1269,54 @@ impl TlsSessionClient {
         graphql_query: &str,
         cancel_flag: Option<&Arc<AtomicBool>>,
     ) -> Result<(String, NegotiatedTlsInfo), DomainError> {
-        if let Some(flag) = cancel_flag
-            && flag.load(std::sync::atomic::Ordering::SeqCst)
-        {
+        self.execute_graphql_with_shutdown(graphql_query, cancel_flag, None)
+    }
+
+    /// Executes a GraphQL query over a verified CNSA 2.0 TLS 1.3 session while honoring
+    /// both caller cancellation and client shutdown without truncating the TLS handshake timeout.
+    pub fn execute_graphql_with_shutdown(
+        &self,
+        graphql_query: &str,
+        cancel_flag: Option<&Arc<AtomicBool>>,
+        shutdown_cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<(String, NegotiatedTlsInfo), DomainError> {
+        let cancel = HttpCancel {
+            caller: cancel_flag,
+            shutdown: shutdown_cancel,
+            scope: None,
+        };
+        if cancel.is_cancelled() {
             return Err(DomainError::Cancelled);
         }
-        let (mut tls_stream, info) = self.connect_verified()?;
-        let resp = execute_http1_graphql(
-            &mut tls_stream,
+        let deadline = Instant::now().checked_add(self.timeout);
+        let addrs: Vec<SocketAddr> = self
+            .config
+            .host_port
+            .to_socket_addrs()
+            .map_err(|e| DomainError::Io(format!("TLS resolve {}: {e}", self.config.host_port)))?
+            .collect();
+        let (tls_stream, info) = self.connect_verified_addrs_with_alpn_timeout_and_cancel(
+            &addrs,
+            &[],
+            self.timeout,
+            deadline,
+            cancel,
+        )?;
+        let remaining = deadline
+            .map(|dl| dl.saturating_duration_since(Instant::now()))
+            .unwrap_or(self.timeout);
+        if remaining.is_zero() {
+            return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
+        }
+        let mut bounded = BoundedTlsStream::from_stream_owned(tls_stream, cancel, deadline);
+        let resp = execute_http1_graphql_with_deadline(
+            &mut bounded,
             &self.config.host_port,
             &self.config.path,
             &self.session_token,
             graphql_query,
-            cancel_flag,
+            cancel,
+            deadline,
         )?;
         Ok((resp, info))
     }
@@ -1054,27 +1329,76 @@ impl TlsSessionClient {
         scope_headers: &WireScopeHeaders,
         cancel_flag: Option<&Arc<AtomicBool>>,
     ) -> Result<(String, NegotiatedTlsInfo), DomainError> {
-        if scope_headers.deadline_remaining_ms == 0 {
-            return Err(DomainError::Cancelled);
-        }
-        if let Some(flag) = cancel_flag
-            && flag.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(DomainError::Cancelled);
-        }
         let eff_timeout = self
             .timeout
             .min(Duration::from_millis(scope_headers.deadline_remaining_ms));
-        let (mut tls_stream, info) =
-            self.connect_verified_with_alpn_and_timeout(&[], eff_timeout)?;
-        let resp = execute_http1_graphql_scoped(
-            &mut tls_stream,
-            &self.config.host_port,
-            &self.config.path,
-            &self.session_token,
+        let deadline = Instant::now().checked_add(eff_timeout);
+        self.execute_graphql_scoped_with_cancel_and_deadline(
             graphql_query,
             scope_headers,
-            cancel_flag,
+            HttpCancel {
+                caller: cancel_flag,
+                shutdown: None,
+                scope: None,
+            },
+            deadline,
+        )
+    }
+
+    /// Executes a GraphQL query over a verified CNSA 2.0 TLS 1.3 session carrying
+    /// [`WireScopeHeaders`] against an explicit monotonic [`Instant`] deadline and
+    /// dual [`HttpCancel`] handle.
+    pub fn execute_graphql_scoped_with_cancel_and_deadline(
+        &self,
+        graphql_query: &str,
+        scope_headers: &WireScopeHeaders,
+        cancel: HttpCancel<'_>,
+        deadline: Option<Instant>,
+    ) -> Result<(String, NegotiatedTlsInfo), DomainError> {
+        if scope_headers.deadline_remaining_ms == 0 || cancel.is_cancelled() {
+            return Err(DomainError::Cancelled);
+        }
+        let scope_dl = Instant::now()
+            .checked_add(self.timeout)
+            .map(|t| deadline.map_or(t, |d| d.min(t)))
+            .or(deadline);
+        let eff_timeout = scope_dl
+            .map(|dl| dl.saturating_duration_since(Instant::now()))
+            .unwrap_or(self.timeout);
+        if eff_timeout.is_zero() {
+            return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
+        }
+        let addrs: Vec<SocketAddr> = self
+            .config
+            .host_port
+            .to_socket_addrs()
+            .map_err(|e| DomainError::Io(format!("TLS resolve {}: {e}", self.config.host_port)))?
+            .collect();
+        let (tls_stream, info) = self.connect_verified_addrs_with_alpn_timeout_and_cancel(
+            &addrs,
+            &[],
+            eff_timeout,
+            scope_dl,
+            cancel,
+        )?;
+        let remaining = scope_dl
+            .map(|dl| dl.saturating_duration_since(Instant::now()))
+            .unwrap_or(eff_timeout);
+        if remaining.is_zero() {
+            return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
+        }
+        let mut bounded = BoundedTlsStream::from_stream_owned(tls_stream, cancel, scope_dl);
+        let resp = execute_http1_graphql_scoped_with_deadline(
+            &mut bounded,
+            HttpTarget {
+                host_header: &self.config.host_port,
+                path: &self.config.path,
+                session_token: &self.session_token,
+            },
+            graphql_query,
+            scope_headers,
+            cancel,
+            scope_dl,
         )?;
         Ok((resp, info))
     }
@@ -1205,7 +1529,15 @@ mod tests {
                     Err(_) => return,
                 };
                 let mut stream = rustls::StreamOwned::new(conn, tcp);
-                if stream.conn.complete_io(&mut stream.sock).is_err() {
+                if drive_handshake_bounded(
+                    &mut stream.conn,
+                    &mut stream.sock,
+                    Instant::now() + Duration::from_secs(5),
+                    HttpCancel::default(),
+                    "test TLS accept",
+                )
+                .is_err()
+                {
                     return;
                 }
                 let mut raw_req = Vec::new();
@@ -1245,8 +1577,7 @@ mod tests {
                         );
                         let _ = stream.write_all(resp.as_bytes());
                         let _ = stream.flush();
-                        stream.conn.send_close_notify();
-                        let _ = stream.conn.complete_io(&mut stream.sock);
+                        flush_close_notify_bounded(&mut stream.conn, &mut stream.sock);
                         let _ = stream
                             .sock
                             .set_read_timeout(Some(Duration::from_millis(100)));
@@ -1626,7 +1957,16 @@ mod tests {
             ClientConnection::new(Arc::new(cfg2), ServerName::try_from("localhost").unwrap())
                 .unwrap();
         let mut ts2 = StreamOwned::new(conn2, sock2);
-        assert!(ts2.conn.complete_io(&mut ts2.sock).is_err());
+        assert!(
+            drive_handshake_bounded(
+                &mut ts2.conn,
+                &mut ts2.sock,
+                Instant::now() + Duration::from_secs(5),
+                HttpCancel::default(),
+                "test client2 handshake",
+            )
+            .is_err()
+        );
 
         // Client 3: No client cert when mTLS is required must fail handshake
         let cfg3 = ClientConfig::builder_with_provider(Arc::new(cnsa2_crypto_provider(
@@ -1641,7 +1981,13 @@ mod tests {
             ClientConnection::new(Arc::new(cfg3), ServerName::try_from("localhost").unwrap())
                 .unwrap();
         let mut ts3 = StreamOwned::new(conn3, sock3);
-        let _ = ts3.conn.complete_io(&mut ts3.sock);
+        let _ = drive_handshake_bounded(
+            &mut ts3.conn,
+            &mut ts3.sock,
+            Instant::now() + Duration::from_secs(5),
+            HttpCancel::default(),
+            "test client3 handshake",
+        );
         let mut dummy = [0u8; 64];
         assert!(ts3.read(&mut dummy).unwrap_or(0) == 0);
 
@@ -1763,5 +2109,134 @@ mod tests {
         assert!(TlsEngineConfig::parse_uri("tls://127.0.0.1:443?flagonly", None).is_err());
         assert!(TlsEngineConfig::parse_uri("tls://127.0.0.1:443\r\n/query", None).is_err());
         assert!(TlsEngineConfig::parse_uri("tls://127.0.0.1:443/query\0", None).is_err());
+    }
+
+    #[test]
+    fn scoped_tls_enforces_client_timeout_when_scope_deadline_is_larger() {
+        let pki = generate_test_pki("scoped-timeout", &rcgen::PKCS_ECDSA_P384_SHA384);
+        let base = rustls::crypto::aws_lc_rs::default_provider();
+        let srv_provider = Arc::new(CryptoProvider {
+            cipher_suites: vec![rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384],
+            kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::MLKEM1024],
+            ..base
+        });
+        let cfg = ServerConfig::builder_with_provider(srv_provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![pki.srv_cert.clone()], pki.srv_key.clone_key())
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cfg_arc = Arc::new(cfg);
+        let srv = thread::spawn(move || {
+            if let Ok((tcp, _)) = listener.accept()
+                && let Ok(conn) = ServerConnection::new(cfg_arc)
+            {
+                let mut stream = StreamOwned::new(conn, tcp);
+                let _ = drive_handshake_bounded(
+                    &mut stream.conn,
+                    &mut stream.sock,
+                    Instant::now() + Duration::from_secs(5),
+                    HttpCancel::default(),
+                    "test slow accept",
+                );
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                thread::sleep(Duration::from_secs(3));
+            }
+        });
+
+        let uri = format!(
+            "tls://{addr}?ca_path={}&server_name=localhost",
+            pki.ca_path.display()
+        );
+        let mut client =
+            TlsSessionClient::from_uri(&uri, None, Cnsa2TlsProfile::TransitionalX509, "tok")
+                .unwrap();
+        client.timeout = Duration::from_millis(250);
+        let hdrs = WireScopeHeaders {
+            traceparent: String::new(),
+            lease_id: "lease-timeout".to_string(),
+            deadline_remaining_ms: 60_000,
+            lease_token_b64: None,
+        };
+        let started = Instant::now();
+        let res = client.execute_graphql_scoped("{stall}", &hdrs, None);
+        let elapsed = started.elapsed();
+
+        assert!(matches!(res, Err(DomainError::Io(_))), "got {res:?}");
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "scoped TLS client timeout took too long: {elapsed:?}"
+        );
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn stalling_tls_handshake_aborts_on_cancel_and_honors_timeout() {
+        let pki = generate_test_pki("stall-hs", &rcgen::PKCS_ECDSA_P384_SHA384);
+
+        // 1. Cancel aborts stalling handshake (TCP accepted, no ServerHello) in < 500 ms.
+        let listener1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr1 = listener1.local_addr().unwrap();
+        let srv1 = thread::spawn(move || {
+            if let Ok((sock, _)) = listener1.accept() {
+                thread::sleep(Duration::from_secs(2));
+                drop(sock);
+            }
+        });
+
+        let uri1 = format!(
+            "tls://{addr1}?ca_path={}&server_name=localhost",
+            pki.ca_path.display()
+        );
+        let client1 =
+            TlsSessionClient::from_uri(&uri1, None, Cnsa2TlsProfile::TransitionalX509, "tok")
+                .unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        let trigger = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            cancel_bg.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let started1 = Instant::now();
+        let res1 = client1.execute_graphql("{stall}", Some(&cancel));
+        let elapsed1 = started1.elapsed();
+        assert!(matches!(res1, Err(DomainError::Cancelled)), "got {res1:?}");
+        assert!(
+            elapsed1 < Duration::from_millis(500),
+            "cancel during TLS handshake took too long: {elapsed1:?}"
+        );
+        trigger.join().unwrap();
+        srv1.join().unwrap();
+
+        // 2. Handshake honors self.timeout = 250 ms.
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let srv2 = thread::spawn(move || {
+            if let Ok((sock, _)) = listener2.accept() {
+                thread::sleep(Duration::from_secs(2));
+                drop(sock);
+            }
+        });
+
+        let uri2 = format!(
+            "tls://{addr2}?ca_path={}&server_name=localhost",
+            pki.ca_path.display()
+        );
+        let mut client2 =
+            TlsSessionClient::from_uri(&uri2, None, Cnsa2TlsProfile::TransitionalX509, "tok")
+                .unwrap();
+        client2.timeout = Duration::from_millis(250);
+        let started2 = Instant::now();
+        let res2 = client2.execute_graphql("{stall}", None);
+        let elapsed2 = started2.elapsed();
+        assert!(matches!(res2, Err(DomainError::Io(_))), "got {res2:?}");
+        assert!(
+            elapsed2 < Duration::from_millis(800),
+            "TLS handshake timeout took too long: {elapsed2:?}"
+        );
+        srv2.join().unwrap();
     }
 }

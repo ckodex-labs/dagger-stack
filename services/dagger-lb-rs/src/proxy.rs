@@ -1410,7 +1410,7 @@ fn handle_h2_stream<S: DuplexIo>(
                     key_path: Some(spec.key_path.clone()),
                 },
                 profile: spec.profile,
-                session_token: String::new(),
+                session_token: String::new().into(),
                 timeout: connect_timeout,
             };
             let mut tls_upstream = match tls_client.connect_verified_duplex_with_alpn(&[b"h2"]) {
@@ -1595,7 +1595,7 @@ fn handle_stream<S: DuplexIo>(
                     key_path: Some(spec.key_path.clone()),
                 },
                 profile: spec.profile,
-                session_token: String::new(),
+                session_token: String::new().into(),
                 timeout: eff_timeout,
             };
             let (mut tls_upstream, _) = match tls_client.connect_verified() {

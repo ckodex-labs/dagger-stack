@@ -2496,7 +2496,7 @@ fn cmd_query(args: &[String]) -> CliOutcome {
         let client = TlsSessionClient {
             config: cfg,
             profile: tls_profile,
-            session_token: token,
+            session_token: token.into(),
             timeout: Duration::from_secs(30),
         };
         let res = match scope_headers.as_ref() {

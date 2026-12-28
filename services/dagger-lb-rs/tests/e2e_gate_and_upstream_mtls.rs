@@ -276,7 +276,7 @@ fn send_mtls_request(
             key_path: Some(key_path.to_path_buf()),
         },
         profile: Cnsa2TlsProfile::TransitionalX509,
-        session_token: "tok".to_string(),
+        session_token: "tok".to_string().into(),
         timeout: Duration::from_secs(5),
     };
     let (mut stream, _) = client.connect_verified().unwrap();

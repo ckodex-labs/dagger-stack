@@ -77,22 +77,41 @@ fn studio_live_http_security_boundaries() {
         assert!(head.contains("X-Frame-Options: DENY"));
     }
 
-    // Unreachable upstream port must return 502 JSON without crashing.
+    // Unreachable upstream port must return 401 when DAGGER_SESSION_TOKEN is unset,
+    // and 502 JSON without crashing when a deterministic loopback token is configured.
+    // Spawn isolated child runs so we keep `#![forbid(unsafe_code)]` under Rust 2024.
     let probe = TcpListener::bind("127.0.0.1:0").unwrap();
     let dead_port = probe.local_addr().unwrap().port();
     drop(probe);
-    let mut cfg_dead = StudioBridgeConfig::default_from_web_dir(web_dir());
-    cfg_dead.port = 0;
-    cfg_dead.session_port_override = Some(dead_port);
-    let srv_dead = StudioBridgeServer::start(cfg_dead).unwrap();
-    let body = r#"{"query":"{version}"}"#;
-    let req = format!(
-        "POST /graphql HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Ckodex-Studio: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
+    let self_exe = std::env::current_exe().unwrap();
+    let missing_status = std::process::Command::new(&self_exe)
+        .args([
+            "--exact",
+            "studio_dead_upstream_child_helper",
+            "--nocapture",
+        ])
+        .env_remove("DAGGER_SESSION_TOKEN")
+        .env("CKX_TEST_EXPECT_DEAD_STATUS", "401")
+        .status()
+        .unwrap();
+    assert!(
+        missing_status.success(),
+        "expected 401 fail-closed when DAGGER_SESSION_TOKEN is unset"
     );
-    let (status, _, _) = raw_http(srv_dead.local_addr(), req.as_bytes());
-    srv_dead.shutdown();
-    assert_eq!(status, 502);
+    let dead_status = std::process::Command::new(&self_exe)
+        .args([
+            "--exact",
+            "studio_dead_upstream_child_helper",
+            "--nocapture",
+        ])
+        .env("DAGGER_SESSION_TOKEN", "ckx-studio-test-token")
+        .env("CKX_TEST_EXPECT_DEAD_STATUS", "502")
+        .status()
+        .unwrap();
+    assert!(
+        dead_status.success(),
+        "expected 502 on dead upstream when DAGGER_SESSION_TOKEN is configured"
+    );
 
     // Evil origin is rejected fail-closed with 403 and must NOT receive Access-Control-Allow-Origin.
     let (status, head, _) = raw_http(
@@ -480,4 +499,29 @@ fn studio_rejects_symlink_assets_and_returns_exit_one_on_bind_failure() {
     // Bind failure (refusing non-loopback without flag) returns exit code 1, not 2
     let fail = ckx_dagger::studio::cmd_studio(&["--host".to_string(), "0.0.0.0".to_string()]);
     assert_eq!(fail.exit_code, 1);
+}
+
+#[test]
+fn studio_dead_upstream_child_helper() {
+    let Ok(expected_raw) = std::env::var("CKX_TEST_EXPECT_DEAD_STATUS") else {
+        return;
+    };
+    let expected: u16 = expected_raw.parse().unwrap();
+
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let mut cfg_dead = StudioBridgeConfig::default_from_web_dir(web_dir());
+    cfg_dead.port = 0;
+    cfg_dead.session_port_override = Some(dead_port);
+    let srv_dead = StudioBridgeServer::start(cfg_dead).unwrap();
+    let body = r#"{"query":"{version}"}"#;
+    let req = format!(
+        "POST /graphql HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Ckodex-Studio: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (status, _, _) = raw_http(srv_dead.local_addr(), req.as_bytes());
+    srv_dead.shutdown();
+    assert_eq!(status, expected);
 }

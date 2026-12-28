@@ -393,7 +393,7 @@ mod tests {
                 key_path: Some(cli_key),
             },
             profile: Cnsa2TlsProfile::TransitionalX509,
-            session_token: String::new(),
+            session_token: String::new().into(),
             timeout: Duration::from_secs(3),
         };
         let (tls_conn, info) = client.connect_verified().unwrap();

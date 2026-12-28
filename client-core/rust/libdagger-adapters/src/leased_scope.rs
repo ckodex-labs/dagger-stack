@@ -29,10 +29,11 @@ use libdagger_domain::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::http::{
     WireScopeHeaders, decode_base64, encode_base64, has_crlf_or_nul,
-    send_and_read_http1_response_bounded, split_host_and_port,
+    send_and_read_http1_response_bounded, split_host_and_port, truncate_utf8_prefix,
 };
 use crate::receipt::MlDsa87Signer;
 
@@ -59,9 +60,20 @@ fn now_unix_s() -> u64 {
         .unwrap_or(0)
 }
 
+/// Read-only observer for a [`LiveScope`]'s cancellation flag.
+#[derive(Clone, Debug)]
+pub struct CancelObserver(Arc<AtomicBool>);
+
+impl CancelObserver {
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// Wire representation of a signed Leased Scope token (§12 schema delta).
 /// Carries `deadline_remaining_ms` (relative duration) so clock skew cannot extend a lease.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedScopeLeaseToken {
     pub kind: String,
     pub lease_id: String,
@@ -89,6 +101,45 @@ pub struct SignedScopeLeaseToken {
     pub algorithm: String,
     pub verifying_key_hex: String,
     pub signature_hex: String,
+}
+
+impl std::fmt::Debug for SignedScopeLeaseToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignedScopeLeaseToken")
+            .field("kind", &self.kind)
+            .field("lease_id", &self.lease_id)
+            .field("parent_urn", &self.parent_urn)
+            .field("scope_urn", &self.scope_urn)
+            .field("deadline_remaining_ms", &self.deadline_remaining_ms)
+            .field("phase", &self.phase)
+            .field("evidence_deadline_ms", &self.evidence_deadline_ms)
+            .field("heartbeat_interval_ms", &self.heartbeat_interval_ms)
+            .field("revocable_by", &self.revocable_by)
+            .field("traceparent", &self.traceparent)
+            .field("issuer_spiffe_id", &self.issuer_spiffe_id)
+            .field("subject_spiffe_id", &self.subject_spiffe_id)
+            .field("allowed_pool", &self.allowed_pool)
+            .field("allowed_secret_schemes", &self.allowed_secret_schemes)
+            .field("allow_network", &self.allow_network)
+            .field("allowed_mounts", &self.allowed_mounts)
+            .field("budget_steps", &self.budget_steps)
+            .field("budget_wall_ms", &self.budget_wall_ms)
+            .field("budget_checkpoints", &self.budget_checkpoints)
+            .field("budget_branches", &self.budget_branches)
+            .field("budget_output_bytes", &self.budget_output_bytes)
+            .field("budget_cpu_millicores", &self.budget_cpu_millicores)
+            .field("budget_memory_mib", &self.budget_memory_mib)
+            .field("algorithm", &self.algorithm)
+            .field("verifying_key_hex", &self.verifying_key_hex)
+            .field("signature_hex", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for SignedScopeLeaseToken {
+    fn drop(&mut self) {
+        self.signature_hex.zeroize();
+    }
 }
 
 impl SignedScopeLeaseToken {
@@ -185,14 +236,16 @@ impl SignedScopeLeaseToken {
 
     /// Encodes the signed token as a Base64 header value for `x-ckx-lease-token`.
     pub fn encode_wire_header(&self) -> Result<String, DomainError> {
-        let json = serde_json::to_vec(self)
-            .map_err(|e| DomainError::InvalidArgument(format!("serialize lease token: {e}")))?;
+        let json =
+            Zeroizing::new(serde_json::to_vec(self).map_err(|e| {
+                DomainError::InvalidArgument(format!("serialize lease token: {e}"))
+            })?);
         Ok(encode_base64(&json))
     }
 
     /// Decodes and verifies a Base64 `x-ckx-lease-token` wire header value.
     pub fn decode_wire_header(raw: &str) -> Result<Self, DomainError> {
-        let bytes = decode_base64(raw)?;
+        let bytes = Zeroizing::new(decode_base64(raw)?);
         let tok: Self = serde_json::from_slice(&bytes)
             .map_err(|e| DomainError::InvalidArgument(format!("parse lease token JSON: {e}")))?;
         tok.verify()?;
@@ -546,13 +599,24 @@ fn scope_state_vector(lease: &ScopeLease) -> StateVector {
     }
 }
 
+const MAX_ERROR_SUMMARY_BYTES: usize = 256;
+
 fn build_obs_event(
     lease: &ScopeLease,
     deadline_remaining_ms: u64,
     channel: TruthChannel,
     invariant: Option<&str>,
-    event: ScopeEventKind,
+    mut event: ScopeEventKind,
 ) -> ScopeObservabilityEvent {
+    if let ScopeEventKind::ActionExecuted {
+        error_summary: Some(summary),
+        ..
+    } = &mut event
+        && summary.len() > MAX_ERROR_SUMMARY_BYTES
+    {
+        let truncated = truncate_utf8_prefix(summary, MAX_ERROR_SUMMARY_BYTES).to_string();
+        *summary = truncated;
+    }
     ScopeObservabilityEvent {
         seq: 0,
         timestamp_unix_ms: now_unix_ms(),
@@ -764,7 +828,7 @@ struct ScopeNodeState {
 struct ScopeNode {
     state: Mutex<ScopeNodeState>,
     cv: Condvar,
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
     created_at: Instant,
     deadline_at: Instant,
     signer: Arc<MlDsa87Signer>,
@@ -1325,7 +1389,7 @@ impl LiveScope {
                 cancel_hooks: Vec::new(),
             }),
             cv: Condvar::new(),
-            cancelled: AtomicBool::new(false),
+            cancelled: Arc::new(AtomicBool::new(false)),
             created_at: now_inst,
             deadline_at: now_inst + Duration::from_millis(deadline_ms),
             signer,
@@ -1372,6 +1436,16 @@ impl LiveScope {
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.node.cancelled.load(Ordering::SeqCst)
+    }
+
+    #[must_use]
+    pub fn cancel_flag(&self) -> CancelObserver {
+        CancelObserver(Arc::clone(&self.node.cancelled))
+    }
+
+    #[must_use]
+    pub fn deadline_instant(&self) -> Instant {
+        self.node.deadline_at
     }
 
     #[must_use]
@@ -1945,7 +2019,7 @@ impl LiveScope {
                     cancel_hooks: Vec::new(),
                 }),
                 cv: Condvar::new(),
-                cancelled: AtomicBool::new(false),
+                cancelled: Arc::new(AtomicBool::new(false)),
                 created_at: now_inst,
                 deadline_at,
                 signer: Arc::clone(&self.node.signer),
@@ -2215,8 +2289,8 @@ impl LiveScope {
         let tok = self.signed_wire_token()?;
         let tok_b64 = tok.encode_wire_header()?;
         Ok(WireScopeHeaders {
-            traceparent: tok.traceparent,
-            lease_id: tok.lease_id,
+            traceparent: tok.traceparent.clone(),
+            lease_id: tok.lease_id.clone(),
             deadline_remaining_ms: tok.deadline_remaining_ms,
             lease_token_b64: Some(tok_b64),
         })
@@ -3163,5 +3237,62 @@ mod tests {
             CancelCause::Quarantine { .. }
         ));
         srv.join().unwrap();
+    }
+
+    #[test]
+    fn build_obs_event_truncates_oversized_action_error_summary() {
+        let lease = ScopeLease::new_root(test_cfg("obs-trunc"), now_unix_s()).unwrap();
+        let long_ascii = "x".repeat(MAX_ERROR_SUMMARY_BYTES + 128);
+        let ev_ascii = build_obs_event(
+            &lease,
+            100,
+            TruthChannel::Decision,
+            Some("I11-I12"),
+            ScopeEventKind::ActionExecuted {
+                operation_digest_sha384: sha384_hex(b"scope.shutdown.test"),
+                status_ok: false,
+                duration_ms: 1,
+                cancelled: true,
+                error_summary: Some(long_ascii),
+            },
+        );
+        match ev_ascii.event {
+            ScopeEventKind::ActionExecuted {
+                error_summary: Some(summary),
+                ..
+            } => {
+                assert_eq!(summary.len(), MAX_ERROR_SUMMARY_BYTES);
+            }
+            other => panic!("unexpected event variant: {other:?}"),
+        }
+
+        // Multi-byte UTF-8 boundary check: 4-byte emoji repeated so byte 256 falls inside a codepoint.
+        let long_utf8 = format!("a{}", "🚀".repeat(80));
+        assert!(long_utf8.len() > MAX_ERROR_SUMMARY_BYTES);
+        let expected_prefix = long_utf8[..253].to_string();
+        let ev_utf8 = build_obs_event(
+            &lease,
+            100,
+            TruthChannel::Decision,
+            Some("I11"),
+            ScopeEventKind::ActionExecuted {
+                operation_digest_sha384: sha384_hex(b"scope.shutdown.test.utf8"),
+                status_ok: false,
+                duration_ms: 1,
+                cancelled: true,
+                error_summary: Some(long_utf8),
+            },
+        );
+        match ev_utf8.event {
+            ScopeEventKind::ActionExecuted {
+                error_summary: Some(summary),
+                ..
+            } => {
+                assert_eq!(summary.len(), 253);
+                assert_eq!(summary, expected_prefix);
+                assert!(summary.is_char_boundary(summary.len()));
+            }
+            other => panic!("unexpected event variant: {other:?}"),
+        }
     }
 }

@@ -4,21 +4,71 @@
 
 use std::fmt::Write as _;
 use std::io::{ErrorKind, Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libdagger_domain::DomainError;
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::leased_scope::CancelObserver;
+
+/// Bounded I/O poll slice used to observe cancellation and shutdown promptly.
+pub const CANCEL_POLL_SLICE: Duration = Duration::from_millis(100);
+
+/// Bounded per-attempt TCP connect slice. Long enough for Windows' ~2.078 s
+/// `WSAECONNREFUSED` to return on the first attempt, short enough to bound
+/// stalled TCP SYNs without spawning detached background threads.
+pub(crate) const CONNECT_CANCEL_SLICE: Duration = Duration::from_secs(3);
+
+fn any_cancelled(
+    cancel_flag: Option<&Arc<AtomicBool>>,
+    shutdown_cancel: Option<&Arc<AtomicBool>>,
+) -> bool {
+    cancel_flag.is_some_and(|f| f.load(Ordering::SeqCst))
+        || shutdown_cancel.is_some_and(|f| f.load(Ordering::SeqCst))
+}
 
 /// Hard upper bound on HTTP response header blocks (64 KiB).
 pub const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 
 /// Hard upper bound on HTTP response payloads (64 MiB).
 pub const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Hard upper bound on non-2xx HTTP error body previews retained in `DomainError::Io`.
+const MAX_HTTP_ERROR_BODY_PREVIEW_BYTES: usize = 512;
+
+/// Truncates `s` to at most `max_bytes` bytes on a valid UTF-8 character boundary.
+#[must_use]
+pub(crate) fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn validate_loopback_addrs(host_port: &str, addrs: &[SocketAddr]) -> Result<(), DomainError> {
+    if addrs.is_empty() {
+        return Err(DomainError::Io(format!(
+            "connect {host_port}: no resolved addresses"
+        )));
+    }
+    if let Some(non_loopback) = addrs.iter().find(|a| !a.ip().is_loopback()) {
+        return Err(DomainError::CryptoPolicyViolation(format!(
+            "loopback HTTP session '{host_port}' resolved to non-loopback address {}",
+            non_loopback.ip()
+        )));
+    }
+    Ok(())
+}
 
 /// Returns `true` when `s` contains CR, LF, or NUL bytes.
 #[must_use]
@@ -191,12 +241,34 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, DomainError> {
 }
 
 /// Cross-process Leased Scope wire headers carrying remaining duration (never absolute TTL).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WireScopeHeaders {
     pub traceparent: String,
     pub lease_id: String,
     pub deadline_remaining_ms: u64,
     pub lease_token_b64: Option<String>,
+}
+
+impl std::fmt::Debug for WireScopeHeaders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WireScopeHeaders")
+            .field("traceparent", &self.traceparent)
+            .field("lease_id", &self.lease_id)
+            .field("deadline_remaining_ms", &self.deadline_remaining_ms)
+            .field(
+                "lease_token_b64",
+                &self.lease_token_b64.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+impl Drop for WireScopeHeaders {
+    fn drop(&mut self) {
+        if let Some(tok) = &mut self.lease_token_b64 {
+            tok.zeroize();
+        }
+    }
 }
 
 fn header_safe(s: &str) -> bool {
@@ -210,42 +282,90 @@ pub fn format_http1_graphql_request_scoped(
     session_token: &str,
     graphql_query: &str,
     scope_headers: &WireScopeHeaders,
-) -> String {
-    let body = format!("{{\"query\":{}}}", json_escape_string(graphql_query));
-    let auth_header = if session_token.is_empty() {
-        String::new()
+) -> Zeroizing<String> {
+    let body = Zeroizing::new(format!(
+        "{{\"query\":{}}}",
+        json_escape_string(graphql_query)
+    ));
+    let auth_b64: Zeroizing<String> = if !session_token.is_empty() {
+        let mut auth_raw = Zeroizing::new(String::with_capacity(session_token.len() + 1));
+        auth_raw.push_str(session_token);
+        auth_raw.push(':');
+        Zeroizing::new(encode_base64(auth_raw.as_bytes()))
     } else {
-        let auth_raw = format!("{session_token}:");
-        let auth_b64 = encode_base64(auth_raw.as_bytes());
-        format!("Authorization: Basic {auth_b64}\r\n")
+        Zeroizing::new(String::new())
     };
-    let mut scope_hdrs = String::new();
+    let scope_cap = scope_headers
+        .traceparent
+        .len()
+        .saturating_add(scope_headers.lease_id.len())
+        .saturating_add(scope_headers.lease_token_b64.as_deref().map_or(0, str::len))
+        .saturating_add(128);
+    let mut scope_hdrs = Zeroizing::new(String::with_capacity(scope_cap));
     if header_safe(scope_headers.traceparent.trim()) {
-        scope_hdrs.push_str(&format!(
+        let _ = write!(
+            &mut *scope_hdrs,
             "traceparent: {}\r\n",
             scope_headers.traceparent.trim()
-        ));
+        );
     }
     if header_safe(scope_headers.lease_id.trim()) {
-        scope_hdrs.push_str(&format!(
+        let _ = write!(
+            &mut *scope_hdrs,
             "x-ckx-lease-id: {}\r\n",
             scope_headers.lease_id.trim()
-        ));
+        );
     }
-    scope_hdrs.push_str(&format!(
+    let _ = write!(
+        &mut *scope_hdrs,
         "x-ckx-lease-deadline-ms: {}\r\n",
         scope_headers.deadline_remaining_ms
-    ));
+    );
     if let Some(tok) = &scope_headers.lease_token_b64
         && header_safe(tok.trim())
     {
-        scope_hdrs.push_str(&format!("x-ckx-lease-token: {}\r\n", tok.trim()));
+        let _ = write!(&mut *scope_hdrs, "x-ckx-lease-token: {}\r\n", tok.trim());
     }
 
-    format!(
-        "POST {path} HTTP/1.1\r\nHost: {host_header}\r\n{auth_header}{scope_hdrs}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+    let extra_hdr_len = scope_hdrs.len();
+    let req_cap = path
+        .len()
+        .saturating_add(host_header.len())
+        .saturating_add(auth_b64.len())
+        .saturating_add(extra_hdr_len)
+        .saturating_add(body.len())
+        .saturating_add(256);
+    let mut req = Zeroizing::new(String::with_capacity(req_cap));
+    let _ = write!(&mut *req, "POST {path} HTTP/1.1\r\nHost: {host_header}\r\n");
+    if !auth_b64.is_empty() {
+        let _ = write!(&mut *req, "Authorization: Basic {}\r\n", auth_b64.as_str());
+    }
+    req.push_str(scope_hdrs.as_str());
+    let _ = write!(
+        &mut *req,
+        "Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
-    )
+        body.as_str(),
+    );
+    req
+}
+
+/// Target metadata for an HTTP/1.1 GraphQL request.
+#[derive(Clone, Copy)]
+pub struct HttpTarget<'a> {
+    pub host_header: &'a str,
+    pub path: &'a str,
+    pub session_token: &'a str,
+}
+
+impl std::fmt::Debug for HttpTarget<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpTarget")
+            .field("host_header", &self.host_header)
+            .field("path", &self.path)
+            .field("session_token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Executes a bounded HTTP/1.1 GraphQL `POST` carrying [`WireScopeHeaders`].
@@ -258,26 +378,69 @@ pub fn execute_http1_graphql_scoped<S: Read + Write>(
     scope_headers: &WireScopeHeaders,
     cancel_flag: Option<&Arc<AtomicBool>>,
 ) -> Result<String, DomainError> {
-    if has_crlf_or_nul(host_header) || has_crlf_or_nul(path) || has_crlf_or_nul(session_token) {
+    let deadline = (scope_headers.deadline_remaining_ms > 0)
+        .then(|| Duration::from_millis(scope_headers.deadline_remaining_ms))
+        .and_then(|d| Instant::now().checked_add(d));
+    execute_http1_graphql_scoped_with_deadline(
+        stream,
+        HttpTarget {
+            host_header,
+            path,
+            session_token,
+        },
+        graphql_query,
+        scope_headers,
+        HttpCancel {
+            caller: cancel_flag,
+            shutdown: None,
+            scope: None,
+        },
+        deadline,
+    )
+}
+
+/// Executes a bounded HTTP/1.1 GraphQL `POST` carrying [`WireScopeHeaders`] against a
+/// caller-supplied [`Instant`] deadline and dual [`HttpCancel`] handle.
+pub fn execute_http1_graphql_scoped_with_deadline<S: Read + Write>(
+    stream: &mut S,
+    target: HttpTarget<'_>,
+    graphql_query: &str,
+    scope_headers: &WireScopeHeaders,
+    cancel: HttpCancel<'_>,
+    deadline: Option<Instant>,
+) -> Result<String, DomainError> {
+    if has_crlf_or_nul(target.host_header)
+        || has_crlf_or_nul(target.path)
+        || has_crlf_or_nul(target.session_token)
+    {
         return Err(DomainError::InvalidArgument(
             "HTTP request metadata contains CRLF or NUL".to_string(),
         ));
     }
-    if scope_headers.deadline_remaining_ms == 0 {
+    if scope_headers.deadline_remaining_ms == 0 || cancel.is_cancelled() {
         return Err(DomainError::Cancelled);
     }
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
+    }
     let req = format_http1_graphql_request_scoped(
-        host_header,
-        path,
-        session_token,
+        target.host_header,
+        target.path,
+        target.session_token,
         graphql_query,
         scope_headers,
     );
-    let (status_code, body_str) =
-        send_and_read_http1_response(stream, req.as_bytes(), cancel_flag)?;
+    let (status_code, body_str) = send_and_read_http1_response_bounded_with_cancel(
+        stream,
+        req.as_bytes(),
+        cancel,
+        MAX_HTTP_RESPONSE_BYTES,
+        deadline,
+    )?;
     if !(200..300).contains(&status_code) {
+        let preview = truncate_utf8_prefix(&body_str, MAX_HTTP_ERROR_BODY_PREVIEW_BYTES);
         return Err(DomainError::Io(format!(
-            "GraphQL session returned HTTP {status_code}: {body_str}"
+            "GraphQL session returned HTTP {status_code}: {preview}"
         )));
     }
     Ok(body_str)
@@ -400,28 +563,114 @@ pub(crate) fn send_and_read_http1_response_bounded<S: Read + Write>(
     cancel_flag: Option<&Arc<AtomicBool>>,
     max_body_bytes: usize,
 ) -> Result<(u16, String), DomainError> {
-    if let Some(flag) = cancel_flag
-        && flag.load(Ordering::SeqCst)
-    {
+    send_and_read_http1_response_bounded_with_cancel(
+        stream,
+        raw_request,
+        HttpCancel {
+            caller: cancel_flag,
+            shutdown: None,
+            scope: None,
+        },
+        max_body_bytes,
+        None,
+    )
+}
+
+/// Sends an HTTP/1.1 request with strict RFC 9112 framing, dual cancellation/shutdown/scope checks
+/// on every `WouldBlock`/`TimedOut` slice, `EINTR` retries, and an explicit body byte limit.
+pub(crate) fn send_and_read_http1_response_bounded_with_cancel<S: Read + Write>(
+    stream: &mut S,
+    raw_request: &[u8],
+    cancel: HttpCancel<'_>,
+    max_body_bytes: usize,
+    deadline: Option<Instant>,
+) -> Result<(u16, String), DomainError> {
+    if cancel.is_cancelled() {
         return Err(DomainError::Cancelled);
     }
+    if let Some(dl) = deadline
+        && Instant::now() >= dl
+    {
+        return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
+    }
 
-    stream
-        .write_all(raw_request)
-        .map_err(|e| DomainError::Io(format!("HTTP write failed: {e}")))?;
-    stream
-        .flush()
-        .map_err(|e| DomainError::Io(format!("HTTP flush failed: {e}")))?;
+    let mut written = 0usize;
+    while written < raw_request.len() {
+        if cancel.is_cancelled() {
+            return Err(DomainError::Cancelled);
+        }
+        if let Some(dl) = deadline
+            && Instant::now() >= dl
+        {
+            return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
+        }
+        match stream.write(&raw_request[written..]) {
+            Ok(0) => {
+                return Err(DomainError::Io(
+                    "HTTP write failed: unexpected zero write".to_string(),
+                ));
+            }
+            Ok(n) => {
+                written += n;
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if cancel.is_cancelled() {
+                    return Err(DomainError::Cancelled);
+                }
+                match deadline {
+                    Some(dl) if Instant::now() < dl => continue,
+                    _ => {
+                        return Err(DomainError::Io("HTTP write timed out".to_string()));
+                    }
+                }
+            }
+            Err(e) => {
+                return Err(DomainError::Io(format!("HTTP write failed: {e}")));
+            }
+        }
+    }
+    loop {
+        if cancel.is_cancelled() {
+            return Err(DomainError::Cancelled);
+        }
+        if let Some(dl) = deadline
+            && Instant::now() >= dl
+        {
+            return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
+        }
+        match stream.flush() {
+            Ok(()) => break,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if cancel.is_cancelled() {
+                    return Err(DomainError::Cancelled);
+                }
+                match deadline {
+                    Some(dl) if Instant::now() < dl => continue,
+                    _ => {
+                        return Err(DomainError::Io("HTTP flush timed out".to_string()));
+                    }
+                }
+            }
+            Err(e) => {
+                return Err(DomainError::Io(format!("HTTP flush failed: {e}")));
+            }
+        }
+    }
 
     let max_total = max_body_bytes.saturating_add(MAX_HTTP_HEADER_BYTES);
     let mut raw_resp = Vec::new();
     let mut buf = [0u8; 8192];
     let mut saw_header_end = false;
     loop {
-        if let Some(flag) = cancel_flag
-            && flag.load(Ordering::SeqCst)
-        {
+        if cancel.is_cancelled() {
             return Err(DomainError::Cancelled);
+        }
+        if let Some(dl) = deadline
+            && Instant::now() >= dl
+        {
+            return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
         }
         match stream.read(&mut buf) {
             Ok(0) => break,
@@ -443,6 +692,17 @@ pub(crate) fn send_and_read_http1_response_bounded<S: Read + Write>(
                 }
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if cancel.is_cancelled() {
+                    return Err(DomainError::Cancelled);
+                }
+                match deadline {
+                    Some(dl) if Instant::now() < dl => continue,
+                    _ => {
+                        return Err(DomainError::Io("HTTP read timed out".to_string()));
+                    }
+                }
+            }
             // TLS servers frequently close cleanly after sending JSON body without close_notify on short streams
             Err(e) if e.kind() == ErrorKind::UnexpectedEof && saw_header_end => {
                 break;
@@ -453,9 +713,7 @@ pub(crate) fn send_and_read_http1_response_bounded<S: Read + Write>(
         }
     }
 
-    if let Some(flag) = cancel_flag
-        && flag.load(Ordering::SeqCst)
-    {
+    if cancel.is_cancelled() {
         return Err(DomainError::Cancelled);
     }
 
@@ -572,26 +830,44 @@ pub fn format_http1_graphql_request(
     session_token: &str,
     graphql_query: &str,
     traceparent: Option<&str>,
-) -> String {
-    let body = format!("{{\"query\":{}}}", json_escape_string(graphql_query));
-    let auth_header = if session_token.is_empty() {
-        String::new()
+) -> Zeroizing<String> {
+    let body = Zeroizing::new(format!(
+        "{{\"query\":{}}}",
+        json_escape_string(graphql_query)
+    ));
+    let auth_b64: Zeroizing<String> = if !session_token.is_empty() {
+        let mut auth_raw = Zeroizing::new(String::with_capacity(session_token.len() + 1));
+        auth_raw.push_str(session_token);
+        auth_raw.push(':');
+        Zeroizing::new(encode_base64(auth_raw.as_bytes()))
     } else {
-        let auth_raw = format!("{session_token}:");
-        let auth_b64 = encode_base64(auth_raw.as_bytes());
-        format!("Authorization: Basic {auth_b64}\r\n")
+        Zeroizing::new(String::new())
     };
-    let trace_hdr = match traceparent {
-        Some(tp) if header_safe(tp.trim()) => {
-            format!("traceparent: {}\r\n", tp.trim())
-        }
-        _ => String::new(),
-    };
-
-    format!(
-        "POST {path} HTTP/1.1\r\nHost: {host_header}\r\n{auth_header}{trace_hdr}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+    let extra_hdr_len = traceparent.map_or(0, |tp| tp.len().saturating_add(32));
+    let req_cap = path
+        .len()
+        .saturating_add(host_header.len())
+        .saturating_add(auth_b64.len())
+        .saturating_add(extra_hdr_len)
+        .saturating_add(body.len())
+        .saturating_add(256);
+    let mut req = Zeroizing::new(String::with_capacity(req_cap));
+    let _ = write!(&mut *req, "POST {path} HTTP/1.1\r\nHost: {host_header}\r\n");
+    if !auth_b64.is_empty() {
+        let _ = write!(&mut *req, "Authorization: Basic {}\r\n", auth_b64.as_str());
+    }
+    if let Some(tp) = traceparent
+        && header_safe(tp.trim())
+    {
+        let _ = write!(&mut *req, "traceparent: {}\r\n", tp.trim());
+    }
+    let _ = write!(
+        &mut *req,
+        "Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
-    )
+        body.as_str(),
+    );
+    req
 }
 
 /// Executes a bounded HTTP/1.1 GraphQL `POST` over any [`Read`] + [`Write`] stream.
@@ -603,10 +879,116 @@ pub fn execute_http1_graphql<S: Read + Write>(
     graphql_query: &str,
     cancel_flag: Option<&Arc<AtomicBool>>,
 ) -> Result<String, DomainError> {
+    execute_http1_graphql_with_shutdown(
+        stream,
+        host_header,
+        path,
+        session_token,
+        graphql_query,
+        HttpCancel {
+            caller: cancel_flag,
+            shutdown: None,
+            scope: None,
+        },
+        None,
+    )
+}
+
+/// Dual cancellation handle for HTTP/1.1 operations (caller token + client shutdown + read-only scope observer).
+#[derive(Clone, Copy, Default)]
+pub struct HttpCancel<'a> {
+    pub caller: Option<&'a Arc<AtomicBool>>,
+    pub shutdown: Option<&'a Arc<AtomicBool>>,
+    pub scope: Option<&'a CancelObserver>,
+}
+
+impl HttpCancel<'_> {
+    #[must_use]
+    pub fn is_cancelled(self) -> bool {
+        any_cancelled(self.caller, self.shutdown)
+            || self.scope.is_some_and(CancelObserver::is_cancelled)
+    }
+}
+
+/// Connects synchronously to `addr` without spawning any detached background thread,
+/// bounding each `TcpStream::connect_timeout` attempt to `CONNECT_CANCEL_SLICE` so stalled
+/// SYNs observe cancellation and deadlines while Windows' ~2.078 s `WSAECONNREFUSED`
+/// completes on the first attempt.
+pub(crate) fn connect_tcp_bounded(
+    addr: SocketAddr,
+    deadline: Option<Instant>,
+    fallback_timeout: Duration,
+    cancel: HttpCancel<'_>,
+) -> Result<TcpStream, DomainError> {
+    loop {
+        if cancel.is_cancelled() {
+            return Err(DomainError::Cancelled);
+        }
+        let remaining = deadline
+            .map(|dl| dl.saturating_duration_since(Instant::now()))
+            .unwrap_or(fallback_timeout);
+        if remaining.is_zero() {
+            return Err(DomainError::Io(format!("connect {addr}: timed out")));
+        }
+        match TcpStream::connect_timeout(&addr, remaining.min(CONNECT_CANCEL_SLICE)) {
+            Ok(stream) => return Ok(stream),
+            Err(e) if e.kind() == ErrorKind::TimedOut => {
+                if cancel.is_cancelled() {
+                    return Err(DomainError::Cancelled);
+                }
+                if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    return Err(DomainError::Io(format!("connect {addr}: timed out")));
+                }
+            }
+            Err(e) => return Err(DomainError::Io(format!("connect {addr}: {e}"))),
+        }
+    }
+}
+
+/// Executes a bounded HTTP/1.1 GraphQL `POST` over any [`Read`] + [`Write`] stream,
+/// checking both caller cancellation and client shutdown flags on every timeout slice.
+pub fn execute_http1_graphql_with_shutdown<S: Read + Write>(
+    stream: &mut S,
+    host_header: &str,
+    path: &str,
+    session_token: &str,
+    graphql_query: &str,
+    cancel: HttpCancel<'_>,
+    max_timeout: Option<Duration>,
+) -> Result<String, DomainError> {
+    let deadline = max_timeout.and_then(|d| Instant::now().checked_add(d));
+    execute_http1_graphql_with_deadline(
+        stream,
+        host_header,
+        path,
+        session_token,
+        graphql_query,
+        cancel,
+        deadline,
+    )
+}
+
+/// Executes a bounded HTTP/1.1 GraphQL `POST` over any [`Read`] + [`Write`] stream against
+/// a caller-supplied [`Instant`] deadline and dual [`HttpCancel`] handle.
+pub fn execute_http1_graphql_with_deadline<S: Read + Write>(
+    stream: &mut S,
+    host_header: &str,
+    path: &str,
+    session_token: &str,
+    graphql_query: &str,
+    cancel: HttpCancel<'_>,
+    deadline: Option<Instant>,
+) -> Result<String, DomainError> {
     if has_crlf_or_nul(host_header) || has_crlf_or_nul(path) || has_crlf_or_nul(session_token) {
         return Err(DomainError::InvalidArgument(
             "HTTP request metadata contains CRLF or NUL".to_string(),
         ));
+    }
+    if cancel.is_cancelled() {
+        return Err(DomainError::Cancelled);
+    }
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
     }
     let tp = std::env::var("TRACEPARENT").ok();
     let req = format_http1_graphql_request(
@@ -616,11 +998,17 @@ pub fn execute_http1_graphql<S: Read + Write>(
         graphql_query,
         tp.as_deref(),
     );
-    let (status_code, body_str) =
-        send_and_read_http1_response(stream, req.as_bytes(), cancel_flag)?;
+    let (status_code, body_str) = send_and_read_http1_response_bounded_with_cancel(
+        stream,
+        req.as_bytes(),
+        cancel,
+        MAX_HTTP_RESPONSE_BYTES,
+        deadline,
+    )?;
     if !(200..300).contains(&status_code) {
+        let preview = truncate_utf8_prefix(&body_str, MAX_HTTP_ERROR_BODY_PREVIEW_BYTES);
         return Err(DomainError::Io(format!(
-            "GraphQL session returned HTTP {status_code}: {body_str}"
+            "GraphQL session returned HTTP {status_code}: {preview}"
         )));
     }
     Ok(body_str)
@@ -631,13 +1019,13 @@ pub fn execute_http1_graphql<S: Read + Write>(
 pub struct LoopbackSessionClient {
     pub host_port: String,
     pub path: String,
-    pub session_token: String,
+    session_token: Zeroizing<String>,
     pub timeout: Duration,
 }
 
 impl LoopbackSessionClient {
     pub fn from_http_uri(uri: &str, session_token: impl Into<String>) -> Result<Self, DomainError> {
-        let token = session_token.into();
+        let token = Zeroizing::new(session_token.into());
         if has_crlf_or_nul(uri) || has_crlf_or_nul(&token) {
             return Err(DomainError::InvalidArgument(
                 "HTTP URI or session token contains CRLF or NUL".to_string(),
@@ -679,26 +1067,75 @@ impl LoopbackSessionClient {
         graphql_query: &str,
         cancel_flag: Option<&Arc<AtomicBool>>,
     ) -> Result<String, DomainError> {
-        if let Some(flag) = cancel_flag
-            && flag.load(Ordering::SeqCst)
-        {
+        self.execute_graphql_with_shutdown(graphql_query, cancel_flag, None)
+    }
+
+    /// Executes a GraphQL query using bounded `CONNECT_CANCEL_SLICE` (3 s) TCP connect
+    /// slices and `CANCEL_POLL_SLICE` (100 ms) read/write slices so either `cancel_flag` or
+    /// `shutdown_cancel` aborts slow I/O promptly. DNS resolution via `to_socket_addrs` is
+    /// synchronous.
+    pub fn execute_graphql_with_shutdown(
+        &self,
+        graphql_query: &str,
+        cancel_flag: Option<&Arc<AtomicBool>>,
+        shutdown_cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<String, DomainError> {
+        let cancel = HttpCancel {
+            caller: cancel_flag,
+            shutdown: shutdown_cancel,
+            scope: None,
+        };
+        if cancel.is_cancelled() {
             return Err(DomainError::Cancelled);
         }
-        let mut stream = TcpStream::connect(&self.host_port)
-            .map_err(|e| DomainError::Io(format!("connect {}: {e}", self.host_port)))?;
+        let deadline = Instant::now().checked_add(self.timeout);
+        let addrs: Vec<_> = self
+            .host_port
+            .to_socket_addrs()
+            .map_err(|e| DomainError::Io(format!("resolve {}: {e}", self.host_port)))?
+            .collect();
+        validate_loopback_addrs(&self.host_port, &addrs)?;
+        let mut connected = None;
+        let mut last_err = None;
+        for addr in addrs {
+            match connect_tcp_bounded(addr, deadline, self.timeout, cancel) {
+                Ok(s) => {
+                    connected = Some(s);
+                    break;
+                }
+                Err(DomainError::Cancelled) => return Err(DomainError::Cancelled),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        let mut stream = match connected {
+            Some(s) => s,
+            None => {
+                return Err(last_err.unwrap_or_else(|| {
+                    DomainError::Io(format!("connect {}: connection failed", self.host_port))
+                }));
+            }
+        };
+        let remaining = deadline
+            .map(|dl| dl.saturating_duration_since(Instant::now()))
+            .unwrap_or(self.timeout);
+        if remaining.is_zero() {
+            return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
+        }
+        let slice = CANCEL_POLL_SLICE.min(remaining);
         stream
-            .set_read_timeout(Some(self.timeout))
+            .set_read_timeout(Some(slice))
             .map_err(|e| DomainError::Io(e.to_string()))?;
         stream
-            .set_write_timeout(Some(self.timeout))
+            .set_write_timeout(Some(slice))
             .map_err(|e| DomainError::Io(e.to_string()))?;
-        execute_http1_graphql(
+        execute_http1_graphql_with_deadline(
             &mut stream,
             &self.host_port,
             &self.path,
             &self.session_token,
             graphql_query,
-            cancel_flag,
+            cancel,
+            deadline,
         )
     }
 
@@ -710,33 +1147,94 @@ impl LoopbackSessionClient {
         scope_headers: &WireScopeHeaders,
         cancel_flag: Option<&Arc<AtomicBool>>,
     ) -> Result<String, DomainError> {
-        if scope_headers.deadline_remaining_ms == 0 {
-            return Err(DomainError::Cancelled);
-        }
-        if let Some(flag) = cancel_flag
-            && flag.load(Ordering::SeqCst)
-        {
-            return Err(DomainError::Cancelled);
-        }
         let eff_timeout = self
             .timeout
             .min(Duration::from_millis(scope_headers.deadline_remaining_ms));
-        let mut stream = TcpStream::connect(&self.host_port)
-            .map_err(|e| DomainError::Io(format!("connect {}: {e}", self.host_port)))?;
-        stream
-            .set_read_timeout(Some(eff_timeout))
-            .map_err(|e| DomainError::Io(e.to_string()))?;
-        stream
-            .set_write_timeout(Some(eff_timeout))
-            .map_err(|e| DomainError::Io(e.to_string()))?;
-        execute_http1_graphql_scoped(
-            &mut stream,
-            &self.host_port,
-            &self.path,
-            &self.session_token,
+        let deadline = Instant::now().checked_add(eff_timeout);
+        self.execute_graphql_scoped_with_cancel_and_deadline(
             graphql_query,
             scope_headers,
-            cancel_flag,
+            HttpCancel {
+                caller: cancel_flag,
+                shutdown: None,
+                scope: None,
+            },
+            deadline,
+        )
+    }
+
+    /// Executes a GraphQL query propagating [`WireScopeHeaders`] against an explicit
+    /// monotonic [`Instant`] deadline and dual [`HttpCancel`] handle.
+    pub fn execute_graphql_scoped_with_cancel_and_deadline(
+        &self,
+        graphql_query: &str,
+        scope_headers: &WireScopeHeaders,
+        cancel: HttpCancel<'_>,
+        deadline: Option<Instant>,
+    ) -> Result<String, DomainError> {
+        if scope_headers.deadline_remaining_ms == 0 || cancel.is_cancelled() {
+            return Err(DomainError::Cancelled);
+        }
+        let scope_dl = Instant::now()
+            .checked_add(self.timeout)
+            .map(|t| deadline.map_or(t, |d| d.min(t)))
+            .or(deadline);
+        let eff_timeout = scope_dl
+            .map(|dl| dl.saturating_duration_since(Instant::now()))
+            .unwrap_or(self.timeout);
+        if eff_timeout.is_zero() {
+            return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
+        }
+        let addrs: Vec<_> = self
+            .host_port
+            .to_socket_addrs()
+            .map_err(|e| DomainError::Io(format!("resolve {}: {e}", self.host_port)))?
+            .collect();
+        validate_loopback_addrs(&self.host_port, &addrs)?;
+        let mut connected = None;
+        let mut last_err = None;
+        for addr in addrs {
+            match connect_tcp_bounded(addr, scope_dl, eff_timeout, cancel) {
+                Ok(s) => {
+                    connected = Some(s);
+                    break;
+                }
+                Err(DomainError::Cancelled) => return Err(DomainError::Cancelled),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        let mut stream = match connected {
+            Some(s) => s,
+            None => {
+                return Err(last_err.unwrap_or_else(|| {
+                    DomainError::Io(format!("connect {}: connection failed", self.host_port))
+                }));
+            }
+        };
+        let remaining = scope_dl
+            .map(|dl| dl.saturating_duration_since(Instant::now()))
+            .unwrap_or(eff_timeout);
+        if remaining.is_zero() {
+            return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
+        }
+        let slice = CANCEL_POLL_SLICE.min(remaining);
+        stream
+            .set_read_timeout(Some(slice))
+            .map_err(|e| DomainError::Io(e.to_string()))?;
+        stream
+            .set_write_timeout(Some(slice))
+            .map_err(|e| DomainError::Io(e.to_string()))?;
+        execute_http1_graphql_scoped_with_deadline(
+            &mut stream,
+            HttpTarget {
+                host_header: &self.host_port,
+                path: &self.path,
+                session_token: &self.session_token,
+            },
+            graphql_query,
+            scope_headers,
+            cancel,
+            scope_dl,
         )
     }
 }
@@ -746,13 +1244,14 @@ impl LoopbackSessionClient {
 pub struct UnixSessionClient {
     pub socket_path: PathBuf,
     pub path: String,
-    pub session_token: String,
+    #[cfg(unix)]
+    session_token: Zeroizing<String>,
     pub timeout: Duration,
 }
 
 impl UnixSessionClient {
     pub fn from_unix_uri(uri: &str, session_token: impl Into<String>) -> Result<Self, DomainError> {
-        let token = session_token.into();
+        let token = Zeroizing::new(session_token.into());
         if has_crlf_or_nul(uri) || has_crlf_or_nul(&token) {
             return Err(DomainError::InvalidArgument(
                 "unix:// URI or session token contains CRLF or NUL".to_string(),
@@ -770,82 +1269,87 @@ impl UnixSessionClient {
         Ok(Self {
             socket_path: PathBuf::from(sock_path),
             path: "/query".to_string(),
+            #[cfg(unix)]
             session_token: token,
             timeout: resolve_session_timeout(),
         })
     }
 
+    /// Executes a GraphQL query on an already-connected Unix domain socket stream using
+    /// bounded `CANCEL_POLL_SLICE` (100 ms) read/write slices.
     #[cfg(unix)]
-    pub fn execute_graphql(
+    pub fn execute_graphql_on_stream(
         &self,
+        stream: &mut UnixStream,
         graphql_query: &str,
-        cancel_flag: Option<&Arc<AtomicBool>>,
+        cancel: HttpCancel<'_>,
+        deadline: Option<Instant>,
     ) -> Result<String, DomainError> {
-        if let Some(flag) = cancel_flag
-            && flag.load(Ordering::SeqCst)
-        {
+        if cancel.is_cancelled() {
             return Err(DomainError::Cancelled);
         }
-        let mut stream = UnixStream::connect(&self.socket_path).map_err(|e| {
-            DomainError::Io(format!(
-                "connect unix://{}: {e}",
-                self.socket_path.display()
-            ))
-        })?;
+        let remaining = deadline
+            .map(|dl| dl.saturating_duration_since(Instant::now()))
+            .unwrap_or(self.timeout);
+        if remaining.is_zero() {
+            return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
+        }
+        let slice = CANCEL_POLL_SLICE.min(remaining);
         stream
-            .set_read_timeout(Some(self.timeout))
+            .set_read_timeout(Some(slice))
             .map_err(|e| DomainError::Io(e.to_string()))?;
         stream
-            .set_write_timeout(Some(self.timeout))
+            .set_write_timeout(Some(slice))
             .map_err(|e| DomainError::Io(e.to_string()))?;
-        execute_http1_graphql(
-            &mut stream,
+        execute_http1_graphql_with_deadline(
+            stream,
             "dagger.local",
             &self.path,
             &self.session_token,
             graphql_query,
-            cancel_flag,
+            cancel,
+            deadline,
         )
     }
 
+    /// Executes a scoped GraphQL query on an already-connected Unix domain socket stream
+    /// using bounded `CANCEL_POLL_SLICE` (100 ms) read/write slices.
     #[cfg(unix)]
-    pub fn execute_graphql_scoped(
+    pub fn execute_graphql_scoped_on_stream(
         &self,
+        stream: &mut UnixStream,
         graphql_query: &str,
         scope_headers: &WireScopeHeaders,
-        cancel_flag: Option<&Arc<AtomicBool>>,
+        cancel: HttpCancel<'_>,
+        deadline: Option<Instant>,
     ) -> Result<String, DomainError> {
-        if scope_headers.deadline_remaining_ms == 0 {
+        if scope_headers.deadline_remaining_ms == 0 || cancel.is_cancelled() {
             return Err(DomainError::Cancelled);
         }
-        if let Some(flag) = cancel_flag
-            && flag.load(Ordering::SeqCst)
-        {
-            return Err(DomainError::Cancelled);
+        let remaining = deadline
+            .map(|dl| dl.saturating_duration_since(Instant::now()))
+            .unwrap_or(self.timeout);
+        if remaining.is_zero() {
+            return Err(DomainError::Io("HTTP deadline exceeded".to_string()));
         }
-        let eff_timeout = self
-            .timeout
-            .min(Duration::from_millis(scope_headers.deadline_remaining_ms));
-        let mut stream = UnixStream::connect(&self.socket_path).map_err(|e| {
-            DomainError::Io(format!(
-                "connect unix://{}: {e}",
-                self.socket_path.display()
-            ))
-        })?;
+        let slice = CANCEL_POLL_SLICE.min(remaining);
         stream
-            .set_read_timeout(Some(eff_timeout))
+            .set_read_timeout(Some(slice))
             .map_err(|e| DomainError::Io(e.to_string()))?;
         stream
-            .set_write_timeout(Some(eff_timeout))
+            .set_write_timeout(Some(slice))
             .map_err(|e| DomainError::Io(e.to_string()))?;
-        execute_http1_graphql_scoped(
-            &mut stream,
-            "dagger.local",
-            &self.path,
-            &self.session_token,
+        execute_http1_graphql_scoped_with_deadline(
+            stream,
+            HttpTarget {
+                host_header: "dagger.local",
+                path: &self.path,
+                session_token: &self.session_token,
+            },
             graphql_query,
             scope_headers,
-            cancel_flag,
+            cancel,
+            deadline,
         )
     }
 
@@ -854,6 +1358,18 @@ impl UnixSessionClient {
         &self,
         _graphql_query: &str,
         _cancel_flag: Option<&Arc<AtomicBool>>,
+    ) -> Result<String, DomainError> {
+        Err(DomainError::Io(
+            "unix:// domain sockets require a Unix host".to_string(),
+        ))
+    }
+
+    #[cfg(not(unix))]
+    pub fn execute_graphql_with_shutdown(
+        &self,
+        _graphql_query: &str,
+        _cancel_flag: Option<&Arc<AtomicBool>>,
+        _shutdown_cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<String, DomainError> {
         Err(DomainError::Io(
             "unix:// domain sockets require a Unix host".to_string(),
@@ -877,8 +1393,6 @@ impl UnixSessionClient {
 mod tests {
     use super::*;
     use std::net::TcpListener;
-    #[cfg(unix)]
-    use std::os::unix::net::UnixListener;
     use std::thread;
 
     #[test]
@@ -893,7 +1407,7 @@ mod tests {
 
     #[test]
     fn graphql_request_formats_traceparent_and_drops_crlf_injection() {
-        let ok = format_http1_graphql_request(
+        let ok: Zeroizing<String> = format_http1_graphql_request(
             "127.0.0.1:8080",
             "/query",
             "tok",
@@ -904,7 +1418,7 @@ mod tests {
             ok.contains("traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n")
         );
 
-        let injected = format_http1_graphql_request(
+        let injected: Zeroizing<String> = format_http1_graphql_request(
             "127.0.0.1:8080",
             "/query",
             "tok",
@@ -913,6 +1427,74 @@ mod tests {
         );
         assert!(!injected.contains("traceparent:"));
         assert!(!injected.contains("X-Evil"));
+
+        let hdrs = WireScopeHeaders {
+            traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".to_string(),
+            lease_id: "lease-42".to_string(),
+            deadline_remaining_ms: 5000,
+            lease_token_b64: Some("fixture-token-01".to_string()),
+        };
+        let scoped: Zeroizing<String> = format_http1_graphql_request_scoped(
+            "127.0.0.1:8080",
+            "/query",
+            "tok",
+            "{version}",
+            &hdrs,
+        );
+        assert!(scoped.contains("x-ckx-lease-token: fixture-token-01\r\n"));
+        assert!(scoped.contains("x-ckx-lease-id: lease-42\r\n"));
+        assert!(scoped.contains("x-ckx-lease-deadline-ms: 5000\r\n"));
+    }
+
+    #[test]
+    fn expired_instant_deadline_fails_immediately_before_io() {
+        struct FailIfTouched;
+        impl Read for FailIfTouched {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("read must not be called"))
+            }
+        }
+        impl Write for FailIfTouched {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("write must not be called"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::other("flush must not be called"))
+            }
+        }
+
+        let expired = Instant::now().checked_sub(Duration::from_millis(10));
+        let mut s = FailIfTouched;
+        let err1 = execute_http1_graphql_with_deadline(
+            &mut s,
+            "127.0.0.1:8080",
+            "/query",
+            "tok",
+            "{version}",
+            HttpCancel::default(),
+            expired,
+        );
+        assert!(matches!(err1, Err(DomainError::Io(ref m)) if m == "HTTP deadline exceeded"));
+
+        let hdrs = WireScopeHeaders {
+            traceparent: String::new(),
+            lease_id: "l-exp".to_string(),
+            deadline_remaining_ms: 60_000,
+            lease_token_b64: Some("dG9r".to_string()),
+        };
+        let err2 = execute_http1_graphql_scoped_with_deadline(
+            &mut s,
+            HttpTarget {
+                host_header: "127.0.0.1:8080",
+                path: "/query",
+                session_token: "tok",
+            },
+            "{version}",
+            &hdrs,
+            HttpCancel::default(),
+            expired,
+        );
+        assert!(matches!(err2, Err(DomainError::Io(ref m)) if m == "HTTP deadline exceeded"));
     }
 
     fn drain_http_request<S: Read>(stream: &mut S) -> String {
@@ -1120,17 +1702,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unix_socket_session_client_roundtrip() {
-        let sock_path = std::env::temp_dir().join(format!(
-            "libdagger-uds-test-{}-{}.sock",
-            std::process::id(),
-            line!()
-        ));
-        let _ = std::fs::remove_file(&sock_path);
-        let listener = UnixListener::bind(&sock_path).unwrap();
+        let (mut client_stream, mut server_stream) = UnixStream::pair().unwrap();
 
         let handle = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let req = drain_http_request(&mut stream);
+            let req = drain_http_request(&mut server_stream);
             assert!(req.contains("POST /query HTTP/1.1"));
             assert!(req.contains("Host: dagger.local"));
             let body = r#"{"data":{"uds":"unix-ok"}}"#;
@@ -1139,22 +1714,169 @@ mod tests {
                 body.len(),
                 body
             );
-            stream.write_all(resp.as_bytes()).unwrap();
-            let _ = stream.flush();
-            let _ = stream.shutdown(std::net::Shutdown::Write);
+            server_stream.write_all(resp.as_bytes()).unwrap();
+            let _ = server_stream.flush();
+            let _ = server_stream.shutdown(std::net::Shutdown::Write);
             let mut drain = [0u8; 256];
-            let _ = stream.read(&mut drain);
+            let _ = server_stream.read(&mut drain);
         });
 
-        let client = UnixSessionClient::from_unix_uri(
-            &format!("unix://{}", sock_path.display()),
-            "uds-token",
-        )
-        .unwrap();
-        let resp = client.execute_graphql("{uds}", None).unwrap();
+        let client =
+            UnixSessionClient::from_unix_uri("unix:///tmp/pair.sock", "uds-token").unwrap();
+        let resp = client
+            .execute_graphql_on_stream(
+                &mut client_stream,
+                "{uds}",
+                HttpCancel::default(),
+                Instant::now().checked_add(Duration::from_secs(5)),
+            )
+            .unwrap();
+        drop(client_stream);
         assert_eq!(resp, r#"{"data":{"uds":"unix-ok"}}"#);
 
         handle.join().unwrap();
-        let _ = std::fs::remove_file(&sock_path);
+    }
+
+    #[test]
+    fn shutdown_cancel_aborts_slow_loopback_read_promptly() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let _ = drain_http_request(&mut sock);
+            thread::sleep(Duration::from_secs(3));
+        });
+
+        let client =
+            LoopbackSessionClient::from_http_uri(&format!("http://{addr}/query"), "tok-slow")
+                .unwrap();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_bg = Arc::clone(&shutdown);
+        let trigger = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(120));
+            shutdown_bg.store(true, Ordering::SeqCst);
+        });
+
+        let started = Instant::now();
+        let res = client.execute_graphql_with_shutdown("{slow}", None, Some(&shutdown));
+        let elapsed = started.elapsed();
+
+        assert!(matches!(res, Err(DomainError::Cancelled)), "got {res:?}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "shutdown_cancel took too long: {elapsed:?}"
+        );
+        trigger.join().unwrap();
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn debug_redacts_wire_scope_headers_and_http_target_secrets() {
+        let hdrs = WireScopeHeaders {
+            traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".to_string(),
+            lease_id: "lease-redact".to_string(),
+            deadline_remaining_ms: 1234,
+            lease_token_b64: Some("SUPER_SECRET_LEASE_TOKEN_999".to_string()),
+        };
+        let hdrs_dbg = format!("{hdrs:?}");
+        assert!(!hdrs_dbg.contains("SUPER_SECRET_LEASE_TOKEN_999"));
+        assert!(hdrs_dbg.contains("[REDACTED]"));
+
+        let target = HttpTarget {
+            host_header: "127.0.0.1:8080",
+            path: "/query",
+            session_token: "SUPER_SECRET_SESSION_TOKEN_888",
+        };
+        let target_dbg = format!("{target:?}");
+        assert!(!target_dbg.contains("SUPER_SECRET_SESSION_TOKEN_888"));
+        assert!(target_dbg.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn format_http1_graphql_requests_preallocate_without_reallocation() {
+        let large_token = "T".repeat(4096);
+        let large_traceparent = format!("00-{}-00f067aa0ba902b7-01", "a".repeat(256));
+        let large_lease_tok = "L".repeat(4096);
+        let query = "{version}";
+
+        let req = format_http1_graphql_request(
+            "127.0.0.1:8080",
+            "/query",
+            &large_token,
+            query,
+            Some(&large_traceparent),
+        );
+        let body = format!("{{\"query\":{}}}", json_escape_string(query));
+        let auth_b64 = encode_base64(format!("{large_token}:").as_bytes());
+        let expected_cap = "/query".len()
+            + "127.0.0.1:8080".len()
+            + auth_b64.len()
+            + (large_traceparent.len() + 32)
+            + body.len()
+            + 256;
+        assert_eq!(req.capacity(), expected_cap);
+        assert!(req.capacity() >= req.len());
+
+        let hdrs = WireScopeHeaders {
+            traceparent: large_traceparent,
+            lease_id: "lease-big-123".to_string(),
+            deadline_remaining_ms: u64::MAX,
+            lease_token_b64: Some(large_lease_tok),
+        };
+        let scoped = format_http1_graphql_request_scoped(
+            "127.0.0.1:8080",
+            "/query",
+            &large_token,
+            query,
+            &hdrs,
+        );
+        let scope_len = format!(
+            "traceparent: {}\r\nx-ckx-lease-id: {}\r\nx-ckx-lease-deadline-ms: {}\r\nx-ckx-lease-token: {}\r\n",
+            hdrs.traceparent.trim(),
+            hdrs.lease_id.trim(),
+            hdrs.deadline_remaining_ms,
+            hdrs.lease_token_b64.as_deref().unwrap().trim(),
+        )
+        .len();
+        let expected_scoped_cap =
+            "/query".len() + "127.0.0.1:8080".len() + auth_b64.len() + scope_len + body.len() + 256;
+        assert_eq!(scoped.capacity(), expected_scoped_cap);
+        assert!(scoped.capacity() >= scoped.len());
+    }
+
+    #[test]
+    fn validate_loopback_addrs_rejects_non_loopback_and_empty() {
+        let v4_loop: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let v6_loop: SocketAddr = "[::1]:8080".parse().unwrap();
+        let ext_v4: SocketAddr = "192.0.2.10:8080".parse().unwrap();
+        let ext_v6: SocketAddr = "[2001:db8::1]:8080".parse().unwrap();
+
+        assert!(validate_loopback_addrs("127.0.0.1:8080", &[v4_loop]).is_ok());
+        assert!(validate_loopback_addrs("[::1]:8080", &[v6_loop]).is_ok());
+        assert!(validate_loopback_addrs("localhost:8080", &[v4_loop, v6_loop]).is_ok());
+
+        assert!(matches!(
+            validate_loopback_addrs("localhost:8080", &[]),
+            Err(DomainError::Io(_))
+        ));
+        assert!(matches!(
+            validate_loopback_addrs("localhost:8080", &[ext_v4]),
+            Err(DomainError::CryptoPolicyViolation(_))
+        ));
+        assert!(matches!(
+            validate_loopback_addrs("localhost:8080", &[v4_loop, ext_v4]),
+            Err(DomainError::CryptoPolicyViolation(_))
+        ));
+        assert!(matches!(
+            validate_loopback_addrs("localhost:8080", &[ext_v6]),
+            Err(DomainError::CryptoPolicyViolation(_))
+        ));
+    }
+
+    #[test]
+    fn truncate_utf8_prefix_respects_char_boundaries() {
+        assert_eq!(truncate_utf8_prefix("hello", 10), "hello");
+        assert_eq!(truncate_utf8_prefix("héllo", 2), "h");
+        assert_eq!(truncate_utf8_prefix("héllo", 3), "hé");
     }
 }

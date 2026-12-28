@@ -19,11 +19,13 @@ pub mod time_guard;
 pub mod tls;
 
 pub use http::{
-    LoopbackSessionClient, UnixSessionClient, WireScopeHeaders, decode_base64, decode_chunked_body,
-    encode_base64, format_http1_graphql_request_scoped,
+    CANCEL_POLL_SLICE, HttpCancel, HttpTarget, LoopbackSessionClient, UnixSessionClient,
+    WireScopeHeaders, decode_base64, decode_chunked_body, encode_base64,
+    execute_http1_graphql_scoped_with_deadline, execute_http1_graphql_with_deadline,
+    format_http1_graphql_request_scoped,
 };
 pub use leased_scope::{
-    BootHooks, CancelHookGuard, EvidenceLease, HeartbeatLoopHandle, LiveScope,
+    BootHooks, CancelHookGuard, CancelObserver, EvidenceLease, HeartbeatLoopHandle, LiveScope,
     RESET_EVIDENCE_CONTEXT, SCOPE_LEASE_TOKEN_CONTEXT, SCOPE_RECEIPT_CONTEXT, ScopeReceiptPayload,
     SignedResetEvidence, SignedScopeLeaseToken, SignedScopeReceipt, TapHandle, TaskGuard,
 };

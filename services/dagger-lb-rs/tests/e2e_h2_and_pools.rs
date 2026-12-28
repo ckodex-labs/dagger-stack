@@ -287,7 +287,7 @@ fn h2_grpc_bidirectional_streaming_and_multi_pool_governance() {
             key_path: Some(prot_key),
         },
         profile: Cnsa2TlsProfile::TransitionalX509,
-        session_token: String::new(),
+        session_token: String::new().into(),
         timeout: Duration::from_secs(5),
     };
     let (mut stream, _) = prot_client.connect_verified_with_alpn(&[b"h2"]).unwrap();
@@ -336,7 +336,7 @@ fn h2_grpc_bidirectional_streaming_and_multi_pool_governance() {
             key_path: Some(pr_key),
         },
         profile: Cnsa2TlsProfile::TransitionalX509,
-        session_token: String::new(),
+        session_token: String::new().into(),
         timeout: Duration::from_secs(5),
     };
     let (mut bad_stream, _) = pr_client.connect_verified_with_alpn(&[b"h2"]).unwrap();

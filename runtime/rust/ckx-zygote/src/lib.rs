@@ -593,13 +593,35 @@ impl ZygoteServer {
     /// before binding. Because `ckx-zygote` is `#![forbid(unsafe_code)]` pure-std, OS-level
     /// `SO_PEERCRED` extraction is enforced by the host UDS gateway / wrapper.
     pub fn start(sock_path: impl AsRef<Path>, caps: KernelCapabilities) -> std::io::Result<Self> {
+        Self::start_inner(sock_path, caps, None)
+    }
+
+    fn start_inner(
+        sock_path: impl AsRef<Path>,
+        caps: KernelCapabilities,
+        uid_map_override: Option<&str>,
+    ) -> std::io::Result<Self> {
         use std::os::unix::fs::PermissionsExt;
 
         #[cfg(target_os = "linux")]
         {
-            let uid_map = std::fs::read_to_string("/proc/self/uid_map")?;
-            verify_uid_map_not_host_root(&uid_map)
-                .map_err(|e| std::io::Error::new(ErrorKind::PermissionDenied, e.to_string()))?;
+            match uid_map_override {
+                Some(uid_map) => verify_uid_map_not_host_root(uid_map)
+                    .map_err(|e| std::io::Error::new(ErrorKind::PermissionDenied, e.to_string()))?,
+                None => {
+                    let uid_map = std::fs::read_to_string("/proc/self/uid_map")?;
+                    verify_uid_map_not_host_root(&uid_map).map_err(|e| {
+                        std::io::Error::new(ErrorKind::PermissionDenied, e.to_string())
+                    })?;
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            if let Some(uid_map) = uid_map_override {
+                verify_uid_map_not_host_root(uid_map)
+                    .map_err(|e| std::io::Error::new(ErrorKind::PermissionDenied, e.to_string()))?;
+            }
         }
 
         let path = sock_path.as_ref().to_path_buf();
@@ -1029,10 +1051,104 @@ mod tests {
         };
         let dir = make_unique_temp_dir("perm");
         let sock = dir.0.join("s.sock");
-        let srv = ZygoteServer::start(&sock, caps).unwrap();
+
+        #[cfg(target_os = "linux")]
+        if let Ok(uid_map) = std::fs::read_to_string("/proc/self/uid_map")
+            && verify_uid_map_not_host_root(&uid_map).is_err()
+        {
+            let err = match ZygoteServer::start(&sock, caps) {
+                Ok(srv) => {
+                    srv.shutdown();
+                    panic!("expected PermissionDenied when /proc/self/uid_map maps host root");
+                }
+                Err(e) => e,
+            };
+            assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+        }
+
+        let srv = ZygoteServer::start_inner(&sock, caps, Some("0 100000 65536\n")).unwrap();
         let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         srv.shutdown();
+    }
+
+    #[test]
+    fn e2e_zygote_unix_socket_lifecycle_and_hardened_spec_cache_inner() {
+        let dir = make_unique_temp_dir("e2e-inner");
+        let sock = dir.0.join("s.sock");
+        let caps = KernelCapabilities {
+            openat2: true,
+            clone3_into_cgroup: true,
+            open_tree_namespace: true,
+            fsmount_namespace: false,
+            close_range: true,
+            pidfd_get_info: true,
+            fsopen_proc: true,
+        };
+
+        let server = ZygoteServer::start_inner(&sock, caps, Some("0 100000 65536\n")).unwrap();
+
+        let (op1, r1) = call_zygote(&sock, ZygoteOp::ProbeCapabilities, b"").unwrap();
+        assert_eq!(op1, ZygoteOp::ProbeCapabilities as u8);
+        assert!(r1.contains("openat2=true"));
+
+        let sha384 = "b".repeat(96);
+        let req_a = format!("ctr-a|/sys/fs/cgroup/dagger/a|{sha384}");
+        let req_b = format!("ctr-b|/sys/fs/cgroup/dagger/b|{sha384}");
+
+        let (op2a, r2a) = call_zygote(&sock, ZygoteOp::SpawnContainer, req_a.as_bytes()).unwrap();
+        assert_eq!(op2a, ZygoteOp::SpawnContainer as u8);
+        assert!(r2a.starts_with("OK:RUNNING:seccomp_rules="), "got {r2a}");
+
+        let (op2b, r2b) = call_zygote(&sock, ZygoteOp::SpawnContainer, req_b.as_bytes()).unwrap();
+        assert_eq!(op2b, ZygoteOp::SpawnContainer as u8);
+        assert!(r2b.starts_with("OK:RUNNING:seccomp_rules="), "got {r2b}");
+        assert_eq!(server.spec_cache_stats(), (1, 1));
+
+        let req_bad_id = format!("../escape|/sys/fs/cgroup/dagger/bad|{sha384}");
+        let (op_bad_id, r_bad_id) =
+            call_zygote(&sock, ZygoteOp::SpawnContainer, req_bad_id.as_bytes()).unwrap();
+        assert_eq!(op_bad_id, 0xff);
+        assert!(r_bad_id.starts_with("ERR:"), "got {r_bad_id}");
+
+        let (op_bad_digest, r_bad_digest) =
+            call_zygote(&sock, ZygoteOp::SpawnContainer, b"ctr-bad|/cg|short").unwrap();
+        assert_eq!(op_bad_digest, 0xff);
+        assert!(r_bad_digest.starts_with("ERR:"), "got {r_bad_digest}");
+
+        let (op_dup, r_dup) =
+            call_zygote(&sock, ZygoteOp::SpawnContainer, req_a.as_bytes()).unwrap();
+        assert_eq!(op_dup, 0xff);
+        assert!(r_dup.contains("duplicate"), "got {r_dup}");
+
+        let (op_utf8, r_utf8) =
+            call_zygote(&sock, ZygoteOp::SpawnContainer, b"ctr-u|/cg/\xff|bad").unwrap();
+        assert_eq!(op_utf8, 0xff);
+        assert!(r_utf8.contains("UTF-8"), "got {r_utf8}");
+
+        let (op_bad_clean, r_bad_clean) =
+            call_zygote(&sock, ZygoteOp::CleanupMounts, b"../escape").unwrap();
+        assert_eq!(op_bad_clean, 0xff);
+        assert!(r_bad_clean.starts_with("ERR:"), "got {r_bad_clean}");
+
+        let (op3, r3) = call_zygote(&sock, ZygoteOp::WaitContainer, b"ctr-a").unwrap();
+        assert_eq!(op3, ZygoteOp::WaitContainer as u8);
+        assert_eq!(r3, "OK:STOPPED:0");
+
+        let (op_kill_b, r_kill_b) = call_zygote(&sock, ZygoteOp::KillContainer, b"ctr-b").unwrap();
+        assert_eq!(op_kill_b, ZygoteOp::KillContainer as u8);
+        assert_eq!(r_kill_b, "OK:STOPPED:0");
+
+        let (op_wait_after_kill, r_wak) =
+            call_zygote(&sock, ZygoteOp::WaitContainer, b"ctr-b").unwrap();
+        assert_eq!(op_wait_after_kill, 0xff);
+        assert!(r_wak.starts_with("ERR:"), "got {r_wak}");
+
+        let (op4, r4) = call_zygote(&sock, ZygoteOp::CleanupMounts, b"ctr-a").unwrap();
+        assert_eq!(op4, ZygoteOp::CleanupMounts as u8);
+        assert_eq!(r4, "OK:unmounted=3,detached=1,leaked=0");
+
+        server.shutdown();
     }
 
     #[test]

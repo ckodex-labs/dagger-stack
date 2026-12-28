@@ -8,8 +8,311 @@ const c = std.c;
 const alloc = std.heap.c_allocator;
 
 pub const DAGGER_ABI_MAJOR: u32 = 1;
-pub const DAGGER_ABI_MINOR: u32 = 1;
+pub const DAGGER_ABI_MINOR: u32 = 2;
 pub const DAGGER_ABI_PATCH: u32 = 0;
+pub const MAX_OPTIONS_STRUCT_SIZE: usize = 4096;
+const MAX_PENDING_SUBMITS: usize = 4096;
+const MAX_GRAPHQL_QUERY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_QUEUED_SUBMIT_QUERY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PENDING_EVENT_BYTES: usize = 64 * 1024 * 1024;
+const SOCKET_IO_SLICE_USEC: i32 = 100_000;
+
+const IS_DEBUG_BUILD: bool = blk: {
+    const name = @tagName(builtin.mode);
+    break :blk name.len == 5 and (name[0] == 'd' or name[0] == 'D') and std.mem.eql(u8, name[1..], "ebug");
+};
+
+const win32 = if (builtin.os.tag == .windows) struct {
+    const HANDLE = ?*anyopaque;
+    const BOOL = c_int;
+    const DWORD = u32;
+    const INFINITE: DWORD = 0xFFFFFFFF;
+    const SOCKET = usize;
+    const INVALID_SOCKET: SOCKET = std.math.maxInt(usize);
+    const WSAEINTR: c_int = 10004;
+    const WSAEWOULDBLOCK: c_int = 10035;
+    const WSAEINPROGRESS: c_int = 10036;
+    const WSAETIMEDOUT: c_int = 10060;
+    const FIONBIO: u32 = 0x8004667E;
+    const AF_INET: c_int = 2;
+    const SOCK_STREAM: c_int = 1;
+    const SOL_SOCKET: c_int = 0xffff;
+    const SO_SNDTIMEO: c_int = 0x1005;
+    const SO_RCVTIMEO: c_int = 0x1006;
+    const SO_ERROR: c_int = 0x1007;
+    const POLLERR: i16 = 0x0001;
+    const POLLWRNORM: i16 = 0x0010;
+    const POLLRDNORM: i16 = 0x0100;
+    const WSAPOLLFD = extern struct {
+        fd: SOCKET,
+        events: i16,
+        revents: i16,
+    };
+    extern "kernel32" fn CreateEventW(
+        lpEventAttributes: ?*anyopaque,
+        bManualReset: BOOL,
+        bInitialState: BOOL,
+        lpName: ?[*:0]const u16,
+    ) callconv(.winapi) HANDLE;
+    extern "kernel32" fn SetEvent(hEvent: HANDLE) callconv(.winapi) BOOL;
+    extern "kernel32" fn ResetEvent(hEvent: HANDLE) callconv(.winapi) BOOL;
+    extern "kernel32" fn CloseHandle(hObject: HANDLE) callconv(.winapi) BOOL;
+    extern "kernel32" fn WaitForSingleObject(hHandle: HANDLE, dwMilliseconds: DWORD) callconv(.winapi) DWORD;
+    extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
+    extern "ws2_32" fn socket(af: c_int, sock_type: c_int, protocol: c_int) callconv(.winapi) SOCKET;
+    extern "ws2_32" fn connect(s: SOCKET, name: *const anyopaque, namelen: c_int) callconv(.winapi) c_int;
+    extern "ws2_32" fn closesocket(s: SOCKET) callconv(.winapi) c_int;
+    extern "ws2_32" fn send(s: SOCKET, buf: [*]const u8, len: c_int, flags: c_int) callconv(.winapi) c_int;
+    extern "ws2_32" fn recv(s: SOCKET, buf: [*]u8, len: c_int, flags: c_int) callconv(.winapi) c_int;
+    extern "ws2_32" fn ioctlsocket(s: SOCKET, cmd: u32, argp: *u32) callconv(.winapi) c_int;
+    extern "ws2_32" fn setsockopt(s: SOCKET, level: c_int, optname: c_int, optval: ?*const anyopaque, optlen: c_int) callconv(.winapi) c_int;
+    extern "ws2_32" fn getsockopt(s: SOCKET, level: c_int, optname: c_int, optval: *anyopaque, optlen: *c_int) callconv(.winapi) c_int;
+    extern "ws2_32" fn WSAGetLastError() callconv(.winapi) c_int;
+    extern "ws2_32" fn WSAStartup(wVersionRequested: u16, lpWSAData: *[408]u8) callconv(.winapi) c_int;
+    extern "ws2_32" fn WSAPoll(fdArray: [*]WSAPOLLFD, fds: u32, timeout: c_int) callconv(.winapi) c_int;
+} else struct {};
+
+var g_wsa_mu: RuntimeLock = .{};
+var g_wsa_initialized: bool = false;
+
+fn ensureWsaInitialized() bool {
+    if (builtin.os.tag != .windows) return true;
+    g_wsa_mu.lock();
+    defer g_wsa_mu.unlock();
+    if (g_wsa_initialized) return true;
+    var wsa_data: [408]u8 = undefined;
+    if (win32.WSAStartup(0x0202, &wsa_data) != 0) return false;
+    g_wsa_initialized = true;
+    return true;
+}
+
+const SocketFd = if (builtin.os.tag == .windows) win32.SOCKET else c.fd_t;
+
+fn isValidSocket(fd: SocketFd) bool {
+    if (builtin.os.tag == .windows) {
+        return fd != win32.INVALID_SOCKET;
+    }
+    return fd >= 0;
+}
+
+fn setFdCloexec(fd: c.fd_t) bool {
+    return c.fcntl(fd, c.F.SETFD, @as(c_int, 1)) == 0;
+}
+
+fn openSocket(domain: c_int, sock_type: c_int, protocol: c_int) SocketFd {
+    if (builtin.os.tag == .windows) {
+        if (!ensureWsaInitialized()) return win32.INVALID_SOCKET;
+        return win32.socket(domain, sock_type, protocol);
+    }
+    const eff_type: c_int = if (builtin.os.tag == .linux) blk: {
+        const cloexec: c_int = if (@hasDecl(c.SOCK, "CLOEXEC")) c.SOCK.CLOEXEC else 0x80000;
+        break :blk sock_type | cloexec;
+    } else sock_type;
+    const fd = c.socket(@intCast(domain), @intCast(eff_type), @intCast(protocol));
+    if (fd < 0) return fd;
+    if (builtin.os.tag != .linux) {
+        if (!setFdCloexec(fd)) {
+            _ = c.close(fd);
+            return -1;
+        }
+    }
+    if (builtin.os.tag == .macos) {
+        const one: c_int = 1;
+        if (c.setsockopt(fd, c.SOL.SOCKET, c.SO.NOSIGPIPE, &one, @sizeOf(c_int)) != 0) {
+            _ = c.close(fd);
+            return -1;
+        }
+    }
+    return fd;
+}
+
+fn closeSocket(fd: SocketFd) void {
+    if (!isValidSocket(fd)) return;
+    if (builtin.os.tag == .windows) {
+        _ = win32.closesocket(fd);
+    } else {
+        _ = c.close(fd);
+    }
+}
+
+fn connectSocketBounded(
+    fd: SocketFd,
+    addr: *const anyopaque,
+    addr_len: usize,
+    deadline_ms: u64,
+    cancel_ctx: CancelCtx,
+    keep_nonblocking: bool,
+) !void {
+    if (cancel_ctx.isCancelled()) return error.Cancelled;
+    if ((try tryMonotonicMs()) >= deadline_ms) return error.ConnectFailed;
+
+    if (builtin.os.tag == .windows) {
+        var one: u32 = 1;
+        var zero: u32 = 0;
+        if (win32.ioctlsocket(fd, win32.FIONBIO, &one) != 0) return error.ConnectFailed;
+        errdefer _ = win32.ioctlsocket(fd, win32.FIONBIO, &zero);
+
+        const rc = win32.connect(fd, addr, @intCast(addr_len));
+        if (rc == 0) {
+            if (!keep_nonblocking) {
+                if (win32.ioctlsocket(fd, win32.FIONBIO, &zero) != 0) return error.ConnectFailed;
+            }
+            return;
+        }
+        const werr = win32.WSAGetLastError();
+        if (werr != win32.WSAEWOULDBLOCK and werr != win32.WSAEINPROGRESS) {
+            return error.ConnectFailed;
+        }
+        while (true) {
+            if (cancel_ctx.isCancelled()) return error.Cancelled;
+            const now = try tryMonotonicMs();
+            if (now >= deadline_ms) return error.ConnectFailed;
+            const remaining = deadline_ms - now;
+            const slice_ms: c_int = @intCast(@min(remaining, 100));
+            var pfd = [_]win32.WSAPOLLFD{.{ .fd = fd, .events = win32.POLLWRNORM, .revents = 0 }};
+            const prc = win32.WSAPoll(&pfd, 1, slice_ms);
+            if (prc < 0) return error.ConnectFailed;
+            if (prc == 0) continue;
+            if ((pfd[0].revents & win32.POLLERR) != 0) return error.ConnectFailed;
+            var so_err: c_int = 0;
+            var so_len: c_int = @sizeOf(c_int);
+            if (win32.getsockopt(fd, win32.SOL_SOCKET, win32.SO_ERROR, @ptrCast(&so_err), &so_len) != 0) {
+                return error.ConnectFailed;
+            }
+            if (so_err != 0) return error.ConnectFailed;
+            if (!keep_nonblocking) {
+                if (win32.ioctlsocket(fd, win32.FIONBIO, &zero) != 0) return error.ConnectFailed;
+            }
+            return;
+        }
+    }
+
+    const orig_flags = c.fcntl(fd, c.F.GETFL, @as(c_int, 0));
+    if (orig_flags < 0) return error.ConnectFailed;
+    const o_nonblock_flag: c_int = @intCast(@as(u32, @bitCast(c.O{ .NONBLOCK = true })));
+    if (c.fcntl(fd, c.F.SETFL, orig_flags | o_nonblock_flag) != 0) return error.ConnectFailed;
+    errdefer _ = c.fcntl(fd, c.F.SETFL, orig_flags);
+
+    while (true) {
+        if (cancel_ctx.isCancelled()) return error.Cancelled;
+        const now = try tryMonotonicMs();
+        if (now >= deadline_ms) return error.ConnectFailed;
+        const rc = c.connect(fd, @ptrCast(@alignCast(addr)), @intCast(addr_len));
+        if (rc == 0) {
+            if (!keep_nonblocking) {
+                if (c.fcntl(fd, c.F.SETFL, orig_flags) != 0) return error.ConnectFailed;
+            }
+            return;
+        }
+        const e = std.posix.errno(rc);
+        if (e == .INTR) continue;
+        if (e == .AGAIN) {
+            const slice_ms: c_int = @intCast(@min(deadline_ms - now, 10));
+            var dummy = [_]c.pollfd{.{ .fd = -1, .events = 0, .revents = 0 }};
+            _ = c.poll(&dummy, 0, slice_ms);
+            continue;
+        }
+        if (e != .INPROGRESS) return error.ConnectFailed;
+
+        while (true) {
+            if (cancel_ctx.isCancelled()) return error.Cancelled;
+            const poll_now = try tryMonotonicMs();
+            if (poll_now >= deadline_ms) return error.ConnectFailed;
+            const remaining = deadline_ms - poll_now;
+            const slice_ms: c_int = @intCast(@min(remaining, 100));
+            var pfd = [_]c.pollfd{.{ .fd = fd, .events = c.POLL.OUT, .revents = 0 }};
+            const prc = c.poll(&pfd, 1, slice_ms);
+            if (prc < 0) {
+                if (std.posix.errno(prc) == .INTR) continue;
+                return error.ConnectFailed;
+            }
+            if (prc == 0) continue;
+            var so_err: c_int = 0;
+            var so_len: c.socklen_t = @sizeOf(c_int);
+            if (c.getsockopt(fd, c.SOL.SOCKET, c.SO.ERROR, @ptrCast(&so_err), &so_len) != 0) {
+                return error.ConnectFailed;
+            }
+            if (so_err != 0) return error.ConnectFailed;
+            if (!keep_nonblocking) {
+                if (c.fcntl(fd, c.F.SETFL, orig_flags) != 0) return error.ConnectFailed;
+            }
+            return;
+        }
+    }
+}
+
+fn sendSocket(fd: SocketFd, data: []const u8) isize {
+    if (builtin.os.tag == .windows) {
+        const chunk_len: usize = @min(data.len, @as(usize, std.math.maxInt(c_int)));
+        const n = win32.send(fd, data.ptr, @intCast(chunk_len), 0);
+        return @intCast(n);
+    }
+    const flags: u32 = if (builtin.os.tag == .linux) c.MSG.NOSIGNAL else 0;
+    return c.send(fd, data.ptr, data.len, flags);
+}
+
+fn recvSocket(fd: SocketFd, buf: []u8) isize {
+    if (builtin.os.tag == .windows) {
+        const chunk_len: usize = @min(buf.len, @as(usize, std.math.maxInt(c_int)));
+        const n = win32.recv(fd, buf.ptr, @intCast(chunk_len), 0);
+        return @intCast(n);
+    }
+    return c.recv(fd, buf.ptr, buf.len, 0);
+}
+
+fn isRetryableSocketErr(rc: isize) bool {
+    if (rc >= 0) return false;
+    if (builtin.os.tag == .windows) {
+        const e = win32.WSAGetLastError();
+        return e == win32.WSAEINTR or e == win32.WSAEWOULDBLOCK or e == win32.WSAETIMEDOUT;
+    }
+    const e = std.posix.errno(rc);
+    return e == .INTR or e == .AGAIN;
+}
+
+fn pollSocketEvent(fd: SocketFd, want_write: bool, timeout_ms: c_int) void {
+    if (builtin.os.tag == .windows) {
+        const events: i16 = if (want_write) win32.POLLWRNORM else win32.POLLRDNORM;
+        var pfd = [_]win32.WSAPOLLFD{.{ .fd = fd, .events = events, .revents = 0 }};
+        _ = win32.WSAPoll(&pfd, 1, timeout_ms);
+    } else {
+        const events: i16 = if (want_write) c.POLL.OUT else c.POLL.IN;
+        var pfd = [_]c.pollfd{.{ .fd = fd, .events = events, .revents = 0 }};
+        _ = c.poll(&pfd, 1, timeout_ms);
+    }
+}
+
+fn pollSocketReadable(fd: SocketFd, timeout_ms: c_int) void {
+    pollSocketEvent(fd, false, timeout_ms);
+}
+
+fn setSocketTimeouts(fd: SocketFd, secs: i64, usec: i32) !void {
+    if (builtin.os.tag == .windows) {
+        const ms_u64: u64 = (@as(u64, @intCast(@max(secs, 0))) *| 1000) +|
+            (@as(u64, @intCast(@max(usec, 0))) / 1000);
+        const ms: win32.DWORD = @intCast(@min(ms_u64, @as(u64, std.math.maxInt(win32.DWORD))));
+        if (win32.setsockopt(fd, win32.SOL_SOCKET, win32.SO_RCVTIMEO, &ms, @sizeOf(win32.DWORD)) != 0) {
+            return error.SocketFailed;
+        }
+        if (win32.setsockopt(fd, win32.SOL_SOCKET, win32.SO_SNDTIMEO, &ms, @sizeOf(win32.DWORD)) != 0) {
+            return error.SocketFailed;
+        }
+    } else {
+        const tv: c.timeval = .{ .sec = secs, .usec = usec };
+        if (c.setsockopt(fd, c.SOL.SOCKET, c.SO.RCVTIMEO, &tv, @sizeOf(c.timeval)) != 0) {
+            return error.SocketFailed;
+        }
+        if (c.setsockopt(fd, c.SOL.SOCKET, c.SO.SNDTIMEO, &tv, @sizeOf(c.timeval)) != 0) {
+            return error.SocketFailed;
+        }
+        if (builtin.os.tag == .macos) {
+            const one: c_int = 1;
+            if (c.setsockopt(fd, c.SOL.SOCKET, c.SO.NOSIGPIPE, &one, @sizeOf(c_int)) != 0) {
+                return error.SocketFailed;
+            }
+        }
+    }
+}
 
 pub const DAGGER_OK: c_int = 0;
 pub const DAGGER_ERR_INVALID_ARG: c_int = 1;
@@ -101,9 +404,112 @@ pub const dagger_handle_t = struct {
     id: u64,
 };
 
+fn freeOwnedSlice(slice: []u8) void {
+    if (slice.len == 0) return;
+    alloc.free(slice);
+}
+
+fn dupeOrEmpty(msg: []const u8) []u8 {
+    return alloc.dupe(u8, msg) catch &.{};
+}
+
+fn tryMonotonicMs() !u64 {
+    if (builtin.os.tag == .windows) {
+        return win32.GetTickCount64();
+    }
+    var ts: c.timespec = undefined;
+    if (c.clock_gettime(c.CLOCK.MONOTONIC, &ts) != 0) return error.ClockFailed;
+    if (ts.sec < 0) return error.ClockFailed;
+    const sec: u64 = @intCast(ts.sec);
+    const nsec: u64 = if (ts.nsec > 0) @intCast(ts.nsec) else 0;
+    return sec *| 1000 +| (nsec / 1_000_000);
+}
+
 pub const dagger_cancel_token_t = struct {
     cancelled: std.atomic.Value(bool),
+    refs: std.atomic.Value(usize),
 };
+
+var g_cancel_registry_mu: RuntimeLock = .{};
+var g_cancel_registry: std.ArrayListUnmanaged(*dagger_cancel_token_t) = .empty;
+
+fn acquireCancelToken(tok_opt: ?*const dagger_cancel_token_t) ?*dagger_cancel_token_t {
+    const raw = tok_opt orelse return null;
+    const target = @intFromPtr(raw);
+    g_cancel_registry_mu.lock();
+    defer g_cancel_registry_mu.unlock();
+    for (g_cancel_registry.items) |entry| {
+        if (@intFromPtr(entry) == target) {
+            _ = entry.refs.fetchAdd(1, .acq_rel);
+            return entry;
+        }
+    }
+    return null;
+}
+
+fn releaseCancelToken(tok: *dagger_cancel_token_t) void {
+    if (tok.refs.fetchSub(1, .acq_rel) == 1) {
+        alloc.destroy(tok);
+    }
+}
+
+const CancelCtx = struct {
+    token: ?*const dagger_cancel_token_t = null,
+    closing: ?*const std.atomic.Value(bool) = null,
+    scope_cancelled: ?*const std.atomic.Value(bool) = null,
+
+    fn isCancelled(self: CancelCtx) bool {
+        if (self.token) |tok| {
+            if (tok.cancelled.load(.seq_cst)) return true;
+        }
+        if (self.closing) |cl| {
+            if (cl.load(.seq_cst)) return true;
+        }
+        if (self.scope_cancelled) |sc| {
+            if (sc.load(.seq_cst)) return true;
+        }
+        return false;
+    }
+};
+
+fn isCancelledOrClosing(
+    cancel: ?*const dagger_cancel_token_t,
+    closing: ?*const std.atomic.Value(bool),
+) bool {
+    return (CancelCtx{ .token = cancel, .closing = closing }).isCancelled();
+}
+
+const SessionTokenSource = union(enum) {
+    env,
+    snapshot: ?[]const u8,
+};
+
+fn freeSessionToken(tok: ?[]u8) void {
+    if (tok) |buf| {
+        if (buf.len > 0) std.crypto.secureZero(u8, buf);
+        alloc.free(buf);
+    }
+}
+
+const AsyncSubmitJob = struct {
+    request_id: u64,
+    query: []u8,
+    cancel: ?*dagger_cancel_token_t,
+    session_token: ?[]u8,
+    active_profile: c_int,
+};
+
+fn validateExtensibleStructSize(comptime T: type, ptr: *const T, struct_size: usize) bool {
+    const known = @sizeOf(T);
+    if (struct_size < known or struct_size > MAX_OPTIONS_STRUCT_SIZE) return false;
+    if (struct_size > known) {
+        const raw: [*]const u8 = @ptrCast(ptr);
+        for (raw[known..struct_size]) |b| {
+            if (b != 0) return false;
+        }
+    }
+    return true;
+}
 
 const ArgPair = struct {
     key: []u8,
@@ -123,6 +529,7 @@ const PendingEvent = struct {
     request_id: u64,
     status: c_int,
     payload: []u8,
+    is_submit: bool = false,
 };
 
 pub const dagger_client_t = struct {
@@ -130,10 +537,312 @@ pub const dagger_client_t = struct {
     ca_pem_path: ?[]u8,
     pipe_read_fd: c_int,
     pipe_write_fd: c_int,
+    wait_handle: ?*anyopaque = null,
+    submit_wake_event: ?*anyopaque = null,
     next_request_id: u64,
+    evicted_events: u64 = 0,
+    in_flight_submits: usize = 0,
+    queued_submit_bytes: usize = 0,
+    pending_event_bytes: usize = 0,
+    closing: bool = false,
+    closing_atomic: std.atomic.Value(bool) = .init(false),
+    refs: std.atomic.Value(usize) = .init(1),
+    worker_thread: ?std.Thread = null,
     pending_mu: RuntimeLock = .{},
+    submit_cond: if (builtin.os.tag == .windows) void else c.pthread_cond_t =
+        if (builtin.os.tag == .windows) {} else c.PTHREAD_COND_INITIALIZER,
     pending_events: std.ArrayListUnmanaged(PendingEvent) = .empty,
+    submit_queue: std.ArrayListUnmanaged(AsyncSubmitJob) = .empty,
 };
+
+var g_client_registry_mu: RuntimeLock = .{};
+var g_client_registry: std.ArrayListUnmanaged(*dagger_client_t) = .empty;
+
+fn acquireClient(client_opt: ?*dagger_client_t) ?*dagger_client_t {
+    const raw = client_opt orelse return null;
+    const target = @intFromPtr(raw);
+    g_client_registry_mu.lock();
+    defer g_client_registry_mu.unlock();
+    for (g_client_registry.items) |entry| {
+        if (@intFromPtr(entry) == target) {
+            _ = entry.refs.fetchAdd(1, .acq_rel);
+            return entry;
+        }
+    }
+    return null;
+}
+
+fn releaseClient(client: *dagger_client_t) void {
+    if (client.refs.fetchSub(1, .acq_rel) == 1) {
+        for (client.submit_queue.items) |job| {
+            alloc.free(job.query);
+            freeSessionToken(job.session_token);
+            if (job.cancel) |tok| releaseCancelToken(tok);
+        }
+        client.queued_submit_bytes = 0;
+        client.submit_queue.deinit(alloc);
+        for (client.pending_events.items) |ev| {
+            freeOwnedSlice(ev.payload);
+        }
+        client.pending_event_bytes = 0;
+        client.pending_events.deinit(alloc);
+        if (builtin.os.tag == .windows) {
+            if (client.wait_handle) |wh| {
+                _ = win32.CloseHandle(wh);
+                client.wait_handle = null;
+            }
+            if (client.submit_wake_event) |se| {
+                _ = win32.CloseHandle(se);
+                client.submit_wake_event = null;
+            }
+        } else {
+            if (client.pipe_read_fd >= 0) {
+                _ = c.close(client.pipe_read_fd);
+                client.pipe_read_fd = -1;
+            }
+            if (client.pipe_write_fd >= 0) {
+                _ = c.close(client.pipe_write_fd);
+                client.pipe_write_fd = -1;
+            }
+        }
+        if (client.ca_pem_path) |cc| alloc.free(cc);
+        alloc.free(client.engine_uri);
+        alloc.destroy(client);
+    }
+}
+
+fn signalClientWakeLocked(client: *dagger_client_t) bool {
+    if (builtin.os.tag == .windows) {
+        const wh = client.wait_handle orelse return false;
+        return win32.SetEvent(wh) != 0;
+    }
+    const wake: [1]u8 = .{1};
+    const w_rc = wblk: while (true) {
+        const n = c.write(client.pipe_write_fd, &wake, 1);
+        if (n < 0) {
+            const e = std.posix.errno(n);
+            if (e == .INTR) continue;
+            if (e == .AGAIN) break :wblk @as(isize, 1);
+        }
+        break :wblk n;
+    };
+    return w_rc == 1;
+}
+
+fn resetClientWakeLocked(client: *dagger_client_t) void {
+    if (client.closing) return;
+    if (builtin.os.tag == .windows) {
+        if (client.wait_handle) |wh| {
+            _ = win32.ResetEvent(wh);
+        }
+        return;
+    }
+    drainAllWakeBytesNonBlocking(client.pipe_read_fd);
+}
+
+fn signalSubmitWakeLocked(client: *dagger_client_t) void {
+    if (builtin.os.tag == .windows) {
+        if (client.submit_wake_event) |ev| {
+            _ = win32.SetEvent(ev);
+        }
+        return;
+    }
+    _ = c.pthread_cond_signal(&client.submit_cond);
+}
+
+fn broadcastSubmitWakeLocked(client: *dagger_client_t) void {
+    if (builtin.os.tag == .windows) {
+        if (client.submit_wake_event) |ev| {
+            _ = win32.SetEvent(ev);
+        }
+        return;
+    }
+    _ = c.pthread_cond_broadcast(&client.submit_cond);
+}
+
+fn evictOneLegacyEventLocked(client: *dagger_client_t) bool {
+    var evict_idx: ?usize = null;
+    for (client.pending_events.items, 0..) |ev, idx| {
+        if (!ev.is_submit) {
+            evict_idx = idx;
+            break;
+        }
+    }
+    const idx = evict_idx orelse return false;
+    const evicted = client.pending_events.orderedRemove(idx);
+    client.pending_event_bytes -|= evicted.payload.len;
+    freeOwnedSlice(evicted.payload);
+    client.evicted_events +|= 1;
+    return true;
+}
+
+fn enqueuePendingEventLocked(client: *dagger_client_t, req_id: u64, status: c_int, payload: []u8) bool {
+    if (payload.len > MAX_PENDING_EVENT_BYTES) {
+        freeOwnedSlice(payload);
+        return false;
+    }
+    const was_empty = client.pending_events.items.len == 0;
+    const reserved_submits = client.submit_queue.items.len +| client.in_flight_submits;
+    const legacy_limit = if (MAX_PENDING_EVENTS > reserved_submits) MAX_PENDING_EVENTS - reserved_submits else 0;
+    if (client.pending_events.items.len >= legacy_limit) {
+        if (legacy_limit == 0) {
+            freeOwnedSlice(payload);
+            return false;
+        }
+        if (!evictOneLegacyEventLocked(client)) {
+            freeOwnedSlice(payload);
+            return false;
+        }
+    }
+    while (client.pending_event_bytes > MAX_PENDING_EVENT_BYTES - payload.len) {
+        if (!evictOneLegacyEventLocked(client)) {
+            freeOwnedSlice(payload);
+            return false;
+        }
+    }
+    const needed = client.pending_events.items.len +| 1 +| reserved_submits;
+    client.pending_events.ensureTotalCapacity(alloc, needed) catch {
+        freeOwnedSlice(payload);
+        return false;
+    };
+    client.pending_events.appendAssumeCapacity(.{
+        .request_id = req_id,
+        .status = status,
+        .payload = payload,
+        .is_submit = false,
+    });
+    client.pending_event_bytes +|= payload.len;
+    if (was_empty) {
+        if (!signalClientWakeLocked(client)) {
+            if (client.pending_events.pop()) |pushed| {
+                client.pending_event_bytes -|= pushed.payload.len;
+                freeOwnedSlice(pushed.payload);
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+fn enqueuePendingEventNoEvictLocked(client: *dagger_client_t, req_id: u64, status: c_int, payload: []u8) void {
+    const over_budget_msg = "dagger_eval_submit: pending event byte budget exceeded";
+    var eff_status = status;
+    var eff_payload = payload;
+    while (eff_payload.len > MAX_PENDING_EVENT_BYTES or
+        client.pending_event_bytes > MAX_PENDING_EVENT_BYTES - eff_payload.len)
+    {
+        if (!evictOneLegacyEventLocked(client)) {
+            freeOwnedSlice(eff_payload);
+            eff_status = DAGGER_ERR_IO;
+            if (over_budget_msg.len <= MAX_PENDING_EVENT_BYTES and
+                client.pending_event_bytes <= MAX_PENDING_EVENT_BYTES - over_budget_msg.len)
+            {
+                eff_payload = dupeOrEmpty(over_budget_msg);
+            } else {
+                eff_payload = &.{};
+            }
+            break;
+        }
+    }
+    const was_empty = client.pending_events.items.len == 0;
+    const ev: PendingEvent = .{
+        .request_id = req_id,
+        .status = eff_status,
+        .payload = eff_payload,
+        .is_submit = true,
+    };
+    if (client.pending_events.items.len < client.pending_events.capacity) {
+        client.pending_events.appendAssumeCapacity(ev);
+    } else {
+        client.pending_events.append(alloc, ev) catch {
+            freeOwnedSlice(eff_payload);
+            return;
+        };
+    }
+    client.pending_event_bytes +|= eff_payload.len;
+    if (was_empty) {
+        // Best-effort wake signal: never drop an accepted eval_submit completion
+        // on EAGAIN or transient wake-pipe write error (EAGAIN means already signaled).
+        _ = signalClientWakeLocked(client);
+    }
+}
+
+fn submitWorkerLoop(client: *dagger_client_t) void {
+    while (true) {
+        client.pending_mu.lock();
+        while (client.submit_queue.items.len == 0 and !client.closing) {
+            if (builtin.os.tag == .windows) {
+                const ev = client.submit_wake_event;
+                client.pending_mu.unlock();
+                if (ev) |h| {
+                    _ = win32.WaitForSingleObject(h, win32.INFINITE);
+                } else {
+                    std.atomic.spinLoopHint();
+                }
+                client.pending_mu.lock();
+            } else {
+                _ = c.pthread_cond_wait(&client.submit_cond, &client.pending_mu.mu);
+            }
+        }
+        if (client.closing) {
+            client.pending_mu.unlock();
+            break;
+        }
+        const job = client.submit_queue.orderedRemove(0);
+        client.queued_submit_bytes -|= job.query.len;
+        client.in_flight_submits += 1;
+        client.pending_mu.unlock();
+
+        defer alloc.free(job.query);
+        defer freeSessionToken(job.session_token);
+        defer if (job.cancel) |tok| releaseCancelToken(tok);
+
+        var status: c_int = DAGGER_OK;
+        var out_payload: []u8 = undefined;
+        if (isCancelledOrClosing(job.cancel, &client.closing_atomic)) {
+            status = DAGGER_ERR_CANCELLED;
+            out_payload = dupeOrEmpty("dagger_eval_submit: cancelled");
+        } else {
+            out_payload = executeForClientWithSnapshot(
+                client,
+                job.query,
+                job.cancel,
+                &client.closing_atomic,
+                .{ .snapshot = job.session_token },
+                job.active_profile,
+            ) catch |err| blk: {
+                if (err == error.Cancelled or isCancelledOrClosing(job.cancel, &client.closing_atomic)) {
+                    status = DAGGER_ERR_CANCELLED;
+                    break :blk dupeOrEmpty("dagger_eval_submit: cancelled");
+                } else if (err == error.CryptoPolicyViolation or err == error.MissingSessionToken) {
+                    status = DAGGER_ERR_CRYPTO_POLICY_VIOLATION;
+                    break :blk dupeOrEmpty("dagger_eval_submit: crypto policy violation");
+                } else if (err == error.InvalidUri) {
+                    status = DAGGER_ERR_INVALID_ARG;
+                    break :blk dupeOrEmpty("dagger_eval_submit: invalid engine URI");
+                } else {
+                    status = DAGGER_ERR_IO;
+                    break :blk dupeOrEmpty("dagger_eval_submit: session I/O failure");
+                }
+            };
+            if (status == DAGGER_OK and isCancelledOrClosing(job.cancel, &client.closing_atomic)) {
+                freeOwnedSlice(out_payload);
+                status = DAGGER_ERR_CANCELLED;
+                out_payload = dupeOrEmpty("dagger_eval_submit: cancelled");
+            }
+        }
+
+        client.pending_mu.lock();
+        client.in_flight_submits -|= 1;
+        if (client.closing) {
+            client.pending_mu.unlock();
+            freeOwnedSlice(out_payload);
+            break;
+        }
+        enqueuePendingEventNoEvictLocked(client, job.request_id, status, out_payload);
+        client.pending_mu.unlock();
+    }
+}
 
 pub const dagger_eval_complete_cb = ?*const fn (
     userdata: ?*anyopaque,
@@ -172,6 +881,58 @@ const RuntimeLock = struct {
 };
 var g_runtime_mu: RuntimeLock = .{};
 var g_scope_mu: RuntimeLock = .{};
+var g_scope_registry_mu: RuntimeLock = .{};
+var g_scope_registry: std.ArrayListUnmanaged(*ls.ScopeNode) = .empty;
+
+fn registerScope(scope: *ls.ScopeNode) !void {
+    g_scope_registry_mu.lock();
+    defer g_scope_registry_mu.unlock();
+    try g_scope_registry.append(alloc, scope);
+}
+
+fn unregisterScope(scope: *ls.ScopeNode) bool {
+    const target = @intFromPtr(scope);
+    g_scope_registry_mu.lock();
+    defer g_scope_registry_mu.unlock();
+    for (g_scope_registry.items, 0..) |entry, idx| {
+        if (@intFromPtr(entry) == target) {
+            _ = g_scope_registry.swapRemove(idx);
+            return true;
+        }
+    }
+    return false;
+}
+
+fn acquireScope(scope_opt: ?*const ls.ScopeNode) ?*ls.ScopeNode {
+    const raw = scope_opt orelse return null;
+    const target = @intFromPtr(raw);
+    g_scope_registry_mu.lock();
+    defer g_scope_registry_mu.unlock();
+    for (g_scope_registry.items) |entry| {
+        if (@intFromPtr(entry) == target) {
+            entry.retain();
+            return entry;
+        }
+    }
+    return null;
+}
+
+fn releaseScope(scope: *ls.ScopeNode) void {
+    scope.release();
+}
+
+fn emitScopeCancelReceiptLocked(
+    scope: *ls.ScopeNode,
+    op_digest_hex: []const u8,
+    cancel_receipt_out_opt: ?*dagger_bytes_t,
+) bool {
+    const j = scope.emitCancelledActionReceiptJson(alloc, op_digest_hex) catch return false;
+    defer alloc.free(j);
+    const co = cancel_receipt_out_opt orelse return true;
+    const bytes = allocBytes(j) catch return false;
+    co.* = bytes;
+    return true;
+}
 var g_initialized: bool = false;
 var g_fips_version: u32 = 0;
 var g_post_verified: bool = false;
@@ -411,49 +1172,123 @@ pub fn decodeChunkedBody(raw: []const u8) ![]u8 {
     }
 }
 
-fn sendNoSigpipe(fd: c.fd_t, data: []const u8) isize {
-    const flags: u32 = if (builtin.os.tag == .linux) c.MSG.NOSIGNAL else 0;
-    return c.send(fd, data.ptr, data.len, flags);
+fn sendNoSigpipe(fd: SocketFd, data: []const u8) isize {
+    return sendSocket(fd, data);
 }
 
 const ClientWire = union(enum) {
-    raw: c.fd_t,
-    tls: *root.cnsa2_crypto.Cnsa2TlsStream,
+    raw: SocketFd,
+    tls: struct {
+        stream: *root.cnsa2_crypto.Cnsa2TlsStream,
+        fd: SocketFd,
+    },
 
     const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
-    fn sendAll(self: ClientWire, data: []const u8) !void {
+    fn sendAll(
+        self: ClientWire,
+        data: []const u8,
+        cancel_ctx: CancelCtx,
+        deadline_ms: u64,
+    ) !void {
+        if (cancel_ctx.isCancelled()) return error.Cancelled;
         switch (self) {
             .raw => |fd| {
                 var sent: usize = 0;
                 while (sent < data.len) {
+                    if (cancel_ctx.isCancelled()) return error.Cancelled;
+                    if ((try tryMonotonicMs()) >= deadline_ms) return error.WriteFailed;
                     const n = sendNoSigpipe(fd, data[sent..]);
-                    if (n <= 0) return error.WriteFailed;
+                    if (n < 0) {
+                        if (isRetryableSocketErr(n)) {
+                            if ((try tryMonotonicMs()) >= deadline_ms) return error.WriteFailed;
+                            continue;
+                        }
+                        return error.WriteFailed;
+                    }
+                    if (n == 0) return error.WriteFailed;
                     sent += @intCast(n);
                 }
             },
-            .tls => |s| try s.writeAll(data),
+            .tls => |t| {
+                const max_slice: usize = 16 * 1024;
+                var sent: usize = 0;
+                while (sent < data.len) {
+                    if (cancel_ctx.isCancelled()) return error.Cancelled;
+                    const now = try tryMonotonicMs();
+                    if (now >= deadline_ms) return error.WriteFailed;
+                    const end = @min(sent + max_slice, data.len);
+                    switch (t.stream.writeNonBlockingEx(data[sent..end])) {
+                        .data => |n| {
+                            if (n == 0) return error.WriteFailed;
+                            sent += n;
+                        },
+                        .want_read => {
+                            const slice_ms: c_int = @intCast(@min(deadline_ms - now, 100));
+                            pollSocketEvent(t.fd, false, slice_ms);
+                        },
+                        .want_write => {
+                            const slice_ms: c_int = @intCast(@min(deadline_ms - now, 100));
+                            pollSocketEvent(t.fd, true, slice_ms);
+                        },
+                        .eof, .err => return error.WriteFailed,
+                    }
+                }
+            },
         }
     }
 
-    fn recvSome(self: ClientWire, buf: []u8) !usize {
-        return switch (self) {
-            .raw => |fd| {
-                const n = c.recv(fd, buf.ptr, buf.len, 0);
-                if (n < 0) return error.ReadFailed;
-                return @intCast(n);
-            },
-            .tls => |s| s.read(buf) catch return error.ReadFailed,
-        };
+    fn recvSome(
+        self: ClientWire,
+        buf: []u8,
+        cancel_ctx: CancelCtx,
+        deadline_ms: u64,
+    ) !usize {
+        while (true) {
+            if (cancel_ctx.isCancelled()) return error.Cancelled;
+            const now = try tryMonotonicMs();
+            if (now >= deadline_ms) return error.ReadFailed;
+            switch (self) {
+                .raw => |fd| {
+                    const n = recvSocket(fd, buf);
+                    if (n < 0) {
+                        if (isRetryableSocketErr(n)) {
+                            if ((try tryMonotonicMs()) >= deadline_ms) return error.ReadFailed;
+                            continue;
+                        }
+                        return error.ReadFailed;
+                    }
+                    return @intCast(n);
+                },
+                .tls => |t| {
+                    switch (t.stream.readNonBlockingEx(buf)) {
+                        .data => |n| return n,
+                        .eof => return 0,
+                        .want_read => {
+                            const slice_ms: c_int = @intCast(@min(deadline_ms - now, 100));
+                            pollSocketEvent(t.fd, false, slice_ms);
+                            continue;
+                        },
+                        .want_write => {
+                            const slice_ms: c_int = @intCast(@min(deadline_ms - now, 100));
+                            pollSocketEvent(t.fd, true, slice_ms);
+                            continue;
+                        },
+                        .err => return error.ReadFailed,
+                    }
+                },
+            }
+        }
     }
 };
 
-fn buildGraphqlHttpRequest(
+fn buildGraphqlHttpRequestWithToken(
     host_header: []const u8,
     path: []const u8,
     query: []const u8,
     scope_headers: ?*const ls.WireScopeHeaders,
     require_token: bool,
+    token_source: SessionTokenSource,
 ) ![]u8 {
     if (hasCrLfOrNul(host_header) or hasCrLfOrNul(path)) {
         return error.InvalidHeaderValue;
@@ -465,41 +1300,64 @@ fn buildGraphqlHttpRequest(
     try appendJsonEscaped(&body_buf, query);
     try body_buf.append(alloc, '}');
 
-    const token_c = c.getenv("DAGGER_SESSION_TOKEN");
-    const token_slice: []const u8 = if (token_c) |tp| std.mem.trim(u8, std.mem.span(tp), " \t\r\n") else "";
+    const token_slice: []const u8 = switch (token_source) {
+        .env => if (c.getenv("DAGGER_SESSION_TOKEN")) |tp|
+            std.mem.trim(u8, std.mem.span(tp), " \t\r\n")
+        else
+            "",
+        .snapshot => |snap| if (snap) |s| s else "",
+    };
     if (require_token and token_slice.len == 0) {
         return error.MissingSessionToken;
     }
     var auth_hdr: []u8 = try alloc.dupe(u8, "");
-    defer alloc.free(auth_hdr);
+    defer {
+        std.crypto.secureZero(u8, auth_hdr);
+        alloc.free(auth_hdr);
+    }
     if (token_slice.len > 0) {
         const auth_plain = try std.fmt.allocPrint(alloc, "{s}:", .{token_slice});
-        defer alloc.free(auth_plain);
+        defer {
+            std.crypto.secureZero(u8, auth_plain);
+            alloc.free(auth_plain);
+        }
         const enc_len = std.base64.standard.Encoder.calcSize(auth_plain.len);
         const auth_b64 = try alloc.alloc(u8, enc_len);
-        defer alloc.free(auth_b64);
+        defer {
+            std.crypto.secureZero(u8, auth_b64);
+            alloc.free(auth_b64);
+        }
         _ = std.base64.standard.Encoder.encode(auth_b64, auth_plain);
+        const next_auth_hdr = try std.fmt.allocPrint(alloc, "Authorization: Basic {s}\r\n", .{auth_b64});
+        std.crypto.secureZero(u8, auth_hdr);
         alloc.free(auth_hdr);
-        auth_hdr = try std.fmt.allocPrint(alloc, "Authorization: Basic {s}\r\n", .{auth_b64});
+        auth_hdr = next_auth_hdr;
     }
 
     var extra_hdr: []u8 = try alloc.dupe(u8, "");
-    defer alloc.free(extra_hdr);
+    defer {
+        std.crypto.secureZero(u8, extra_hdr);
+        alloc.free(extra_hdr);
+    }
     if (scope_headers) |wh| {
         if (hasCrLfOrNul(wh.lease_id) or hasCrLfOrNul(wh.traceparent) or hasCrLfOrNul(wh.lease_token_b64)) {
             return error.InvalidHeaderValue;
         }
-        alloc.free(extra_hdr);
-        extra_hdr = try std.fmt.allocPrint(
+        const next_extra_hdr = try std.fmt.allocPrint(
             alloc,
             "traceparent: {s}\r\nx-ckx-lease-id: {s}\r\nx-ckx-lease-deadline-ms: {d}\r\nx-ckx-lease-token: {s}\r\n",
             .{ wh.traceparent, wh.lease_id, wh.deadline_remaining_ms, wh.lease_token_b64 },
         );
+        std.crypto.secureZero(u8, extra_hdr);
+        alloc.free(extra_hdr);
+        extra_hdr = next_extra_hdr;
     } else if (c.getenv("TRACEPARENT")) |ptr| {
         const tp = std.mem.trim(u8, std.mem.span(ptr), " \t\r\n");
         if (tp.len > 0 and !hasCrLfOrNul(tp)) {
+            const next_extra_hdr = try std.fmt.allocPrint(alloc, "traceparent: {s}\r\n", .{tp});
+            std.crypto.secureZero(u8, extra_hdr);
             alloc.free(extra_hdr);
-            extra_hdr = try std.fmt.allocPrint(alloc, "traceparent: {s}\r\n", .{tp});
+            extra_hdr = next_extra_hdr;
         }
     }
 
@@ -510,24 +1368,51 @@ fn buildGraphqlHttpRequest(
     );
 }
 
-fn executeHttp1OnWire(
-    wire: ClientWire,
+fn buildGraphqlHttpRequest(
     host_header: []const u8,
     path: []const u8,
     query: []const u8,
     scope_headers: ?*const ls.WireScopeHeaders,
     require_token: bool,
 ) ![]u8 {
-    const req = try buildGraphqlHttpRequest(host_header, path, query, scope_headers, require_token);
-    defer alloc.free(req);
-    try wire.sendAll(req);
+    return buildGraphqlHttpRequestWithToken(host_header, path, query, scope_headers, require_token, .env);
+}
+
+fn computeRequestDeadlineMs(scope_headers: ?*const ls.WireScopeHeaders) !u64 {
+    const session_timeout_ms: u64 = @as(u64, @intCast(resolveSessionTimeoutSecs())) *| 1000;
+    const eff_timeout_ms: u64 = if (scope_headers) |wh| blk: {
+        if (wh.deadline_remaining_ms == 0) return error.Cancelled;
+        break :blk @min(session_timeout_ms, wh.deadline_remaining_ms);
+    } else session_timeout_ms;
+    return (try tryMonotonicMs()) +| eff_timeout_ms;
+}
+
+fn executeHttp1OnWireWithToken(
+    wire: ClientWire,
+    host_header: []const u8,
+    path: []const u8,
+    query: []const u8,
+    scope_headers: ?*const ls.WireScopeHeaders,
+    require_token: bool,
+    cancel_ctx: CancelCtx,
+    token_source: SessionTokenSource,
+    deadline_ms: u64,
+) ![]u8 {
+    if (cancel_ctx.isCancelled()) return error.Cancelled;
+    const req = try buildGraphqlHttpRequestWithToken(host_header, path, query, scope_headers, require_token, token_source);
+    defer {
+        std.crypto.secureZero(u8, req);
+        alloc.free(req);
+    }
+    if ((try tryMonotonicMs()) >= deadline_ms) return error.ReadFailed;
+    try wire.sendAll(req, cancel_ctx, deadline_ms);
 
     var raw_resp: std.ArrayListUnmanaged(u8) = .empty;
     defer raw_resp.deinit(alloc);
     var header_end: ?usize = null;
     var chunk: [4096]u8 = undefined;
     while (true) {
-        const n = try wire.recvSome(&chunk);
+        const n = try wire.recvSome(&chunk, cancel_ctx, deadline_ms);
         if (n == 0) break;
         if (raw_resp.items.len > ClientWire.MAX_HTTP_RESPONSE_BYTES or
             n > ClientWire.MAX_HTTP_RESPONSE_BYTES - raw_resp.items.len)
@@ -545,6 +1430,7 @@ fn executeHttp1OnWire(
         }
     }
 
+    if (cancel_ctx.isCancelled()) return error.Cancelled;
     const sep = header_end orelse return error.MalformedHttp;
     const head = raw_resp.items[0..sep];
     const resp_body = raw_resp.items[sep + 4 ..];
@@ -554,46 +1440,56 @@ fn executeHttp1OnWire(
 
     const framing = try parseHttpResponseFraming(head);
     if (framing.is_chunked) {
-        return try decodeChunkedBody(resp_body);
+        const decoded = try decodeChunkedBody(resp_body);
+        errdefer alloc.free(decoded);
+        if ((try tryMonotonicMs()) >= deadline_ms) return error.ReadFailed;
+        return decoded;
     }
     if (framing.content_length) |cl| {
         if (resp_body.len != cl) return error.MalformedHttp;
     }
     const out = try alloc.alloc(u8, resp_body.len);
+    errdefer alloc.free(out);
     @memcpy(out, resp_body);
+    if ((try tryMonotonicMs()) >= deadline_ms) return error.ReadFailed;
     return out;
 }
 
-fn executeHttp1OnFd(
-    fd: c.fd_t,
+fn executeHttp1OnFdWithToken(
+    fd: SocketFd,
     host_header: []const u8,
     path: []const u8,
     query: []const u8,
     scope_headers: ?*const ls.WireScopeHeaders,
     require_token: bool,
+    cancel_ctx: CancelCtx,
+    token_source: SessionTokenSource,
+    deadline_ms: u64,
 ) ![]u8 {
-    return executeHttp1OnWire(.{ .raw = fd }, host_header, path, query, scope_headers, require_token);
+    return executeHttp1OnWireWithToken(.{ .raw = fd }, host_header, path, query, scope_headers, require_token, cancel_ctx, token_source, deadline_ms);
 }
 
-fn drainOneWakeByteNonBlocking(fd: c.fd_t) void {
+fn executeHttp1OnFd(
+    fd: SocketFd,
+    host_header: []const u8,
+    path: []const u8,
+    query: []const u8,
+    scope_headers: ?*const ls.WireScopeHeaders,
+    require_token: bool,
+    cancel: ?*const dagger_cancel_token_t,
+    closing: ?*const std.atomic.Value(bool),
+) ![]u8 {
+    const deadline_ms = try computeRequestDeadlineMs(scope_headers);
+    return executeHttp1OnFdWithToken(fd, host_header, path, query, scope_headers, require_token, .{ .token = cancel, .closing = closing }, .env, deadline_ms);
+}
+
+fn drainAllWakeBytesNonBlocking(fd: c.fd_t) void {
     if (fd < 0) return;
-    var pfd = [_]c.pollfd{.{
-        .fd = fd,
-        .events = c.POLL.IN,
-        .revents = 0,
-    }};
+    var buf: [64]u8 = undefined;
     while (true) {
-        const rc = c.poll(&pfd, 1, 0);
-        if (rc < 0 and std.posix.errno(rc) == .INTR) continue;
-        if (rc > 0 and (pfd[0].revents & c.POLL.IN) != 0) {
-            var byte: [1]u8 = .{0};
-            while (true) {
-                const n = c.read(fd, &byte, 1);
-                if (n < 0 and std.posix.errno(n) == .INTR) continue;
-                break;
-            }
-        }
-        break;
+        const n = c.read(fd, &buf, buf.len);
+        if (n < 0 and std.posix.errno(n) == .INTR) continue;
+        if (n <= 0) break;
     }
 }
 
@@ -607,17 +1503,23 @@ fn resolveSessionTimeoutSecs() i64 {
     return @min(@max(parsed, 1), 86_400);
 }
 
-fn setClientSocketTimeouts(fd: c.fd_t, secs: i64) void {
-    const tv: c.timeval = .{ .sec = secs, .usec = 0 };
-    _ = c.setsockopt(fd, c.SOL.SOCKET, c.SO.RCVTIMEO, &tv, @sizeOf(c.timeval));
-    _ = c.setsockopt(fd, c.SOL.SOCKET, c.SO.SNDTIMEO, &tv, @sizeOf(c.timeval));
-    if (builtin.os.tag == .macos) {
-        const one: c_int = 1;
-        _ = c.setsockopt(fd, c.SOL.SOCKET, c.SO.NOSIGPIPE, &one, @sizeOf(c_int));
-    }
+fn setClientSocketTimeouts(fd: SocketFd, secs: i64) !void {
+    try setSocketTimeouts(fd, secs, 0);
 }
 
-fn executeLoopbackHttp(engine_uri: []const u8, query: []const u8, scope_headers: ?*const ls.WireScopeHeaders) ![]u8 {
+fn setClientSocketSliceTimeouts(fd: SocketFd) !void {
+    try setSocketTimeouts(fd, 0, SOCKET_IO_SLICE_USEC);
+}
+
+fn executeLoopbackHttp(
+    engine_uri: []const u8,
+    query: []const u8,
+    scope_headers: ?*const ls.WireScopeHeaders,
+    cancel_ctx: CancelCtx,
+    token_source: SessionTokenSource,
+    scope_deadline_ms: ?u64,
+) ![]u8 {
+    if (cancel_ctx.isCancelled()) return error.Cancelled;
     const rest = if (std.mem.startsWith(u8, engine_uri, "http://"))
         engine_uri["http://".len..]
     else
@@ -635,23 +1537,80 @@ fn executeLoopbackHttp(engine_uri: []const u8, query: []const u8, scope_headers:
     }
     const port = std.fmt.parseInt(u16, port_str, 10) catch return error.InvalidUri;
 
-    const fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
-    if (fd < 0) return error.SocketFailed;
-    defer _ = c.close(fd);
+    const session_deadline_ms = try computeRequestDeadlineMs(scope_headers);
+    const deadline_ms = if (scope_deadline_ms) |sd| @min(session_deadline_ms, sd) else session_deadline_ms;
+
+    const fd = openSocket(
+        if (builtin.os.tag == .windows) win32.AF_INET else c.AF.INET,
+        if (builtin.os.tag == .windows) win32.SOCK_STREAM else c.SOCK.STREAM,
+        0,
+    );
+    if (!isValidSocket(fd)) return error.SocketFailed;
+    defer closeSocket(fd);
 
     const addr: c.sockaddr.in = .{
         .port = std.mem.nativeToBig(u16, port),
         .addr = std.mem.nativeToBig(u32, 0x7f000001),
     };
-    if (c.connect(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) != 0) {
-        return error.ConnectFailed;
-    }
-    setClientSocketTimeouts(fd, resolveSessionTimeoutSecs());
+    try connectSocketBounded(fd, &addr, @sizeOf(c.sockaddr.in), deadline_ms, cancel_ctx, false);
+    try setClientSocketSliceTimeouts(fd);
 
-    return try executeHttp1OnFd(fd, host_port, path, query, scope_headers, true);
+    return try executeHttp1OnFdWithToken(fd, host_port, path, query, scope_headers, true, cancel_ctx, token_source, deadline_ms);
 }
 
-fn executeUnixSocket(engine_uri: []const u8, query: []const u8, scope_headers: ?*const ls.WireScopeHeaders) ![]u8 {
+fn verifyUnixPeerCred(fd: c.fd_t) !void {
+    if (builtin.os.tag == .linux) {
+        const UCred = extern struct {
+            pid: i32,
+            uid: u32,
+            gid: u32,
+        };
+        const linux_cred = struct {
+            extern "c" fn geteuid() u32;
+        };
+        const so_peercred: c_int = if (@hasDecl(c.SO, "PEERCRED")) c.SO.PEERCRED else 17;
+        var cred: UCred = .{ .pid = 0, .uid = 0, .gid = 0 };
+        var len: c.socklen_t = @sizeOf(UCred);
+        const rc = c.getsockopt(fd, c.SOL.SOCKET, so_peercred, @ptrCast(&cred), &len);
+        if (rc != 0 or len != @sizeOf(UCred)) {
+            return error.CryptoPolicyViolation;
+        }
+        const my_euid = linux_cred.geteuid();
+        if (cred.uid != my_euid and cred.uid != 0) {
+            return error.CryptoPolicyViolation;
+        }
+    } else if (builtin.os.tag == .macos or
+        builtin.os.tag == .freebsd or
+        builtin.os.tag == .openbsd or
+        builtin.os.tag == .netbsd)
+    {
+        const bsd_cred = struct {
+            extern "c" fn getpeereid(fd: c_int, euid: *u32, egid: *u32) c_int;
+            extern "c" fn geteuid() u32;
+        };
+        var peer_uid: u32 = 0;
+        var peer_gid: u32 = 0;
+        const rc = bsd_cred.getpeereid(fd, &peer_uid, &peer_gid);
+        if (rc != 0) {
+            return error.CryptoPolicyViolation;
+        }
+        const my_euid = bsd_cred.geteuid();
+        if (peer_uid != my_euid and peer_uid != 0) {
+            return error.CryptoPolicyViolation;
+        }
+    }
+}
+
+fn executeUnixSocket(
+    engine_uri: []const u8,
+    query: []const u8,
+    scope_headers: ?*const ls.WireScopeHeaders,
+    cancel_ctx: CancelCtx,
+    token_source: SessionTokenSource,
+    scope_deadline_ms: ?u64,
+) ![]u8 {
+    if (builtin.os.tag == .windows) return error.InvalidUri;
+    if (cancel_ctx.isCancelled()) return error.Cancelled;
     const rest = if (std.mem.startsWith(u8, engine_uri, "unix://"))
         engine_uri["unix://".len..]
     else
@@ -667,15 +1626,17 @@ fn executeUnixSocket(engine_uri: []const u8, query: []const u8, scope_headers: ?
     if (sock_path.len >= un.path.len) return error.InvalidUri;
     @memcpy(un.path[0..sock_path.len], sock_path);
 
-    const fd = c.socket(c.AF.UNIX, c.SOCK.STREAM, 0);
-    if (fd < 0) return error.SocketFailed;
-    defer _ = c.close(fd);
+    const session_deadline_ms = try computeRequestDeadlineMs(scope_headers);
+    const deadline_ms = if (scope_deadline_ms) |sd| @min(session_deadline_ms, sd) else session_deadline_ms;
 
-    if (c.connect(fd, @ptrCast(&un), @sizeOf(c.sockaddr.un)) != 0) {
-        return error.ConnectFailed;
-    }
-    setClientSocketTimeouts(fd, resolveSessionTimeoutSecs());
-    return try executeHttp1OnFd(fd, "dagger.local", "/query", query, scope_headers, false);
+    const fd = openSocket(c.AF.UNIX, c.SOCK.STREAM, 0);
+    if (!isValidSocket(fd)) return error.SocketFailed;
+    defer closeSocket(fd);
+
+    try connectSocketBounded(fd, &un, @sizeOf(c.sockaddr.un), deadline_ms, cancel_ctx, false);
+    try verifyUnixPeerCred(fd);
+    try setClientSocketSliceTimeouts(fd);
+    return try executeHttp1OnFdWithToken(fd, "dagger.local", "/query", query, scope_headers, false, cancel_ctx, token_source, deadline_ms);
 }
 
 fn parseQueryParam(query_str: []const u8, target: []const u8) ?[]const u8 {
@@ -713,7 +1674,16 @@ fn parseIpv4Be(host: []const u8) ?u32 {
     return std.mem.nativeToBig(u32, val);
 }
 
-fn executeTlsGraphql(client: *dagger_client_t, query: []const u8, scope_headers: ?*const ls.WireScopeHeaders) ![]u8 {
+fn executeTlsGraphql(
+    client: *dagger_client_t,
+    query: []const u8,
+    scope_headers: ?*const ls.WireScopeHeaders,
+    cancel_ctx: CancelCtx,
+    token_source: SessionTokenSource,
+    active_profile_override: ?c_int,
+    scope_deadline_ms: ?u64,
+) ![]u8 {
+    if (cancel_ctx.isCancelled()) return error.Cancelled;
     const uri = client.engine_uri;
     const rest = if (std.mem.startsWith(u8, uri, "tls://"))
         uri["tls://".len..]
@@ -758,9 +1728,11 @@ fn executeTlsGraphql(client: *dagger_client_t, query: []const u8, scope_headers:
         null;
     defer if (key_z) |kz| alloc.free(kz);
 
-    g_runtime_mu.lock();
-    const active_prof = g_active_profile;
-    g_runtime_mu.unlock();
+    const active_prof = active_profile_override orelse blk: {
+        g_runtime_mu.lock();
+        defer g_runtime_mu.unlock();
+        break :blk g_active_profile;
+    };
     const profile: root.cnsa2_crypto.Cnsa2Profile = if (active_prof == CRYPTO_CNSA2_TRANSITIONAL_X509)
         .transitional
     else
@@ -775,56 +1747,116 @@ fn executeTlsGraphql(client: *dagger_client_t, query: []const u8, scope_headers:
     );
     defer cli_ctx.deinit();
 
+    if (builtin.os.tag == .windows) return error.IoFailed;
+
     const ip_be = if (std.mem.eql(u8, host, "localhost"))
         std.mem.nativeToBig(u32, 0x7f000001)
     else
         parseIpv4Be(host) orelse return error.InvalidUri;
-    const fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
-    if (fd < 0) return error.SocketFailed;
+
+    const session_deadline_ms = try computeRequestDeadlineMs(scope_headers);
+    const deadline_ms = if (scope_deadline_ms) |sd| @min(session_deadline_ms, sd) else session_deadline_ms;
+
+    const fd = openSocket(c.AF.INET, c.SOCK.STREAM, 0);
+    if (!isValidSocket(fd)) return error.SocketFailed;
+    var fd_owned = true;
+    defer if (fd_owned) closeSocket(fd);
+
     const addr: c.sockaddr.in = .{
         .port = std.mem.nativeToBig(u16, port),
         .addr = ip_be,
     };
-    if (c.connect(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) != 0) {
-        _ = c.close(fd);
-        return error.ConnectFailed;
-    }
-    const session_timeout = resolveSessionTimeoutSecs();
-    setClientSocketTimeouts(fd, @min(session_timeout, 15));
+    try connectSocketBounded(fd, &addr, @sizeOf(c.sockaddr.in), deadline_ms, cancel_ctx, true);
 
     const host_z = try dupeZ(host);
     defer alloc.free(host_z);
-    var tls_stream = cli_ctx.connectFd(fd, host_z) catch |err| {
-        _ = c.close(fd);
-        return err;
-    };
+    var tls_stream = try cli_ctx.initClientStream(fd, host_z);
+    fd_owned = false;
     defer tls_stream.deinit();
-    setClientSocketTimeouts(fd, session_timeout);
 
-    return try executeHttp1OnWire(.{ .tls = &tls_stream }, host_port, path, query, scope_headers, cert_z == null or key_z == null);
+    const hs_deadline_ms = @min(deadline_ms, (try tryMonotonicMs()) +| 15_000);
+    while (true) {
+        if (cancel_ctx.isCancelled()) return error.Cancelled;
+        const now = try tryMonotonicMs();
+        if (now >= hs_deadline_ms) return error.TlsHandshakeFailed;
+        const slice_ms: c_int = @intCast(@min(hs_deadline_ms - now, 100));
+        switch (tls_stream.stepConnect()) {
+            .connected => break,
+            .want_read => pollSocketEvent(fd, false, slice_ms),
+            .want_write => pollSocketEvent(fd, true, slice_ms),
+            .err => return error.TlsHandshakeFailed,
+        }
+    }
+    try tls_stream.verifyClientHandshake(profile);
+
+    if (cancel_ctx.isCancelled()) return error.Cancelled;
+    if ((try tryMonotonicMs()) >= deadline_ms) return error.ConnectFailed;
+
+    return try executeHttp1OnWireWithToken(
+        .{ .tls = .{ .stream = &tls_stream, .fd = fd } },
+        host_port,
+        path,
+        query,
+        scope_headers,
+        cert_z == null or key_z == null,
+        cancel_ctx,
+        token_source,
+        deadline_ms,
+    );
+}
+
+fn executeForClientScopedWithSnapshot(
+    client: *dagger_client_t,
+    query: []const u8,
+    scope_headers: ?*const ls.WireScopeHeaders,
+    cancel_ctx: CancelCtx,
+    token_source: SessionTokenSource,
+    active_profile_override: ?c_int,
+    scope_deadline_ms: ?u64,
+) ![]u8 {
+    if (cancel_ctx.isCancelled()) return error.Cancelled;
+    if (std.mem.startsWith(u8, client.engine_uri, "http://")) {
+        return executeLoopbackHttp(client.engine_uri, query, scope_headers, cancel_ctx, token_source, scope_deadline_ms);
+    }
+    if (std.mem.startsWith(u8, client.engine_uri, "unix://")) {
+        return executeUnixSocket(client.engine_uri, query, scope_headers, cancel_ctx, token_source, scope_deadline_ms);
+    }
+    if (std.mem.startsWith(u8, client.engine_uri, "tls://") or
+        std.mem.startsWith(u8, client.engine_uri, "https://"))
+    {
+        return executeTlsGraphql(client, query, scope_headers, cancel_ctx, token_source, active_profile_override, scope_deadline_ms);
+    }
+    return error.InvalidUri;
 }
 
 fn executeForClientScoped(
     client: *dagger_client_t,
     query: []const u8,
     scope_headers: ?*const ls.WireScopeHeaders,
+    cancel_ctx: CancelCtx,
+    scope_deadline_ms: ?u64,
 ) ![]u8 {
-    if (std.mem.startsWith(u8, client.engine_uri, "http://")) {
-        return executeLoopbackHttp(client.engine_uri, query, scope_headers);
-    }
-    if (std.mem.startsWith(u8, client.engine_uri, "unix://")) {
-        return executeUnixSocket(client.engine_uri, query, scope_headers);
-    }
-    if (std.mem.startsWith(u8, client.engine_uri, "tls://") or
-        std.mem.startsWith(u8, client.engine_uri, "https://"))
-    {
-        return executeTlsGraphql(client, query, scope_headers);
-    }
-    return error.InvalidUri;
+    return executeForClientScopedWithSnapshot(client, query, scope_headers, cancel_ctx, .env, null, scope_deadline_ms);
 }
 
-fn executeForClient(client: *dagger_client_t, query: []const u8) ![]u8 {
-    return executeForClientScoped(client, query, null);
+fn executeForClientWithSnapshot(
+    client: *dagger_client_t,
+    query: []const u8,
+    cancel: ?*const dagger_cancel_token_t,
+    closing: ?*const std.atomic.Value(bool),
+    token_source: SessionTokenSource,
+    active_profile_override: ?c_int,
+) ![]u8 {
+    return executeForClientScopedWithSnapshot(client, query, null, .{ .token = cancel, .closing = closing }, token_source, active_profile_override, null);
+}
+
+fn executeForClient(
+    client: *dagger_client_t,
+    query: []const u8,
+    cancel: ?*const dagger_cancel_token_t,
+    closing: ?*const std.atomic.Value(bool),
+) ![]u8 {
+    return executeForClientWithSnapshot(client, query, cancel, closing, .env, null);
 }
 
 export fn dagger_abi_version() callconv(.c) u32 {
@@ -852,7 +1884,7 @@ export fn dagger_init(
         setErr(err_out, "dagger_init: options must not be NULL");
         return DAGGER_ERR_INVALID_ARG;
     };
-    if (opts.struct_size != @sizeOf(dagger_init_options_t)) {
+    if (!validateExtensibleStructSize(dagger_init_options_t, opts, opts.struct_size)) {
         setErr(err_out, "dagger_init: struct_size mismatch");
         return DAGGER_ERR_STRUCT_SIZE;
     }
@@ -892,7 +1924,7 @@ export fn dagger_init(
             new_trusted_root = tr_raw;
         }
     }
-    const require_live_fips = build_options.fips_enabled or (builtin.mode != .debug) or opts.require_fips_post;
+    const require_live_fips = build_options.fips_enabled or (!IS_DEBUG_BUILD) or opts.require_fips_post;
     if (require_live_fips) {
         root.cnsa2_crypto.assertFipsPostIfRequired(true) catch {
             if (new_trusted_root) |tr| alloc.free(tr);
@@ -958,13 +1990,13 @@ export fn dagger_client_open(
     client_out.* = null;
 
     g_runtime_mu.lock();
-    const is_ready = g_initialized and (builtin.mode == .debug or g_post_verified);
+    const is_ready = g_initialized and (IS_DEBUG_BUILD or g_post_verified);
     g_runtime_mu.unlock();
     if (!is_ready) {
         setErr(err_out, "dagger_client_open: FIPS POST required");
         return DAGGER_ERR_FIPS_POST_FAILED;
     }
-    if (opts.struct_size != @sizeOf(dagger_client_options_t)) {
+    if (!validateExtensibleStructSize(dagger_client_options_t, opts, opts.struct_size)) {
         setErr(err_out, "dagger_client_open: struct_size mismatch");
         return DAGGER_ERR_STRUCT_SIZE;
     }
@@ -1018,20 +2050,64 @@ export fn dagger_client_open(
     }
 
     var fds: [2]c_int = .{ -1, -1 };
-    if (c.pipe(&fds) != 0) {
-        setErr(err_out, "dagger_client_open: pipe creation failed");
-        return DAGGER_ERR_IO;
-    }
-    if (!setPipeNonBlocking(fds[0]) or !setPipeNonBlocking(fds[1])) {
-        _ = c.close(fds[0]);
-        _ = c.close(fds[1]);
-        setErr(err_out, "dagger_client_open: failed setting wake pipe non-blocking");
-        return DAGGER_ERR_IO;
+    var wait_handle: ?*anyopaque = null;
+    var submit_wake_event: ?*anyopaque = null;
+    if (builtin.os.tag == .windows) {
+        wait_handle = win32.CreateEventW(null, 1, 0, null);
+        if (wait_handle == null) {
+            setErr(err_out, "dagger_client_open: CreateEventW failed for wait_handle");
+            return DAGGER_ERR_IO;
+        }
+        submit_wake_event = win32.CreateEventW(null, 0, 0, null);
+        if (submit_wake_event == null) {
+            _ = win32.CloseHandle(wait_handle);
+            setErr(err_out, "dagger_client_open: CreateEventW failed for submit_wake_event");
+            return DAGGER_ERR_IO;
+        }
+    } else {
+        if (builtin.os.tag == .linux) {
+            const linux_pipe2 = struct {
+                extern "c" fn pipe2(fds: *[2]c_int, flags: c_int) c_int;
+            };
+            const flags: c_int = @intCast(@as(u32, @bitCast(c.O{ .NONBLOCK = true, .CLOEXEC = true })));
+            if (linux_pipe2.pipe2(&fds, flags) != 0) {
+                setErr(err_out, "dagger_client_open: pipe2 creation failed");
+                return DAGGER_ERR_IO;
+            }
+        } else {
+            if (c.pipe(&fds) != 0) {
+                setErr(err_out, "dagger_client_open: pipe creation failed");
+                return DAGGER_ERR_IO;
+            }
+            if (!setFdCloexec(fds[0]) or !setFdCloexec(fds[1])) {
+                _ = c.close(fds[0]);
+                _ = c.close(fds[1]);
+                setErr(err_out, "dagger_client_open: failed setting wake pipe FD_CLOEXEC");
+                return DAGGER_ERR_IO;
+            }
+            if (!setPipeNonBlocking(fds[0]) or !setPipeNonBlocking(fds[1])) {
+                _ = c.close(fds[0]);
+                _ = c.close(fds[1]);
+                setErr(err_out, "dagger_client_open: failed setting wake pipe non-blocking");
+                return DAGGER_ERR_IO;
+            }
+        }
     }
 
+    const cleanupHandles = struct {
+        fn run(rfd: c_int, wfd: c_int, wh: ?*anyopaque, sw: ?*anyopaque) void {
+            if (builtin.os.tag == .windows) {
+                if (wh) |h| _ = win32.CloseHandle(h);
+                if (sw) |h| _ = win32.CloseHandle(h);
+            } else {
+                if (rfd >= 0) _ = c.close(rfd);
+                if (wfd >= 0) _ = c.close(wfd);
+            }
+        }
+    }.run;
+
     const uri_copy = alloc.alloc(u8, uri.len) catch {
-        _ = c.close(fds[0]);
-        _ = c.close(fds[1]);
+        cleanupHandles(fds[0], fds[1], wait_handle, submit_wake_event);
         return DAGGER_ERR_INTERNAL;
     };
     @memcpy(uri_copy, uri);
@@ -1042,8 +2118,7 @@ export fn dagger_client_open(
         if (ca_s.len > 0) {
             ca_copy = alloc.dupe(u8, ca_s) catch {
                 alloc.free(uri_copy);
-                _ = c.close(fds[0]);
-                _ = c.close(fds[1]);
+                cleanupHandles(fds[0], fds[1], wait_handle, submit_wake_event);
                 return DAGGER_ERR_INTERNAL;
             };
         }
@@ -1052,8 +2127,7 @@ export fn dagger_client_open(
     const client = alloc.create(dagger_client_t) catch {
         if (ca_copy) |cc| alloc.free(cc);
         alloc.free(uri_copy);
-        _ = c.close(fds[0]);
-        _ = c.close(fds[1]);
+        cleanupHandles(fds[0], fds[1], wait_handle, submit_wake_event);
         return DAGGER_ERR_INTERNAL;
     };
     client.* = .{
@@ -1061,28 +2135,68 @@ export fn dagger_client_open(
         .ca_pem_path = ca_copy,
         .pipe_read_fd = fds[0],
         .pipe_write_fd = fds[1],
+        .wait_handle = wait_handle,
+        .submit_wake_event = submit_wake_event,
         .next_request_id = 1,
+        .refs = .init(1),
     };
+    g_client_registry_mu.lock();
+    g_client_registry.append(alloc, client) catch {
+        g_client_registry_mu.unlock();
+        releaseClient(client);
+        return DAGGER_ERR_INTERNAL;
+    };
+    g_client_registry_mu.unlock();
     client_out.* = client;
     return DAGGER_OK;
 }
 
 export fn dagger_client_close(client_opt: ?*dagger_client_t) callconv(.c) void {
-    const client = client_opt orelse return;
-    for (client.pending_events.items) |ev| {
-        alloc.free(ev.payload);
+    const raw = client_opt orelse return;
+    const target = @intFromPtr(raw);
+    var found: ?*dagger_client_t = null;
+    g_client_registry_mu.lock();
+    for (g_client_registry.items, 0..) |entry, idx| {
+        if (@intFromPtr(entry) == target) {
+            found = g_client_registry.swapRemove(idx);
+            break;
+        }
     }
-    client.pending_events.deinit(alloc);
-    if (client.pipe_read_fd >= 0) _ = c.close(client.pipe_read_fd);
-    if (client.pipe_write_fd >= 0) _ = c.close(client.pipe_write_fd);
-    if (client.ca_pem_path) |cc| alloc.free(cc);
-    alloc.free(client.engine_uri);
-    alloc.destroy(client);
+    g_client_registry_mu.unlock();
+    const client = found orelse return;
+
+    client.pending_mu.lock();
+    client.closing = true;
+    client.closing_atomic.store(true, .seq_cst);
+    broadcastSubmitWakeLocked(client);
+    _ = signalClientWakeLocked(client);
+    const worker_opt = client.worker_thread;
+    client.worker_thread = null;
+    client.pending_mu.unlock();
+
+    if (worker_opt) |thr| {
+        thr.join();
+    }
+
+    // Queue/event buffers, wake pipes, and Windows HANDLEs are destroyed solely
+    // inside releaseClient once refs drops to 0 so concurrently admitted calls
+    // cannot observe freed descriptors or queues.
+    releaseClient(client);
 }
 
 export fn dagger_client_poll_fd(client_opt: ?*const dagger_client_t) callconv(.c) c_int {
-    const client = client_opt orelse return -1;
+    const client = acquireClient(@constCast(client_opt)) orelse return -1;
+    defer releaseClient(client);
     return client.pipe_read_fd;
+}
+
+export fn dagger_client_wait_handle(client_opt: ?*const dagger_client_t) callconv(.c) ?*anyopaque {
+    const client = acquireClient(@constCast(client_opt)) orelse return null;
+    defer releaseClient(client);
+    if (builtin.os.tag == .windows) {
+        return client.wait_handle;
+    }
+    return null;
 }
 
 export fn dagger_client_drain_events(
@@ -1093,10 +2207,11 @@ export fn dagger_client_drain_events(
     err_out: ?*?*dagger_error_t,
 ) callconv(.c) c_int {
     clearErr(err_out);
-    const client = client_opt orelse {
-        setErr(err_out, "dagger_client_drain_events: NULL client");
+    const client = acquireClient(client_opt) orelse {
+        setErr(err_out, "dagger_client_drain_events: NULL or closed client");
         return DAGGER_ERR_INVALID_ARG;
     };
+    defer releaseClient(client);
     const events_out = events_out_opt orelse {
         setErr(err_out, "dagger_client_drain_events: NULL events_out");
         return DAGGER_ERR_INVALID_ARG;
@@ -1113,33 +2228,40 @@ export fn dagger_client_drain_events(
 
     client.pending_mu.lock();
     defer client.pending_mu.unlock();
+    const to_drain = @min(max_events, client.pending_events.items.len);
+    if (to_drain == 0) {
+        if (!client.closing) {
+            resetClientWakeLocked(client);
+        }
+        return DAGGER_OK;
+    }
     var drained: usize = 0;
-    while (drained < max_events and client.pending_events.items.len > 0) {
-        const next = client.pending_events.items[0];
-        var payload_bytes = allocBytes(next.payload) catch {
+    while (drained < to_drain) : (drained += 1) {
+        const next = client.pending_events.items[drained];
+        const payload_bytes = allocBytes(next.payload) catch {
+            var idx: usize = 0;
+            while (idx < drained) : (idx += 1) {
+                dagger_bytes_free(&events_out[idx].payload);
+            }
+            count_out.* = 0;
             setErr(err_out, "dagger_client_drain_events: out of memory");
             return DAGGER_ERR_INTERNAL;
         };
-        var wake: [1]u8 = .{0};
-        const r_rc = blk: while (true) {
-            const n = c.read(client.pipe_read_fd, &wake, 1);
-            if (n < 0 and std.posix.errno(n) == .INTR) continue;
-            break :blk n;
-        };
-        if (r_rc != 1) {
-            dagger_bytes_free(&payload_bytes);
-            setErr(err_out, "dagger_client_drain_events: read pipe failed");
-            return DAGGER_ERR_IO;
-        }
-        const ev = client.pending_events.orderedRemove(0);
-        alloc.free(ev.payload);
         events_out[drained] = .{
-            .request_id = ev.request_id,
-            .status = ev.status,
+            .request_id = next.request_id,
+            .status = next.status,
             .payload = payload_bytes,
         };
-        drained += 1;
-        count_out.* = drained;
+    }
+    var rm_idx: usize = 0;
+    while (rm_idx < to_drain) : (rm_idx += 1) {
+        const ev = client.pending_events.orderedRemove(0);
+        client.pending_event_bytes -|= ev.payload.len;
+        freeOwnedSlice(ev.payload);
+    }
+    count_out.* = to_drain;
+    if (client.pending_events.items.len == 0 and !client.closing) {
+        resetClientWakeLocked(client);
     }
     return DAGGER_OK;
 }
@@ -1151,10 +2273,11 @@ export fn dagger_client_set_secret(
     err_out: ?*?*dagger_error_t,
 ) callconv(.c) c_int {
     clearErr(err_out);
-    const client = client_opt orelse {
-        setErr(err_out, "dagger_client_set_secret: NULL client");
+    const client = acquireClient(client_opt) orelse {
+        setErr(err_out, "dagger_client_set_secret: NULL or closed client");
         return DAGGER_ERR_INVALID_ARG;
     };
+    defer releaseClient(client);
     const opts = opts_opt orelse {
         setErr(err_out, "dagger_client_set_secret: NULL opts");
         return DAGGER_ERR_INVALID_ARG;
@@ -1165,7 +2288,7 @@ export fn dagger_client_set_secret(
     };
     handle_out.* = null;
 
-    if (opts.struct_size != @sizeOf(dagger_secret_options_t)) {
+    if (!validateExtensibleStructSize(dagger_secret_options_t, opts, opts.struct_size)) {
         setErr(err_out, "dagger_client_set_secret: struct_size mismatch");
         return DAGGER_ERR_STRUCT_SIZE;
     }
@@ -1204,7 +2327,13 @@ export fn dagger_client_set_secret(
     const h = alloc.create(dagger_handle_t) catch return DAGGER_ERR_INTERNAL;
     client.pending_mu.lock();
     const id = client.next_request_id;
-    client.next_request_id += 1;
+    const next_id = std.math.add(u64, id, 1) catch {
+        client.pending_mu.unlock();
+        alloc.destroy(h);
+        setErr(err_out, "dagger_client_set_secret: request ID exhausted");
+        return DAGGER_ERR_INTERNAL;
+    };
+    client.next_request_id = next_id;
     client.pending_mu.unlock();
     h.* = .{ .id = id };
     handle_out.* = h;
@@ -1358,19 +2487,32 @@ export fn dagger_execute_graphql(
     err_out: ?*?*dagger_error_t,
 ) callconv(.c) c_int {
     clearErr(err_out);
-    const client = client_opt orelse return DAGGER_ERR_INVALID_ARG;
+    const client = acquireClient(client_opt) orelse return DAGGER_ERR_INVALID_ARG;
+    defer releaseClient(client);
     const q_ptr = query_ptr orelse return DAGGER_ERR_INVALID_ARG;
     const resp_out = response_out_opt orelse return DAGGER_ERR_INVALID_ARG;
-    if (query_len == 0) return DAGGER_ERR_INVALID_ARG;
+    if (query_len == 0 or query_len > MAX_GRAPHQL_QUERY_BYTES) return DAGGER_ERR_INVALID_ARG;
+    if (!std.unicode.utf8ValidateSlice(q_ptr[0..query_len])) return DAGGER_ERR_INVALID_ARG;
 
-    if (cancel_opt) |tok| {
-        if (tok.cancelled.load(.seq_cst)) {
+    var tok_opt: ?*dagger_cancel_token_t = null;
+    if (cancel_opt != null) {
+        tok_opt = acquireCancelToken(cancel_opt) orelse {
+            setErr(err_out, "dagger_execute_graphql: unknown or freed cancel token");
+            return DAGGER_ERR_INVALID_ARG;
+        };
+    }
+    defer if (tok_opt) |tok| releaseCancelToken(tok);
+
+    if (isCancelledOrClosing(tok_opt, &client.closing_atomic)) {
+        setErr(err_out, "dagger_execute_graphql: cancelled");
+        return DAGGER_ERR_CANCELLED;
+    }
+
+    const payload = executeForClient(client, q_ptr[0..query_len], tok_opt, &client.closing_atomic) catch |err| {
+        if (err == error.Cancelled or isCancelledOrClosing(tok_opt, &client.closing_atomic)) {
             setErr(err_out, "dagger_execute_graphql: cancelled");
             return DAGGER_ERR_CANCELLED;
         }
-    }
-
-    const payload = executeForClient(client, q_ptr[0..query_len]) catch |err| {
         if (err == error.CryptoPolicyViolation or err == error.MissingSessionToken) {
             setErr(err_out, "dagger_execute_graphql: crypto policy violation");
             return DAGGER_ERR_CRYPTO_POLICY_VIOLATION;
@@ -1383,6 +2525,10 @@ export fn dagger_execute_graphql(
         return DAGGER_ERR_IO;
     };
     defer alloc.free(payload);
+    if (isCancelledOrClosing(tok_opt, &client.closing_atomic)) {
+        setErr(err_out, "dagger_execute_graphql: cancelled");
+        return DAGGER_ERR_CANCELLED;
+    }
     resp_out.* = allocBytes(payload) catch return DAGGER_ERR_INTERNAL;
     return DAGGER_OK;
 }
@@ -1398,17 +2544,26 @@ export fn dagger_eval_async(
     err_out: ?*?*dagger_error_t,
 ) callconv(.c) c_int {
     clearErr(err_out);
-    const client = client_opt orelse return DAGGER_ERR_INVALID_ARG;
+    const client = acquireClient(client_opt) orelse return DAGGER_ERR_INVALID_ARG;
+    defer releaseClient(client);
     const q_ptr = query_ptr orelse return DAGGER_ERR_INVALID_ARG;
-    if (query_len == 0) return DAGGER_ERR_INVALID_ARG;
+    if (query_len == 0 or query_len > MAX_GRAPHQL_QUERY_BYTES) return DAGGER_ERR_INVALID_ARG;
+    if (!std.unicode.utf8ValidateSlice(q_ptr[0..query_len])) return DAGGER_ERR_INVALID_ARG;
 
-    if (cancel_opt) |tok| {
-        if (tok.cancelled.load(.seq_cst)) {
-            if (on_complete) |cb| {
-                cb(userdata, DAGGER_ERR_CANCELLED, .{ .data = null, .len = 0 }, null);
-            }
-            return DAGGER_ERR_CANCELLED;
+    var tok_opt: ?*dagger_cancel_token_t = null;
+    if (cancel_opt != null) {
+        tok_opt = acquireCancelToken(cancel_opt) orelse {
+            setErr(err_out, "dagger_eval_async: unknown or freed cancel token");
+            return DAGGER_ERR_INVALID_ARG;
+        };
+    }
+    defer if (tok_opt) |tok| releaseCancelToken(tok);
+
+    if (isCancelledOrClosing(tok_opt, &client.closing_atomic)) {
+        if (on_complete) |cb| {
+            cb(userdata, DAGGER_ERR_CANCELLED, .{ .data = null, .len = 0 }, null);
         }
+        return DAGGER_ERR_CANCELLED;
     }
 
     if (on_log) |log_cb| {
@@ -1416,8 +2571,10 @@ export fn dagger_eval_async(
         log_cb(userdata, msg.ptr, msg.len);
     }
 
-    const payload = executeForClient(client, q_ptr[0..query_len]) catch |err| {
-        const rc: c_int = if (err == error.CryptoPolicyViolation or err == error.MissingSessionToken)
+    const payload = executeForClient(client, q_ptr[0..query_len], tok_opt, &client.closing_atomic) catch |err| {
+        const rc: c_int = if (err == error.Cancelled or isCancelledOrClosing(tok_opt, &client.closing_atomic))
+            DAGGER_ERR_CANCELLED
+        else if (err == error.CryptoPolicyViolation or err == error.MissingSessionToken)
             DAGGER_ERR_CRYPTO_POLICY_VIOLATION
         else if (err == error.InvalidUri)
             DAGGER_ERR_INVALID_ARG
@@ -1430,6 +2587,14 @@ export fn dagger_eval_async(
         return rc;
     };
 
+    if (isCancelledOrClosing(tok_opt, &client.closing_atomic)) {
+        alloc.free(payload);
+        if (on_complete) |cb| {
+            cb(userdata, DAGGER_ERR_CANCELLED, .{ .data = null, .len = 0 }, null);
+        }
+        return DAGGER_ERR_CANCELLED;
+    }
+
     const cb_payload: ?[]u8 = if (on_complete != null)
         alloc.dupe(u8, payload) catch {
             alloc.free(payload);
@@ -1439,42 +2604,27 @@ export fn dagger_eval_async(
         null;
     defer if (cb_payload) |cp| alloc.free(cp);
 
-    const write_ok = blk: {
+    const req_result: c_int = blk: {
         client.pending_mu.lock();
         defer client.pending_mu.unlock();
         const req_id = client.next_request_id;
-        client.next_request_id += 1;
-
-        if (client.pending_events.items.len >= MAX_PENDING_EVENTS) {
-            const evicted = client.pending_events.orderedRemove(0);
-            alloc.free(evicted.payload);
-            drainOneWakeByteNonBlocking(client.pipe_read_fd);
-        }
-        client.pending_events.append(alloc, .{
-            .request_id = req_id,
-            .status = DAGGER_OK,
-            .payload = payload,
-        }) catch {
+        const next_id = std.math.add(u64, req_id, 1) catch {
             alloc.free(payload);
-            return DAGGER_ERR_INTERNAL;
+            break :blk DAGGER_ERR_INTERNAL;
         };
-
-        const wake: [1]u8 = .{1};
-        const w_rc = wblk: while (true) {
-            const n = c.write(client.pipe_write_fd, &wake, 1);
-            if (n < 0 and std.posix.errno(n) == .INTR) continue;
-            break :wblk n;
-        };
-        if (w_rc != 1) {
-            if (client.pending_events.pop()) |pushed| {
-                alloc.free(pushed.payload);
-            }
-            break :blk false;
+        client.next_request_id = next_id;
+        if (!enqueuePendingEventLocked(client, req_id, DAGGER_OK, payload)) {
+            client.next_request_id = req_id;
+            break :blk DAGGER_ERR_IO;
         }
-        break :blk true;
+        break :blk DAGGER_OK;
     };
 
-    if (!write_ok) {
+    if (req_result == DAGGER_ERR_INTERNAL) {
+        setErr(err_out, "dagger_eval_async: request ID exhausted");
+        return DAGGER_ERR_INTERNAL;
+    }
+    if (req_result != DAGGER_OK) {
         setErr(err_out, "dagger_eval_async: failed signaling poll fd");
         return DAGGER_ERR_IO;
     }
@@ -1487,6 +2637,190 @@ export fn dagger_eval_async(
     return DAGGER_OK;
 }
 
+export fn dagger_eval_submit(
+    client_opt: ?*dagger_client_t,
+    query_ptr: ?[*]const u8,
+    query_len: usize,
+    cancel_opt: ?*const dagger_cancel_token_t,
+    request_id_out_opt: ?*u64,
+    err_out: ?*?*dagger_error_t,
+) callconv(.c) c_int {
+    clearErr(err_out);
+    if (request_id_out_opt) |ro| {
+        ro.* = 0;
+    }
+    const client = acquireClient(client_opt) orelse {
+        setErr(err_out, "dagger_eval_submit: NULL or closed client");
+        return DAGGER_ERR_INVALID_ARG;
+    };
+    defer releaseClient(client);
+    const q_ptr = query_ptr orelse {
+        setErr(err_out, "dagger_eval_submit: NULL query");
+        return DAGGER_ERR_INVALID_ARG;
+    };
+    const req_out = request_id_out_opt orelse {
+        setErr(err_out, "dagger_eval_submit: NULL request_id_out");
+        return DAGGER_ERR_INVALID_ARG;
+    };
+    if (query_len == 0 or query_len > MAX_GRAPHQL_QUERY_BYTES) {
+        setErr(err_out, "dagger_eval_submit: invalid query_len");
+        return DAGGER_ERR_INVALID_ARG;
+    }
+    if (!std.unicode.utf8ValidateSlice(q_ptr[0..query_len])) {
+        setErr(err_out, "dagger_eval_submit: query must be valid UTF-8");
+        return DAGGER_ERR_INVALID_ARG;
+    }
+
+    var tok_opt: ?*dagger_cancel_token_t = null;
+    if (cancel_opt != null) {
+        tok_opt = acquireCancelToken(cancel_opt) orelse {
+            setErr(err_out, "dagger_eval_submit: unknown or freed cancel token");
+            return DAGGER_ERR_INVALID_ARG;
+        };
+    }
+
+    // Check closing, capacity, and request ID BEFORE allocating q_copy, and
+    // atomically reserve queued_submit_bytes under pending_mu so concurrent
+    // callers cannot overshoot MAX_QUEUED_SUBMIT_QUERY_BYTES during allocation.
+    client.pending_mu.lock();
+    if (client.closing) {
+        client.pending_mu.unlock();
+        if (tok_opt) |tok| releaseCancelToken(tok);
+        setErr(err_out, "dagger_eval_submit: client is closing");
+        return DAGGER_ERR_IO;
+    }
+    const total_reserved = client.pending_events.items.len +| client.submit_queue.items.len +| client.in_flight_submits;
+    if (client.submit_queue.items.len >= MAX_PENDING_SUBMITS or total_reserved >= MAX_PENDING_EVENTS) {
+        client.pending_mu.unlock();
+        if (tok_opt) |tok| releaseCancelToken(tok);
+        setErr(err_out, "dagger_eval_submit: pending event capacity exhausted");
+        return DAGGER_ERR_IO;
+    }
+    const next_bytes_pre = std.math.add(usize, client.queued_submit_bytes, query_len) catch {
+        client.pending_mu.unlock();
+        if (tok_opt) |tok| releaseCancelToken(tok);
+        setErr(err_out, "dagger_eval_submit: queued submit byte limit exceeded");
+        return DAGGER_ERR_IO;
+    };
+    if (next_bytes_pre > MAX_QUEUED_SUBMIT_QUERY_BYTES) {
+        client.pending_mu.unlock();
+        if (tok_opt) |tok| releaseCancelToken(tok);
+        setErr(err_out, "dagger_eval_submit: queued submit byte limit exceeded");
+        return DAGGER_ERR_IO;
+    }
+    _ = std.math.add(u64, client.next_request_id, 1) catch {
+        client.pending_mu.unlock();
+        if (tok_opt) |tok| releaseCancelToken(tok);
+        setErr(err_out, "dagger_eval_submit: request ID exhausted");
+        return DAGGER_ERR_INTERNAL;
+    };
+    client.queued_submit_bytes = next_bytes_pre;
+    client.pending_mu.unlock();
+
+    var reserved_bytes = true;
+    defer if (reserved_bytes) {
+        client.pending_mu.lock();
+        client.queued_submit_bytes -|= query_len;
+        client.pending_mu.unlock();
+    };
+
+    const q_copy = alloc.dupe(u8, q_ptr[0..query_len]) catch {
+        if (tok_opt) |tok| releaseCancelToken(tok);
+        setErr(err_out, "dagger_eval_submit: out of memory");
+        return DAGGER_ERR_INTERNAL;
+    };
+
+    // Snapshot session token and active crypto profile at admission time (H-04).
+    const session_token_copy: ?[]u8 = if (c.getenv("DAGGER_SESSION_TOKEN")) |tp| blk: {
+        const trimmed = std.mem.trim(u8, std.mem.span(tp), " \t\r\n");
+        if (trimmed.len == 0) break :blk null;
+        break :blk alloc.dupe(u8, trimmed) catch {
+            alloc.free(q_copy);
+            if (tok_opt) |tok| releaseCancelToken(tok);
+            setErr(err_out, "dagger_eval_submit: out of memory");
+            return DAGGER_ERR_INTERNAL;
+        };
+    } else null;
+
+    g_runtime_mu.lock();
+    const active_profile_snapshot = g_active_profile;
+    g_runtime_mu.unlock();
+
+    client.pending_mu.lock();
+    if (client.closing) {
+        client.pending_mu.unlock();
+        alloc.free(q_copy);
+        freeSessionToken(session_token_copy);
+        if (tok_opt) |tok| releaseCancelToken(tok);
+        setErr(err_out, "dagger_eval_submit: client is closing");
+        return DAGGER_ERR_IO;
+    }
+    const total_reserved_2 = client.pending_events.items.len +| client.submit_queue.items.len +| client.in_flight_submits;
+    if (client.submit_queue.items.len >= MAX_PENDING_SUBMITS or total_reserved_2 >= MAX_PENDING_EVENTS) {
+        client.pending_mu.unlock();
+        alloc.free(q_copy);
+        freeSessionToken(session_token_copy);
+        if (tok_opt) |tok| releaseCancelToken(tok);
+        setErr(err_out, "dagger_eval_submit: pending event capacity exhausted");
+        return DAGGER_ERR_IO;
+    }
+    const req_id = client.next_request_id;
+    const next_id = std.math.add(u64, req_id, 1) catch {
+        client.pending_mu.unlock();
+        alloc.free(q_copy);
+        freeSessionToken(session_token_copy);
+        if (tok_opt) |tok| releaseCancelToken(tok);
+        setErr(err_out, "dagger_eval_submit: request ID exhausted");
+        return DAGGER_ERR_INTERNAL;
+    };
+    // Reserve a slot in pending_events BEFORE accepting the submission (H-03).
+    const needed = total_reserved_2 +| 1;
+    client.pending_events.ensureTotalCapacity(alloc, needed) catch {
+        client.pending_mu.unlock();
+        alloc.free(q_copy);
+        freeSessionToken(session_token_copy);
+        if (tok_opt) |tok| releaseCancelToken(tok);
+        setErr(err_out, "dagger_eval_submit: out of memory reserving pending event slot");
+        return DAGGER_ERR_INTERNAL;
+    };
+    client.next_request_id = next_id;
+    client.submit_queue.append(alloc, .{
+        .request_id = req_id,
+        .query = q_copy,
+        .cancel = tok_opt,
+        .session_token = session_token_copy,
+        .active_profile = active_profile_snapshot,
+    }) catch {
+        client.next_request_id = req_id;
+        client.pending_mu.unlock();
+        alloc.free(q_copy);
+        freeSessionToken(session_token_copy);
+        if (tok_opt) |tok| releaseCancelToken(tok);
+        return DAGGER_ERR_INTERNAL;
+    };
+    reserved_bytes = false;
+    if (client.worker_thread == null) {
+        const thr = std.Thread.spawn(.{}, submitWorkerLoop, .{client}) catch {
+            if (client.submit_queue.pop()) |job| {
+                client.queued_submit_bytes -|= job.query.len;
+                alloc.free(job.query);
+                freeSessionToken(job.session_token);
+                if (job.cancel) |tok| releaseCancelToken(tok);
+            }
+            client.next_request_id = req_id;
+            client.pending_mu.unlock();
+            setErr(err_out, "dagger_eval_submit: failed spawning worker thread");
+            return DAGGER_ERR_IO;
+        };
+        client.worker_thread = thr;
+    }
+    signalSubmitWakeLocked(client);
+    client.pending_mu.unlock();
+
+    req_out.* = req_id;
+    return DAGGER_OK;
+}
+
 export fn dagger_cancel_token_new(
     token_out_opt: ?*?*dagger_cancel_token_t,
     err_out: ?*?*dagger_error_t,
@@ -1494,19 +2828,42 @@ export fn dagger_cancel_token_new(
     clearErr(err_out);
     const out = token_out_opt orelse return DAGGER_ERR_INVALID_ARG;
     const tok = alloc.create(dagger_cancel_token_t) catch return DAGGER_ERR_INTERNAL;
-    tok.* = .{ .cancelled = std.atomic.Value(bool).init(false) };
+    tok.* = .{
+        .cancelled = std.atomic.Value(bool).init(false),
+        .refs = std.atomic.Value(usize).init(1),
+    };
+    g_cancel_registry_mu.lock();
+    g_cancel_registry.append(alloc, tok) catch {
+        g_cancel_registry_mu.unlock();
+        alloc.destroy(tok);
+        return DAGGER_ERR_INTERNAL;
+    };
+    g_cancel_registry_mu.unlock();
     out.* = tok;
     return DAGGER_OK;
 }
 
 export fn dagger_cancel_token_cancel(token_opt: ?*dagger_cancel_token_t) callconv(.c) void {
-    const tok = token_opt orelse return;
+    const tok = acquireCancelToken(token_opt) orelse return;
+    defer releaseCancelToken(tok);
     tok.cancelled.store(true, .seq_cst);
 }
 
 export fn dagger_cancel_token_free(token_opt: ?*dagger_cancel_token_t) callconv(.c) void {
-    const tok = token_opt orelse return;
-    alloc.destroy(tok);
+    const raw = token_opt orelse return;
+    const target = @intFromPtr(raw);
+    var found: ?*dagger_cancel_token_t = null;
+    g_cancel_registry_mu.lock();
+    for (g_cancel_registry.items, 0..) |entry, idx| {
+        if (@intFromPtr(entry) == target) {
+            found = g_cancel_registry.swapRemove(idx);
+            break;
+        }
+    }
+    g_cancel_registry_mu.unlock();
+    if (found) |tok| {
+        releaseCancelToken(tok);
+    }
 }
 
 export fn dagger_verify_artifact(
@@ -1515,9 +2872,10 @@ export fn dagger_verify_artifact(
     err_out: ?*?*dagger_error_t,
 ) callconv(.c) c_int {
     clearErr(err_out);
-    if (client_opt == null) return DAGGER_ERR_INVALID_ARG;
+    const client = acquireClient(client_opt) orelse return DAGGER_ERR_INVALID_ARG;
+    defer releaseClient(client);
     const opts = opts_opt orelse return DAGGER_ERR_INVALID_ARG;
-    if (opts.struct_size != @sizeOf(dagger_verify_options_t)) return DAGGER_ERR_STRUCT_SIZE;
+    if (!validateExtensibleStructSize(dagger_verify_options_t, opts, opts.struct_size)) return DAGGER_ERR_STRUCT_SIZE;
     if (opts.flags != 0) return DAGGER_ERR_UNKNOWN_FLAGS;
     if (!opts.require_offline) {
         setErr(err_out, "dagger_verify_artifact: online TUF resolution is forbidden");
@@ -1605,7 +2963,7 @@ export fn dagger_scope_boot(
         so.* = null;
     }
     g_runtime_mu.lock();
-    const is_ready = g_initialized and (builtin.mode == .debug or g_post_verified);
+    const is_ready = g_initialized and (IS_DEBUG_BUILD or g_post_verified);
     g_runtime_mu.unlock();
     if (!is_ready) {
         setErr(err_out, "dagger_scope_boot: FIPS POST required before booting scope");
@@ -1619,7 +2977,7 @@ export fn dagger_scope_boot(
         setErr(err_out, "dagger_scope_boot: NULL scope_out");
         return DAGGER_ERR_INVALID_ARG;
     };
-    if (opts.struct_size != @sizeOf(ls.dagger_scope_options_t)) {
+    if (!validateExtensibleStructSize(ls.dagger_scope_options_t, opts, opts.struct_size)) {
         setErr(err_out, "dagger_scope_boot: struct_size mismatch");
         return DAGGER_ERR_STRUCT_SIZE;
     }
@@ -1721,6 +3079,14 @@ export fn dagger_scope_boot(
             return DAGGER_ERR_INTERNAL;
         };
     }
+    registerScope(node) catch {
+        if (receipt_json_out_opt) |ro| {
+            dagger_bytes_free(ro);
+        }
+        node.release();
+        setErr(err_out, "dagger_scope_boot: failed registering scope");
+        return DAGGER_ERR_INTERNAL;
+    };
     scope_out.* = node;
     return DAGGER_OK;
 }
@@ -1735,10 +3101,11 @@ export fn dagger_scope_derive(
     if (child_out_opt) |co| {
         co.* = null;
     }
-    const parent = parent_opt orelse {
-        setErr(err_out, "dagger_scope_derive: NULL parent");
+    const parent = acquireScope(parent_opt) orelse {
+        setErr(err_out, "dagger_scope_derive: NULL or unknown parent");
         return DAGGER_ERR_INVALID_ARG;
     };
+    defer releaseScope(parent);
     const opts = opts_opt orelse {
         setErr(err_out, "dagger_scope_derive: NULL opts");
         return DAGGER_ERR_INVALID_ARG;
@@ -1747,7 +3114,7 @@ export fn dagger_scope_derive(
         setErr(err_out, "dagger_scope_derive: NULL child_out");
         return DAGGER_ERR_INVALID_ARG;
     };
-    if (opts.struct_size != @sizeOf(ls.dagger_scope_derive_options_t)) {
+    if (!validateExtensibleStructSize(ls.dagger_scope_derive_options_t, opts, opts.struct_size)) {
         setErr(err_out, "dagger_scope_derive: struct_size mismatch");
         return DAGGER_ERR_STRUCT_SIZE;
     }
@@ -1775,8 +3142,21 @@ export fn dagger_scope_derive(
     }
     g_scope_mu.lock();
     defer g_scope_mu.unlock();
+    g_scope_registry_mu.lock();
+    g_scope_registry.ensureUnusedCapacity(alloc, 1) catch {
+        g_scope_registry_mu.unlock();
+        setErr(err_out, "dagger_scope_derive: failed reserving scope registry slot");
+        return DAGGER_ERR_INTERNAL;
+    };
+    g_scope_registry_mu.unlock();
     switch (ls.deriveScope(parent, opts, cid, curn)) {
         .ok => |child| {
+            registerScope(child) catch {
+                child.cancel(ls.CAUSE_REVOKED, ls.LEVEL_HARD);
+                child.release();
+                setErr(err_out, "dagger_scope_derive: failed registering child scope");
+                return DAGGER_ERR_INTERNAL;
+            };
             child_out.* = child;
             return DAGGER_OK;
         },
@@ -1796,10 +3176,11 @@ export fn dagger_scope_cancel(
 ) callconv(.c) c_int {
     _ = detail_opt;
     clearErr(err_out);
-    const scope = scope_opt orelse {
-        setErr(err_out, "dagger_scope_cancel: NULL scope");
+    const scope = acquireScope(scope_opt) orelse {
+        setErr(err_out, "dagger_scope_cancel: NULL or unknown scope");
         return DAGGER_ERR_INVALID_ARG;
     };
+    defer releaseScope(scope);
     if (cause < 1 or cause > ls.CAUSE_QUARANTINE) {
         setErr(err_out, "dagger_scope_cancel: invalid cancel cause");
         return DAGGER_ERR_INVALID_ARG;
@@ -1821,10 +3202,11 @@ export fn dagger_scope_heartbeat(
     err_out: ?*?*dagger_error_t,
 ) callconv(.c) c_int {
     clearErr(err_out);
-    const scope = scope_opt orelse {
-        setErr(err_out, "dagger_scope_heartbeat: NULL scope");
+    const scope = acquireScope(scope_opt) orelse {
+        setErr(err_out, "dagger_scope_heartbeat: NULL or unknown scope");
         return DAGGER_ERR_INVALID_ARG;
     };
+    defer releaseScope(scope);
     g_scope_mu.lock();
     defer g_scope_mu.unlock();
     scope.recordHeartbeat(acked, remote_revoked);
@@ -1837,10 +3219,11 @@ export fn dagger_scope_status(
     err_out: ?*?*dagger_error_t,
 ) callconv(.c) c_int {
     clearErr(err_out);
-    const scope = scope_opt orelse {
-        setErr(err_out, "dagger_scope_status: NULL scope");
+    const scope = acquireScope(scope_opt) orelse {
+        setErr(err_out, "dagger_scope_status: NULL or unknown scope");
         return DAGGER_ERR_INVALID_ARG;
     };
+    defer releaseScope(scope);
     const out = status_out_opt orelse {
         setErr(err_out, "dagger_scope_status: NULL status_out");
         return DAGGER_ERR_INVALID_ARG;
@@ -1857,10 +3240,11 @@ export fn dagger_scope_export_observability(
     err_out: ?*?*dagger_error_t,
 ) callconv(.c) c_int {
     clearErr(err_out);
-    const scope = scope_opt orelse {
-        setErr(err_out, "dagger_scope_export_observability: NULL scope");
+    const scope = acquireScope(scope_opt) orelse {
+        setErr(err_out, "dagger_scope_export_observability: NULL or unknown scope");
         return DAGGER_ERR_INVALID_ARG;
     };
+    defer releaseScope(scope);
     const out = json_out_opt orelse {
         setErr(err_out, "dagger_scope_export_observability: NULL json_out");
         return DAGGER_ERR_INVALID_ARG;
@@ -1891,14 +3275,21 @@ export fn dagger_execute_graphql_scoped(
     if (cancel_receipt_out_opt) |co| {
         co.* = .{ .data = null, .len = 0 };
     }
-    const client = client_opt orelse return DAGGER_ERR_INVALID_ARG;
-    const scope = scope_opt orelse return DAGGER_ERR_INVALID_ARG;
+    const client = acquireClient(client_opt) orelse return DAGGER_ERR_INVALID_ARG;
+    defer releaseClient(client);
+    const scope = acquireScope(scope_opt) orelse return DAGGER_ERR_INVALID_ARG;
+    defer releaseScope(scope);
     const q_ptr = query_ptr orelse return DAGGER_ERR_INVALID_ARG;
     const resp_out = response_out_opt orelse return DAGGER_ERR_INVALID_ARG;
-    if (query_len == 0) return DAGGER_ERR_INVALID_ARG;
+    if (query_len == 0 or query_len > MAX_GRAPHQL_QUERY_BYTES) return DAGGER_ERR_INVALID_ARG;
+    if (!std.unicode.utf8ValidateSlice(q_ptr[0..query_len])) return DAGGER_ERR_INVALID_ARG;
+    const op_digest = root.sha384Hex(q_ptr[0..query_len]);
 
     const ScopePrep = union(enum) {
-        proceed: ls.WireScopeHeaders,
+        proceed: struct {
+            wire: ls.WireScopeHeaders,
+            deadline_ms: u64,
+        },
         cancelled,
         receipt_err,
         internal_err,
@@ -1910,30 +3301,20 @@ export fn dagger_execute_graphql_scoped(
             if (!scope.cancelled) {
                 scope.cancel(ls.CAUSE_DEADLINE, ls.LEVEL_HARD);
             }
-            var receipt_failed = false;
-            if (cancel_receipt_out_opt) |co| {
-                if (scope.emitSignedReceiptJson(alloc, "cancelled_action", "cancelled")) |j| {
-                    defer alloc.free(j);
-                    if (allocBytes(j)) |bytes| {
-                        co.* = bytes;
-                    } else |_| {
-                        receipt_failed = true;
-                    }
-                } else |_| {
-                    receipt_failed = true;
-                }
-            }
+            const receipt_ok = emitScopeCancelReceiptLocked(scope, &op_digest, cancel_receipt_out_opt);
             scope.recordActionEvent(false);
-            if (receipt_failed) {
+            if (!receipt_ok) {
                 break :blk .receipt_err;
             }
             break :blk .cancelled;
         }
+        const now_mono = tryMonotonicMs() catch break :blk .internal_err;
+        const scope_deadline_ms = now_mono +| scope.remainingMs();
         const wh = scope.buildWireHeaders(alloc) catch break :blk .internal_err;
-        break :blk .{ .proceed = wh };
+        break :blk .{ .proceed = .{ .wire = wh, .deadline_ms = scope_deadline_ms } };
     };
     var wire = switch (prep) {
-        .proceed => |wh| wh,
+        .proceed => |p| p.wire,
         .cancelled => {
             setErr(err_out, "dagger_execute_graphql_scoped: scope cancelled");
             return DAGGER_ERR_CANCELLED;
@@ -1944,12 +3325,36 @@ export fn dagger_execute_graphql_scoped(
         },
         .internal_err => return DAGGER_ERR_INTERNAL,
     };
+    const scope_deadline_ms = prep.proceed.deadline_ms;
     defer wire.deinit(alloc);
 
-    const payload = executeForClientScoped(client, q_ptr[0..query_len], &wire) catch |err| {
+    const scope_cancel_ctx: CancelCtx = .{
+        .closing = &client.closing_atomic,
+        .scope_cancelled = &scope.cancelled_atomic,
+    };
+    const payload = executeForClientScoped(client, q_ptr[0..query_len], &wire, scope_cancel_ctx, scope_deadline_ms) catch |err| {
         g_scope_mu.lock();
+        const now_err_opt: ?u64 = tryMonotonicMs() catch null;
+        const expired = if (now_err_opt) |n| n >= scope_deadline_ms else true;
+        const is_cancel_or_expired = err == error.Cancelled or scope.cancelled or expired;
+        var receipt_ok = true;
+        if (is_cancel_or_expired) {
+            if (!scope.cancelled) {
+                const cause = if (expired) ls.CAUSE_DEADLINE else ls.CAUSE_SHUTDOWN;
+                scope.cancel(cause, ls.LEVEL_HARD);
+            }
+            receipt_ok = emitScopeCancelReceiptLocked(scope, &op_digest, cancel_receipt_out_opt);
+        }
         scope.recordActionEvent(false);
         g_scope_mu.unlock();
+        if (is_cancel_or_expired and !receipt_ok) {
+            setErr(err_out, "dagger_execute_graphql_scoped: failed emitting cancellation receipt");
+            return DAGGER_ERR_INTERNAL;
+        }
+        if (is_cancel_or_expired) {
+            setErr(err_out, "dagger_execute_graphql_scoped: cancelled");
+            return DAGGER_ERR_CANCELLED;
+        }
         if (err == error.CryptoPolicyViolation or err == error.MissingSessionToken) {
             setErr(err_out, "dagger_execute_graphql_scoped: crypto policy violation");
             return DAGGER_ERR_CRYPTO_POLICY_VIOLATION;
@@ -1963,6 +3368,22 @@ export fn dagger_execute_graphql_scoped(
     };
     defer alloc.free(payload);
     g_scope_mu.lock();
+    const now_done_opt: ?u64 = tryMonotonicMs() catch null;
+    const done_expired = if (now_done_opt) |n| n >= scope_deadline_ms else true;
+    if (scope.cancelled or done_expired) {
+        if (!scope.cancelled and done_expired) {
+            scope.cancel(ls.CAUSE_DEADLINE, ls.LEVEL_HARD);
+        }
+        const receipt_ok = emitScopeCancelReceiptLocked(scope, &op_digest, cancel_receipt_out_opt);
+        scope.recordActionEvent(false);
+        g_scope_mu.unlock();
+        if (!receipt_ok) {
+            setErr(err_out, "dagger_execute_graphql_scoped: failed emitting cancellation receipt");
+            return DAGGER_ERR_INTERNAL;
+        }
+        setErr(err_out, "dagger_execute_graphql_scoped: scope cancelled or expired");
+        return DAGGER_ERR_CANCELLED;
+    }
     scope.recordActionEvent(true);
     g_scope_mu.unlock();
     resp_out.* = allocBytes(payload) catch return DAGGER_ERR_INTERNAL;
@@ -1979,15 +3400,16 @@ export fn dagger_scope_shutdown(
     if (receipt_json_out_opt) |ro| {
         ro.* = .{ .data = null, .len = 0 };
     }
-    const scope = scope_opt orelse {
-        setErr(err_out, "dagger_scope_shutdown: NULL scope");
+    const scope = acquireScope(scope_opt) orelse {
+        setErr(err_out, "dagger_scope_shutdown: NULL or unknown scope");
         return DAGGER_ERR_INVALID_ARG;
     };
+    defer releaseScope(scope);
     const opts = opts_opt orelse {
         setErr(err_out, "dagger_scope_shutdown: NULL opts");
         return DAGGER_ERR_INVALID_ARG;
     };
-    if (opts.struct_size != @sizeOf(ls.dagger_scope_shutdown_options_t)) {
+    if (!validateExtensibleStructSize(ls.dagger_scope_shutdown_options_t, opts, opts.struct_size)) {
         setErr(err_out, "dagger_scope_shutdown: struct_size mismatch");
         return DAGGER_ERR_STRUCT_SIZE;
     }
@@ -2018,10 +3440,11 @@ export fn dagger_scope_shutdown(
 }
 
 export fn dagger_scope_free(scope_opt: ?*ls.ScopeNode) callconv(.c) void {
-    const scope = scope_opt orelse return;
+    const raw = scope_opt orelse return;
+    if (!unregisterScope(raw)) return;
     g_scope_mu.lock();
     defer g_scope_mu.unlock();
-    scope.release();
+    raw.release();
 }
 
 export fn dagger_handle_release(handle_opt: ?*dagger_handle_t) callconv(.c) void {
@@ -2331,7 +3754,7 @@ test "cabi dagger_verify_artifact verifies mldsa87 signed bundle file and reject
     err = null;
 
     // In non-FIPS debug mode, require_fips_post = true must fail closed
-    if (!build_options.fips_enabled and builtin.mode == .debug) {
+    if (!build_options.fips_enabled and IS_DEBUG_BUILD) {
         const strict_init: dagger_init_options_t = .{
             .struct_size = @sizeOf(dagger_init_options_t),
             .flags = 0,
@@ -2860,6 +4283,7 @@ test "cabi loopback http, eval_async, drain_events, and execute_graphql_scoped" 
     defer dagger_bytes_free(&sresp);
     try std.testing.expectEqualStrings("{\"data\":{\"loop\":\"ok!\"}}", sresp.data.?[0..sresp.len]);
     try std.testing.expect(mock.saw_lease_hdr.load(.seq_cst));
+    dagger_bytes_free(&sresp);
 
     try std.testing.expectEqual(DAGGER_OK, dagger_scope_cancel(scope, ls.CAUSE_SHUTDOWN, ls.LEVEL_SOFT, null, &err));
     try std.testing.expectEqual(
@@ -3054,7 +4478,7 @@ test "cabi enforces HTTP header cap, strict Content-Length framing, and rejects 
         }
     };
     const thr = try std.Thread.spawn(.{}, OversizedCtx.run, .{OversizedCtx{ .fd = fds[1], .stop = &stop_writer }});
-    const res = executeHttp1OnFd(fds[0], "dagger.local", "/query", "{version}", null, false);
+    const res = executeHttp1OnFd(fds[0], "dagger.local", "/query", "{version}", null, false, null, null);
     stop_writer.store(true, .seq_cst);
     _ = c.close(fds[0]);
     thr.join();
@@ -3067,4 +4491,891 @@ test "parseHttpResponseFraming rejects empty and trailing-comma Transfer-Encodin
 
     const trailing_comma_te = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked,\r\n";
     try std.testing.expectError(error.MalformedHttp, parseHttpResponseFraming(trailing_comma_te));
+}
+
+test "cabi level-triggered poll_fd handles partial drain, overflow, and re-wake" {
+    var err: ?*dagger_error_t = null;
+    const init_opts: dagger_init_options_t = .{
+        .struct_size = @sizeOf(dagger_init_options_t),
+        .flags = 0,
+        .crypto_profile = CRYPTO_CNSA2_STRICT,
+        .require_fips_post = build_options.fips_enabled,
+        .simulate_post_failure = false,
+        .trusted_root_path = null,
+    };
+    try std.testing.expectEqual(DAGGER_OK, dagger_init(&init_opts, &err));
+
+    const copts: dagger_client_options_t = .{
+        .struct_size = @sizeOf(dagger_client_options_t),
+        .flags = 0,
+        .engine_uri = "unix:///tmp/unused-zig-level-poll.sock",
+        .spiffe_socket_path = null,
+        .ca_pem_path = null,
+        .oidc_jwks_path = null,
+        .allow_private_network_issuer = false,
+    };
+    var cli_opt: ?*dagger_client_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_open(&copts, &cli_opt, &err));
+    const cli = cli_opt orelse return error.UnexpectedNullClient;
+    defer dagger_client_close(cli);
+
+    const fd = dagger_client_poll_fd(cli);
+    try std.testing.expect(fd >= 0);
+
+    const helper = struct {
+        fn readable(pfd_num: c_int) bool {
+            var pfd = [_]c.pollfd{.{ .fd = pfd_num, .events = c.POLL.IN, .revents = 0 }};
+            return c.poll(&pfd, 1, 0) == 1 and (pfd[0].revents & c.POLL.IN) != 0;
+        }
+        fn push(client: *dagger_client_t, body: []const u8) !void {
+            client.pending_mu.lock();
+            defer client.pending_mu.unlock();
+            const was_empty = client.pending_events.items.len == 0;
+            const req_id = client.next_request_id;
+            client.next_request_id += 1;
+            if (client.pending_events.items.len >= MAX_PENDING_EVENTS) {
+                const evicted = client.pending_events.orderedRemove(0);
+                alloc.free(evicted.payload);
+                client.evicted_events +|= 1;
+            }
+            const copy = try alloc.dupe(u8, body);
+            try client.pending_events.append(alloc, .{
+                .request_id = req_id,
+                .status = DAGGER_OK,
+                .payload = copy,
+            });
+            if (was_empty) {
+                const wake: [1]u8 = .{1};
+                const n = c.write(client.pipe_write_fd, &wake, 1);
+                if (n != 1) return error.WakeWriteFailed;
+            }
+        }
+    };
+
+    try std.testing.expect(!helper.readable(fd));
+
+    // Push 3, partial drain 1 -> fd stays readable; drain 2 -> fd idle.
+    for (0..3) |_| try helper.push(cli, "ok");
+    try std.testing.expect(helper.readable(fd));
+
+    var evs: [256]dagger_event_t = undefined;
+    var count: usize = 0;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_drain_events(cli, &evs, 1, &count, &err));
+    try std.testing.expectEqual(@as(usize, 1), count);
+    dagger_bytes_free(&evs[0].payload);
+    try std.testing.expect(helper.readable(fd));
+
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_drain_events(cli, &evs, 4, &count, &err));
+    try std.testing.expectEqual(@as(usize, 2), count);
+    for (0..count) |i| dagger_bytes_free(&evs[i].payload);
+    try std.testing.expect(!helper.readable(fd));
+
+    // Overflow past MAX_PENDING_EVENTS without draining -> never blocks, increments evicted_events.
+    for (0..(MAX_PENDING_EVENTS + 64)) |_| try helper.push(cli, "ovf");
+    try std.testing.expectEqual(@as(u64, 64), cli.evicted_events);
+    try std.testing.expect(helper.readable(fd));
+
+    var total: usize = 0;
+    while (true) {
+        count = 0;
+        try std.testing.expectEqual(DAGGER_OK, dagger_client_drain_events(cli, &evs, evs.len, &count, &err));
+        for (0..count) |i| dagger_bytes_free(&evs[i].payload);
+        total += count;
+        if (count == 0) break;
+    }
+    try std.testing.expectEqual(MAX_PENDING_EVENTS, total);
+    try std.testing.expect(!helper.readable(fd));
+
+    // Re-wake on subsequent event.
+    try helper.push(cli, "rewake");
+    try std.testing.expect(helper.readable(fd));
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_drain_events(cli, &evs, 1, &count, &err));
+    try std.testing.expectEqual(@as(usize, 1), count);
+    dagger_bytes_free(&evs[0].payload);
+    try std.testing.expect(!helper.readable(fd));
+}
+
+test "cabi R2 invariants: double-close, foreign/freed cancel token, eval_submit capacity, UTF-8, and checked request ID" {
+    var err: ?*dagger_error_t = null;
+    const init_opts: dagger_init_options_t = .{
+        .struct_size = @sizeOf(dagger_init_options_t),
+        .flags = 0,
+        .crypto_profile = CRYPTO_CNSA2_STRICT,
+        .require_fips_post = build_options.fips_enabled,
+        .simulate_post_failure = false,
+        .trusted_root_path = null,
+    };
+    try std.testing.expectEqual(DAGGER_OK, dagger_init(&init_opts, &err));
+
+    const copts: dagger_client_options_t = .{
+        .struct_size = @sizeOf(dagger_client_options_t),
+        .flags = 0,
+        .engine_uri = "unix:///tmp/unused-zig-r2-invariants.sock",
+        .spiffe_socket_path = null,
+        .ca_pem_path = null,
+        .oidc_jwks_path = null,
+        .allow_private_network_issuer = false,
+    };
+    var cli_opt: ?*dagger_client_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_open(&copts, &cli_opt, &err));
+    const cli = cli_opt orelse return error.UnexpectedNullClient;
+
+    // 1. Foreign/unregistered cancel token rejected without dereferencing.
+    var fake_storage: [64]u8 = @splat(0xaa);
+    const foreign_tok: *dagger_cancel_token_t = @ptrCast(@alignCast(&fake_storage));
+    dagger_cancel_token_cancel(foreign_tok);
+    dagger_cancel_token_free(foreign_tok);
+    var resp: dagger_bytes_t = .{ .data = null, .len = 0 };
+    var req_id: u64 = 0;
+    const q = "{version}";
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_execute_graphql(cli, q.ptr, q.len, foreign_tok, &resp, &err));
+    dagger_error_free(err);
+    err = null;
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_eval_async(cli, q.ptr, q.len, foreign_tok, null, null, null, &err));
+    dagger_error_free(err);
+    err = null;
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_eval_submit(cli, q.ptr, q.len, foreign_tok, &req_id, &err));
+    dagger_error_free(err);
+    err = null;
+
+    // Freed real cancel token also rejected.
+    var real_tok: ?*dagger_cancel_token_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_cancel_token_new(&real_tok, &err));
+    dagger_cancel_token_free(real_tok);
+    dagger_cancel_token_free(real_tok); // double-free safe no-op
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_eval_submit(cli, q.ptr, q.len, real_tok, &req_id, &err));
+    dagger_error_free(err);
+    err = null;
+
+    // 2. Invalid UTF-8 and oversized query length rejected.
+    const bad_utf8 = "\xff\xfe";
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_execute_graphql(cli, bad_utf8.ptr, bad_utf8.len, null, &resp, &err));
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_eval_async(cli, bad_utf8.ptr, bad_utf8.len, null, null, null, null, &err));
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_eval_submit(cli, bad_utf8.ptr, bad_utf8.len, null, &req_id, &err));
+    dagger_error_free(err);
+    err = null;
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_eval_submit(cli, q.ptr, MAX_GRAPHQL_QUERY_BYTES + 1, null, &req_id, &err));
+    dagger_error_free(err);
+    err = null;
+
+    // 3. eval_submit rejects when pending_events + submit_queue + in_flight_submits >= MAX_PENDING_EVENTS.
+    cli.pending_mu.lock();
+    cli.in_flight_submits = MAX_PENDING_EVENTS;
+    cli.pending_mu.unlock();
+    try std.testing.expectEqual(DAGGER_ERR_IO, dagger_eval_submit(cli, q.ptr, q.len, null, &req_id, &err));
+    dagger_error_free(err);
+    err = null;
+    try std.testing.expectEqual(@as(u64, 0), cli.evicted_events);
+    cli.pending_mu.lock();
+    cli.in_flight_submits = 0;
+    cli.pending_mu.unlock();
+
+    // 4. Checked request ID overflow fails closed.
+    cli.pending_mu.lock();
+    cli.next_request_id = std.math.maxInt(u64);
+    cli.pending_mu.unlock();
+    try std.testing.expectEqual(DAGGER_ERR_INTERNAL, dagger_eval_submit(cli, q.ptr, q.len, null, &req_id, &err));
+    dagger_error_free(err);
+    err = null;
+
+    // 5. Double-close is a safe no-op, and closed client is rejected by registry.
+    dagger_client_close(cli);
+    dagger_client_close(cli);
+    try std.testing.expectEqual(@as(c_int, -1), dagger_client_poll_fd(cli));
+    try std.testing.expectEqual(@as(?*anyopaque, null), dagger_client_wait_handle(cli));
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_execute_graphql(cli, q.ptr, q.len, null, &resp, &err));
+    try std.testing.expectEqual(DAGGER_ERR_INVALID_ARG, dagger_eval_submit(cli, q.ptr, q.len, null, &req_id, &err));
+    dagger_error_free(err);
+}
+
+test "cabi mid-flight cancellation aborts blocked loopback read promptly" {
+    const srv_fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+    try std.testing.expect(srv_fd >= 0);
+    defer _ = c.close(srv_fd);
+    const bind_addr: c.sockaddr.in = .{
+        .port = 0,
+        .addr = std.mem.nativeToBig(u32, 0x7f000001),
+    };
+    try std.testing.expectEqual(@as(c_int, 0), c.bind(srv_fd, @ptrCast(&bind_addr), @sizeOf(c.sockaddr.in)));
+    try std.testing.expectEqual(@as(c_int, 0), c.listen(srv_fd, 4));
+    var bound: c.sockaddr.in = undefined;
+    var blen: c.socklen_t = @sizeOf(c.sockaddr.in);
+    try std.testing.expectEqual(@as(c_int, 0), c.getsockname(srv_fd, @ptrCast(&bound), &blen));
+    const port = std.mem.bigToNative(u16, bound.port);
+
+    var release_srv = std.atomic.Value(bool).init(false);
+    const SlowSrv = struct {
+        fd: c.fd_t,
+        release: *const std.atomic.Value(bool),
+        fn run(ctx: @This()) void {
+            const conn = c.accept(ctx.fd, null, null);
+            if (conn < 0) return;
+            defer _ = c.close(conn);
+            var buf: [1024]u8 = undefined;
+            _ = c.recv(conn, &buf, buf.len, 0);
+            var spins: usize = 0;
+            while (!ctx.release.load(.seq_cst) and spins < 50) : (spins += 1) {
+                var pfd = [_]c.pollfd{.{ .fd = conn, .events = 0, .revents = 0 }};
+                _ = c.poll(&pfd, 1, 50);
+            }
+        }
+    };
+    const srv_thr = try std.Thread.spawn(.{}, SlowSrv.run, .{SlowSrv{ .fd = srv_fd, .release = &release_srv }});
+    defer {
+        release_srv.store(true, .seq_cst);
+        srv_thr.join();
+    }
+
+    var err: ?*dagger_error_t = null;
+    const init_opts: dagger_init_options_t = .{
+        .struct_size = @sizeOf(dagger_init_options_t),
+        .flags = 0,
+        .crypto_profile = CRYPTO_CNSA2_STRICT,
+        .require_fips_post = build_options.fips_enabled,
+        .simulate_post_failure = false,
+        .trusted_root_path = null,
+    };
+    try std.testing.expectEqual(DAGGER_OK, dagger_init(&init_opts, &err));
+
+    const env_c = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+    };
+    _ = env_c.setenv("DAGGER_SESSION_TOKEN", "unit-test-cancel-fixture", 1);
+    defer _ = env_c.unsetenv("DAGGER_SESSION_TOKEN");
+
+    var uri_buf: [64]u8 = undefined;
+    const uri_z = try testTmpPathZ(&uri_buf, "http://127.0.0.1:{d}/query", .{port});
+    const copts: dagger_client_options_t = .{
+        .struct_size = @sizeOf(dagger_client_options_t),
+        .flags = 0,
+        .engine_uri = uri_z.ptr,
+        .spiffe_socket_path = null,
+        .ca_pem_path = null,
+        .oidc_jwks_path = null,
+        .allow_private_network_issuer = false,
+    };
+    var cli: ?*dagger_client_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_open(&copts, &cli, &err));
+    defer dagger_client_close(cli);
+
+    var tok: ?*dagger_cancel_token_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_cancel_token_new(&tok, &err));
+    defer dagger_cancel_token_free(tok);
+
+    var req_id: u64 = 0;
+    const q = "{slow}";
+    try std.testing.expectEqual(DAGGER_OK, dagger_eval_submit(cli, q.ptr, q.len, tok, &req_id, &err));
+
+    // Wait briefly then cancel mid-flight.
+    var pfd_dummy = [_]c.pollfd{};
+    _ = c.poll(&pfd_dummy, 0, 60);
+    dagger_cancel_token_cancel(tok);
+
+    const pfd_num = dagger_client_poll_fd(cli);
+    var pfd = [_]c.pollfd{.{ .fd = pfd_num, .events = c.POLL.IN, .revents = 0 }};
+    try std.testing.expect(c.poll(&pfd, 1, 1000) > 0);
+    var evs: [4]dagger_event_t = undefined;
+    var count: usize = 0;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_drain_events(cli, &evs, evs.len, &count, &err));
+    try std.testing.expectEqual(@as(usize, 1), count);
+    defer dagger_bytes_free(&evs[0].payload);
+    try std.testing.expectEqual(req_id, evs[0].request_id);
+    try std.testing.expectEqual(DAGGER_ERR_CANCELLED, evs[0].status);
+}
+
+test "cabi R6 D-10 legacy eviction preserves is_submit events and D-01 close defers teardown" {
+    var err: ?*dagger_error_t = null;
+    const init_opts: dagger_init_options_t = .{
+        .struct_size = @sizeOf(dagger_init_options_t),
+        .flags = 0,
+        .crypto_profile = CRYPTO_CNSA2_STRICT,
+        .require_fips_post = build_options.fips_enabled,
+        .simulate_post_failure = false,
+        .trusted_root_path = null,
+    };
+    try std.testing.expectEqual(DAGGER_OK, dagger_init(&init_opts, &err));
+
+    const copts: dagger_client_options_t = .{
+        .struct_size = @sizeOf(dagger_client_options_t),
+        .flags = 0,
+        .engine_uri = "unix:///tmp/unused-zig-r6-d10.sock",
+        .spiffe_socket_path = null,
+        .ca_pem_path = null,
+        .oidc_jwks_path = null,
+        .allow_private_network_issuer = false,
+    };
+    var cli_opt: ?*dagger_client_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_open(&copts, &cli_opt, &err));
+    const cli = cli_opt orelse return error.UnexpectedNullClient;
+
+    // 1. Fill slot 0 with an is_submit event and slots 1..MAX_PENDING_EVENTS-1 with legacy events.
+    cli.pending_mu.lock();
+    enqueuePendingEventNoEvictLocked(cli, 1001, DAGGER_OK, try alloc.dupe(u8, "submit-keep"));
+    for (1..MAX_PENDING_EVENTS) |i| {
+        const ok = enqueuePendingEventLocked(cli, @intCast(2000 + i), DAGGER_OK, try alloc.dupe(u8, "legacy"));
+        try std.testing.expect(ok);
+    }
+    // Pushing one more legacy event must evict the oldest !is_submit (2001), NOT 1001.
+    try std.testing.expect(enqueuePendingEventLocked(cli, 9001, DAGGER_OK, try alloc.dupe(u8, "legacy-new")));
+    try std.testing.expectEqual(@as(u64, 1), cli.evicted_events);
+    try std.testing.expectEqual(@as(u64, 1001), cli.pending_events.items[0].request_id);
+    try std.testing.expect(cli.pending_events.items[0].is_submit);
+    try std.testing.expectEqual(@as(u64, 2002), cli.pending_events.items[1].request_id);
+    for (cli.pending_events.items) |ev| freeOwnedSlice(ev.payload);
+    cli.pending_events.clearRetainingCapacity();
+
+    // 2. When all MAX_PENDING_EVENTS slots hold is_submit events, legacy enqueue returns false.
+    for (0..MAX_PENDING_EVENTS) |i| {
+        enqueuePendingEventNoEvictLocked(cli, @intCast(5000 + i), DAGGER_OK, try alloc.dupe(u8, "sub"));
+    }
+    cli.evicted_events = 0;
+    try std.testing.expect(!enqueuePendingEventLocked(cli, 9999, DAGGER_OK, try alloc.dupe(u8, "overflow-legacy")));
+    try std.testing.expectEqual(@as(u64, 0), cli.evicted_events);
+    try std.testing.expectEqual(MAX_PENDING_EVENTS, cli.pending_events.items.len);
+    try std.testing.expectEqual(@as(u64, 5000), cli.pending_events.items[0].request_id);
+    cli.pending_mu.unlock();
+
+    // 3. D-01: dagger_client_close while another ref is held must NOT clear pending_events or close pipes.
+    const held = acquireClient(cli) orelse return error.UnexpectedNullClient;
+    dagger_client_close(cli);
+    try std.testing.expectEqual(MAX_PENDING_EVENTS, held.pending_events.items.len);
+    if (builtin.os.tag != .windows) {
+        try std.testing.expect(held.pipe_read_fd >= 0);
+        try std.testing.expect(held.pipe_write_fd >= 0);
+    }
+    releaseClient(held);
+}
+
+test "H-03 inductive pending_events capacity invariant across mixed legacy and submit inserts" {
+    var err: ?*dagger_error_t = null;
+    defer dagger_error_free(err);
+    const init_opts: dagger_init_options_t = .{
+        .struct_size = @sizeOf(dagger_init_options_t),
+        .flags = 0,
+        .crypto_profile = CRYPTO_CNSA2_STRICT,
+        .require_fips_post = false,
+        .simulate_post_failure = false,
+        .trusted_root_path = null,
+    };
+    try std.testing.expectEqual(DAGGER_OK, dagger_init(&init_opts, &err));
+
+    const copts: dagger_client_options_t = .{
+        .struct_size = @sizeOf(dagger_client_options_t),
+        .flags = 0,
+        .engine_uri = "unix:///tmp/unused-zig-r10-h03.sock",
+        .spiffe_socket_path = null,
+        .ca_pem_path = null,
+        .oidc_jwks_path = null,
+        .allow_private_network_issuer = false,
+    };
+    var cli_opt: ?*dagger_client_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_open(&copts, &cli_opt, &err));
+    const cli = cli_opt orelse return error.UnexpectedNullClient;
+    defer dagger_client_close(cli);
+
+    cli.pending_mu.lock();
+    defer cli.pending_mu.unlock();
+
+    // Simulate 8 reserved in-flight submits plus mixed legacy and submit completions.
+    cli.in_flight_submits = 8;
+    const submit_needed = cli.pending_events.items.len +| cli.submit_queue.items.len +| cli.in_flight_submits;
+    try cli.pending_events.ensureTotalCapacity(alloc, submit_needed);
+
+    for (0..32) |i| {
+        const ok = enqueuePendingEventLocked(cli, @intCast(7000 + i), DAGGER_OK, try alloc.dupe(u8, "legacy"));
+        try std.testing.expect(ok);
+        const total_needed = cli.pending_events.items.len + cli.submit_queue.items.len + cli.in_flight_submits;
+        try std.testing.expect(cli.pending_events.capacity >= total_needed);
+    }
+
+    // Complete 4 in-flight submits and interleave more legacy inserts.
+    for (0..4) |i| {
+        cli.in_flight_submits -= 1;
+        enqueuePendingEventNoEvictLocked(cli, @intCast(8000 + i), DAGGER_OK, try alloc.dupe(u8, "submit"));
+        const after_submit = cli.pending_events.items.len + cli.submit_queue.items.len + cli.in_flight_submits;
+        try std.testing.expect(cli.pending_events.capacity >= after_submit);
+
+        const ok = enqueuePendingEventLocked(cli, @intCast(9000 + i), DAGGER_OK, try alloc.dupe(u8, "legacy-mix"));
+        try std.testing.expect(ok);
+        const after_legacy = cli.pending_events.items.len + cli.submit_queue.items.len + cli.in_flight_submits;
+        try std.testing.expect(cli.pending_events.capacity >= after_legacy);
+    }
+
+    // Reset simulated in_flight_submits before closing so cleanup is clean.
+    cli.in_flight_submits = 0;
+}
+
+test "R11 resetClientWakeLocked is a no-op when closing is true" {
+    var err: ?*dagger_error_t = null;
+    defer dagger_error_free(err);
+    const copts: dagger_client_options_t = .{
+        .struct_size = @sizeOf(dagger_client_options_t),
+        .flags = 0,
+        .engine_uri = "unix:///tmp/unused-zig-r11-wake.sock",
+        .spiffe_socket_path = null,
+        .ca_pem_path = null,
+        .oidc_jwks_path = null,
+        .allow_private_network_issuer = false,
+    };
+    var cli_opt: ?*dagger_client_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_open(&copts, &cli_opt, &err));
+    const cli = cli_opt orelse return error.UnexpectedNullClient;
+    defer dagger_client_close(cli);
+
+    cli.pending_mu.lock();
+    try std.testing.expect(signalClientWakeLocked(cli));
+    cli.closing = true;
+    resetClientWakeLocked(cli);
+
+    // Wake pipe must still contain the unread wake byte because closing == true.
+    if (builtin.os.tag != .windows) {
+        var pfd = [_]c.pollfd{.{ .fd = cli.pipe_read_fd, .events = c.POLL.IN, .revents = 0 }};
+        const prc = c.poll(&pfd, 1, 0);
+        try std.testing.expectEqual(@as(c_int, 1), prc);
+        try std.testing.expect((pfd[0].revents & c.POLL.IN) != 0);
+    }
+    cli.closing = false;
+    resetClientWakeLocked(cli);
+    cli.pending_mu.unlock();
+}
+
+test "R11 MAX_QUEUED_SUBMIT_QUERY_BYTES rejects aggregate overflow" {
+    var err: ?*dagger_error_t = null;
+    defer dagger_error_free(err);
+    const copts: dagger_client_options_t = .{
+        .struct_size = @sizeOf(dagger_client_options_t),
+        .flags = 0,
+        .engine_uri = "unix:///tmp/unused-zig-r11-qcap.sock",
+        .spiffe_socket_path = null,
+        .ca_pem_path = null,
+        .oidc_jwks_path = null,
+        .allow_private_network_issuer = false,
+    };
+    var cli_opt: ?*dagger_client_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_open(&copts, &cli_opt, &err));
+    const cli = cli_opt orelse return error.UnexpectedNullClient;
+    defer dagger_client_close(cli);
+
+    cli.pending_mu.lock();
+    cli.queued_submit_bytes = MAX_QUEUED_SUBMIT_QUERY_BYTES;
+    cli.pending_mu.unlock();
+
+    var req_id: u64 = 0;
+    const query = "{ version }";
+    try std.testing.expectEqual(
+        DAGGER_ERR_IO,
+        dagger_eval_submit(cli, query.ptr, query.len, null, &req_id, &err),
+    );
+    try std.testing.expectEqual(@as(u64, 0), req_id);
+
+    cli.pending_mu.lock();
+    cli.queued_submit_bytes = 0;
+    cli.pending_mu.unlock();
+}
+
+test "R11 connectSocketBounded honors cancel, closing, and expired deadline" {
+    var tok: dagger_cancel_token_t = .{
+        .cancelled = .init(true),
+        .refs = .init(1),
+    };
+    var closing: std.atomic.Value(bool) = .init(false);
+    const addr: c.sockaddr.in = .{
+        .port = std.mem.nativeToBig(u16, 1),
+        .addr = std.mem.nativeToBig(u32, 0x7f000001),
+    };
+    const invalid_fd: SocketFd = if (builtin.os.tag == .windows) win32.INVALID_SOCKET else -1;
+    const future_deadline = (try tryMonotonicMs()) +| 5000;
+
+    try std.testing.expectError(
+        error.Cancelled,
+        connectSocketBounded(invalid_fd, &addr, @sizeOf(c.sockaddr.in), future_deadline, .{ .token = &tok, .closing = &closing }, false),
+    );
+
+    tok.cancelled.store(false, .seq_cst);
+    closing.store(true, .seq_cst);
+    try std.testing.expectError(
+        error.Cancelled,
+        connectSocketBounded(invalid_fd, &addr, @sizeOf(c.sockaddr.in), future_deadline, .{ .token = &tok, .closing = &closing }, false),
+    );
+
+    closing.store(false, .seq_cst);
+    const expired_deadline = try tryMonotonicMs();
+    try std.testing.expectError(
+        error.ConnectFailed,
+        connectSocketBounded(invalid_fd, &addr, @sizeOf(c.sockaddr.in), expired_deadline, .{ .token = &tok, .closing = &closing }, false),
+    );
+}
+
+test "R12 H-01 connectSocketBounded fails closed on invalid fd with future deadline" {
+    const addr: c.sockaddr.in = .{
+        .port = std.mem.nativeToBig(u16, 1),
+        .addr = std.mem.nativeToBig(u32, 0x7f000001),
+    };
+    const invalid_fd: SocketFd = if (builtin.os.tag == .windows) win32.INVALID_SOCKET else -1;
+    const future_deadline = (try tryMonotonicMs()) +| 5000;
+    try std.testing.expectError(
+        error.ConnectFailed,
+        connectSocketBounded(invalid_fd, &addr, @sizeOf(c.sockaddr.in), future_deadline, .{}, false),
+    );
+}
+
+test "R12 H-03 ClientWire rejects expired deadline even with data ready" {
+    if (builtin.os.tag == .windows) return;
+    var fds: [2]c.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &fds));
+    defer {
+        _ = c.close(fds[0]);
+        _ = c.close(fds[1]);
+    }
+    const wire: ClientWire = .{ .raw = fds[0] };
+    const expired_deadline = try tryMonotonicMs();
+
+    // Send data on peer so recv would otherwise succeed immediately.
+    const msg = "ready";
+    try std.testing.expectEqual(@as(isize, msg.len), c.send(fds[1], msg.ptr, msg.len, 0));
+
+    var rbuf: [16]u8 = undefined;
+    try std.testing.expectError(error.ReadFailed, wire.recvSome(&rbuf, .{}, expired_deadline));
+    try std.testing.expectError(error.WriteFailed, wire.sendAll(msg, .{}, expired_deadline));
+}
+
+test "R12 M-08 MAX_PENDING_EVENT_BYTES caps pending bytes while preserving eval_submit delivery" {
+    var err: ?*dagger_error_t = null;
+    defer dagger_error_free(err);
+    const copts: dagger_client_options_t = .{
+        .struct_size = @sizeOf(dagger_client_options_t),
+        .flags = 0,
+        .engine_uri = "unix:///tmp/unused-zig-r12-ebytes.sock",
+        .spiffe_socket_path = null,
+        .ca_pem_path = null,
+        .oidc_jwks_path = null,
+        .allow_private_network_issuer = false,
+    };
+    var cli_opt: ?*dagger_client_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_open(&copts, &cli_opt, &err));
+    const cli = cli_opt orelse return error.UnexpectedNullClient;
+    defer dagger_client_close(cli);
+
+    cli.pending_mu.lock();
+    // Seed a legacy event at budget limit (minus 4 bytes).
+    const big_legacy = try alloc.alloc(u8, MAX_PENDING_EVENT_BYTES - 4);
+    @memset(big_legacy, 'L');
+    try std.testing.expect(enqueuePendingEventLocked(cli, 1, DAGGER_OK, big_legacy));
+    try std.testing.expectEqual(MAX_PENDING_EVENT_BYTES - 4, cli.pending_event_bytes);
+
+    // Enqueueing a submit event that exceeds the cap must evict the legacy event and preserve submit delivery.
+    const submit_payload = try alloc.alloc(u8, 64);
+    @memset(submit_payload, 'S');
+    enqueuePendingEventNoEvictLocked(cli, 2, DAGGER_OK, submit_payload);
+    try std.testing.expectEqual(@as(usize, 1), cli.pending_events.items.len);
+    try std.testing.expectEqual(@as(u64, 2), cli.pending_events.items[0].request_id);
+    try std.testing.expect(cli.pending_events.items[0].is_submit);
+    try std.testing.expectEqual(@as(usize, 64), cli.pending_event_bytes);
+
+    // If a submit event alone exceeds the cap with no legacy events left to evict, replace with error message.
+    const oversized_submit = try alloc.alloc(u8, MAX_PENDING_EVENT_BYTES + 1);
+    enqueuePendingEventNoEvictLocked(cli, 3, DAGGER_OK, oversized_submit);
+    try std.testing.expectEqual(@as(usize, 2), cli.pending_events.items.len);
+    try std.testing.expectEqual(@as(u64, 3), cli.pending_events.items[1].request_id);
+    try std.testing.expectEqual(DAGGER_ERR_IO, cli.pending_events.items[1].status);
+    try std.testing.expect(cli.pending_event_bytes <= MAX_PENDING_EVENT_BYTES);
+    cli.pending_mu.unlock();
+
+    // Drain verifies pending_event_bytes returns to 0.
+    var events: [4]dagger_event_t = undefined;
+    var count: usize = 0;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_drain_events(cli, &events, events.len, &count, &err));
+    try std.testing.expectEqual(@as(usize, 2), count);
+    for (events[0..count]) |*ev| dagger_bytes_free(&ev.payload);
+    cli.pending_mu.lock();
+    try std.testing.expectEqual(@as(usize, 0), cli.pending_event_bytes);
+    cli.pending_mu.unlock();
+}
+
+test "R12 M-05 atomic queued_submit_bytes reservation rejects concurrent over-budget cleanly" {
+    const unique = try tryMonotonicMs();
+    var sock_buf: [96]u8 = undefined;
+    const sock_path = try testTmpPathZ(&sock_buf, "/tmp/libdagger-zig-m05-{d}-{d}.sock", .{ c.getpid(), unique });
+    _ = c.unlink(sock_path.ptr);
+
+    const srv_fd = c.socket(c.AF.UNIX, c.SOCK.STREAM, 0);
+    try std.testing.expect(srv_fd >= 0);
+    defer {
+        _ = c.close(srv_fd);
+        _ = c.unlink(sock_path.ptr);
+    }
+
+    var un: c.sockaddr.un = .{
+        .family = c.AF.UNIX,
+        .path = std.mem.zeroes([@typeInfo(@TypeOf(@as(c.sockaddr.un, undefined).path)).array.len]u8),
+    };
+    @memcpy(un.path[0..sock_path.len], sock_path);
+    try std.testing.expectEqual(@as(c_int, 0), c.bind(srv_fd, @ptrCast(&un), @sizeOf(c.sockaddr.un)));
+    try std.testing.expectEqual(@as(c_int, 0), c.listen(srv_fd, 4));
+
+    const orig_flags = c.fcntl(srv_fd, c.F.GETFL, @as(c_int, 0));
+    try std.testing.expect(orig_flags >= 0);
+    const o_nonblock_flag: c_int = @intCast(@as(u32, @bitCast(c.O{ .NONBLOCK = true })));
+    try std.testing.expectEqual(@as(c_int, 0), c.fcntl(srv_fd, c.F.SETFL, orig_flags | o_nonblock_flag));
+
+    var worker_busy: std.atomic.Value(bool) = .init(false);
+    var stop_srv: std.atomic.Value(bool) = .init(false);
+    const SrvCtx = struct {
+        fd: c.fd_t,
+        worker_busy: *std.atomic.Value(bool),
+        stop_srv: *std.atomic.Value(bool),
+
+        fn sleep10ms() void {
+            var dummy = [_]c.pollfd{.{ .fd = -1, .events = 0, .revents = 0 }};
+            _ = c.poll(&dummy, 0, 10);
+        }
+
+        fn run(ctx: @This()) void {
+            while (!ctx.stop_srv.load(.acquire)) {
+                var pfd = [_]c.pollfd{.{ .fd = ctx.fd, .events = c.POLL.IN, .revents = 0 }};
+                const prc = c.poll(&pfd, 1, 10);
+                if (prc <= 0) continue;
+                const conn = c.accept(ctx.fd, null, null);
+                if (conn < 0) continue;
+                defer _ = c.close(conn);
+                ctx.worker_busy.store(true, .release);
+                while (!ctx.stop_srv.load(.acquire)) {
+                    sleep10ms();
+                }
+                return;
+            }
+        }
+    };
+    var srv_thr = try std.Thread.spawn(.{}, SrvCtx.run, .{SrvCtx{
+        .fd = srv_fd,
+        .worker_busy = &worker_busy,
+        .stop_srv = &stop_srv,
+    }});
+    var srv_joined = false;
+    defer {
+        stop_srv.store(true, .release);
+        if (!srv_joined) srv_thr.join();
+    }
+
+    var uri_buf: [112]u8 = undefined;
+    const sock_uri = try testTmpPathZ(&uri_buf, "unix://{s}", .{sock_path});
+
+    var err: ?*dagger_error_t = null;
+    defer dagger_error_free(err);
+    const copts: dagger_client_options_t = .{
+        .struct_size = @sizeOf(dagger_client_options_t),
+        .flags = 0,
+        .engine_uri = sock_uri.ptr,
+        .spiffe_socket_path = null,
+        .ca_pem_path = null,
+        .oidc_jwks_path = null,
+        .allow_private_network_issuer = false,
+    };
+    var cli_opt: ?*dagger_client_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_open(&copts, &cli_opt, &err));
+    const cli = cli_opt orelse return error.UnexpectedNullClient;
+    var cli_closed = false;
+    defer if (!cli_closed) dagger_client_close(cli);
+
+    // Pre-fill so only 10 bytes fit under MAX_QUEUED_SUBMIT_QUERY_BYTES.
+    cli.pending_mu.lock();
+    cli.queued_submit_bytes = MAX_QUEUED_SUBMIT_QUERY_BYTES - 10;
+    cli.pending_mu.unlock();
+
+    const query_11 = "{ version }"; // 11 bytes > 10 remaining
+    var req_id: u64 = 0;
+    try std.testing.expectEqual(
+        DAGGER_ERR_IO,
+        dagger_eval_submit(cli, query_11.ptr, query_11.len, null, &req_id, &err),
+    );
+    dagger_error_free(err);
+    err = null;
+    try std.testing.expectEqual(@as(u64, 0), req_id);
+    cli.pending_mu.lock();
+    const queued_after_reject = cli.queued_submit_bytes;
+    cli.pending_mu.unlock();
+    try std.testing.expectEqual(MAX_QUEUED_SUBMIT_QUERY_BYTES - 10, queued_after_reject);
+
+    // Closing must release the pre-allocated reservation without leak/underflow.
+    cli.pending_mu.lock();
+    cli.queued_submit_bytes = 0;
+    cli.pending_mu.unlock();
+
+    // Submit 1 tiny warm-up query and wait until the server accepts its connection,
+    // pinning the background worker in-flight with queued_submit_bytes == 0.
+    const warmup_query = "{v}";
+    var warmup_req_id: u64 = 0;
+    try std.testing.expectEqual(
+        DAGGER_OK,
+        dagger_eval_submit(cli, warmup_query.ptr, warmup_query.len, null, &warmup_req_id, &err),
+    );
+    try std.testing.expect(warmup_req_id != 0);
+
+    const wait_deadline_ms = (try tryMonotonicMs()) + 5_000;
+    while (!worker_busy.load(.acquire)) {
+        if ((try tryMonotonicMs()) >= wait_deadline_ms) {
+            return error.WarmupServerAcceptTimedOut;
+        }
+        std.atomic.spinLoopHint();
+    }
+
+    // Real multi-threaded concurrent reservation race: 8 threads x 16 MiB = 128 MiB > 64 MiB cap.
+    const num_threads: usize = 8;
+    const chunk_len: usize = 16 * 1024 * 1024;
+    const big_query = try alloc.alloc(u8, chunk_len);
+    defer alloc.free(big_query);
+    @memset(big_query, ' ');
+    @memcpy(big_query[0..11], "{ version }");
+
+    const RaceCtx = struct {
+        client: *dagger_client_t,
+        query: []const u8,
+        ready: std.atomic.Value(usize) = .init(0),
+        go: std.atomic.Value(bool) = .init(false),
+        accepted: std.atomic.Value(usize) = .init(0),
+        rejected: std.atomic.Value(usize) = .init(0),
+        unexpected_err: std.atomic.Value(usize) = .init(0),
+        max_seen: std.atomic.Value(usize) = .init(0),
+
+        fn run(ctx: *@This()) void {
+            _ = ctx.ready.fetchAdd(1, .acq_rel);
+            while (!ctx.go.load(.acquire)) {
+                std.atomic.spinLoopHint();
+            }
+            var r_err: ?*dagger_error_t = null;
+            defer dagger_error_free(r_err);
+            var r_id: u64 = 0;
+            const rc = dagger_eval_submit(ctx.client, ctx.query.ptr, ctx.query.len, null, &r_id, &r_err);
+            if (rc == DAGGER_OK) {
+                _ = ctx.accepted.fetchAdd(1, .acq_rel);
+            } else if (rc == DAGGER_ERR_IO) {
+                _ = ctx.rejected.fetchAdd(1, .acq_rel);
+            } else {
+                _ = ctx.unexpected_err.fetchAdd(1, .acq_rel);
+            }
+            ctx.client.pending_mu.lock();
+            const cur = ctx.client.queued_submit_bytes;
+            ctx.client.pending_mu.unlock();
+            var prev = ctx.max_seen.load(.acquire);
+            while (cur > prev) {
+                const res = ctx.max_seen.cmpxchgWeak(prev, cur, .acq_rel, .acquire);
+                if (res) |actual| {
+                    prev = actual;
+                } else {
+                    break;
+                }
+            }
+        }
+    };
+    var race_ctx: RaceCtx = .{ .client = cli, .query = big_query };
+    var threads: [num_threads]std.Thread = undefined;
+    var spawned_count: usize = 0;
+    var joined = false;
+    defer if (!joined) {
+        race_ctx.go.store(true, .release);
+        for (threads[0..spawned_count]) |t| {
+            t.join();
+        }
+    };
+    for (0..num_threads) |i| {
+        threads[i] = try std.Thread.spawn(.{}, RaceCtx.run, .{&race_ctx});
+        spawned_count += 1;
+    }
+    while (race_ctx.ready.load(.acquire) < num_threads) {
+        std.atomic.spinLoopHint();
+    }
+    race_ctx.go.store(true, .release);
+    for (threads[0..spawned_count]) |t| {
+        t.join();
+    }
+    joined = true;
+    const accepted = race_ctx.accepted.load(.acquire);
+    const rejected = race_ctx.rejected.load(.acquire);
+    const unexpected_err = race_ctx.unexpected_err.load(.acquire);
+    try std.testing.expectEqual(@as(usize, 0), unexpected_err);
+    try std.testing.expectEqual(@as(usize, 4), accepted);
+    try std.testing.expectEqual(@as(usize, 4), rejected);
+    try std.testing.expect(race_ctx.max_seen.load(.acquire) <= MAX_QUEUED_SUBMIT_QUERY_BYTES);
+    cli.pending_mu.lock();
+    const queued_after_race = cli.queued_submit_bytes;
+    cli.pending_mu.unlock();
+    try std.testing.expect(queued_after_race <= MAX_QUEUED_SUBMIT_QUERY_BYTES);
+
+    stop_srv.store(true, .release);
+    dagger_client_close(cli);
+    cli_closed = true;
+    srv_thr.join();
+    srv_joined = true;
+}
+
+test "R13 M-08 strict pending_event_bytes invariant holds with 0-byte fallback" {
+    var err: ?*dagger_error_t = null;
+    defer dagger_error_free(err);
+    const copts: dagger_client_options_t = .{
+        .struct_size = @sizeOf(dagger_client_options_t),
+        .flags = 0,
+        .engine_uri = "unix:///tmp/unused-zig-r13-m08.sock",
+        .spiffe_socket_path = null,
+        .ca_pem_path = null,
+        .oidc_jwks_path = null,
+        .allow_private_network_issuer = false,
+    };
+    var cli_opt: ?*dagger_client_t = null;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_open(&copts, &cli_opt, &err));
+    const cli = cli_opt orelse return error.UnexpectedNullClient;
+    defer dagger_client_close(cli);
+
+    cli.pending_mu.lock();
+    const half = MAX_PENDING_EVENT_BYTES / 2;
+    const s1 = try alloc.alloc(u8, half);
+    @memset(s1, 'A');
+    const s2 = try alloc.alloc(u8, MAX_PENDING_EVENT_BYTES - half);
+    @memset(s2, 'B');
+    enqueuePendingEventNoEvictLocked(cli, 10, DAGGER_OK, s1);
+    enqueuePendingEventNoEvictLocked(cli, 11, DAGGER_OK, s2);
+    try std.testing.expectEqual(MAX_PENDING_EVENT_BYTES, cli.pending_event_bytes);
+
+    // 3rd protected submit cannot fit even the 54-byte error message, so it must deliver 0 bytes.
+    const s3 = try alloc.alloc(u8, 128);
+    @memset(s3, 'C');
+    enqueuePendingEventNoEvictLocked(cli, 12, DAGGER_OK, s3);
+    try std.testing.expectEqual(@as(usize, 3), cli.pending_events.items.len);
+    try std.testing.expectEqual(@as(u64, 12), cli.pending_events.items[2].request_id);
+    try std.testing.expectEqual(DAGGER_ERR_IO, cli.pending_events.items[2].status);
+    try std.testing.expectEqual(@as(usize, 0), cli.pending_events.items[2].payload.len);
+    try std.testing.expectEqual(MAX_PENDING_EVENT_BYTES, cli.pending_event_bytes);
+    cli.pending_mu.unlock();
+
+    var events: [4]dagger_event_t = undefined;
+    var count: usize = 0;
+    try std.testing.expectEqual(DAGGER_OK, dagger_client_drain_events(cli, &events, events.len, &count, &err));
+    try std.testing.expectEqual(@as(usize, 3), count);
+    try std.testing.expectEqual(DAGGER_ERR_IO, events[2].status);
+    try std.testing.expectEqual(@as(usize, 0), events[2].payload.len);
+    for (events[0..count]) |*ev| dagger_bytes_free(&ev.payload);
+    cli.pending_mu.lock();
+    try std.testing.expectEqual(@as(usize, 0), cli.pending_event_bytes);
+    cli.pending_mu.unlock();
+}
+
+test "R12 M-02 CancelCtx observes scope_cancelled immediately" {
+    var scope_cancelled: std.atomic.Value(bool) = .init(false);
+    const ctx: CancelCtx = .{ .scope_cancelled = &scope_cancelled };
+    try std.testing.expect(!ctx.isCancelled());
+    scope_cancelled.store(true, .seq_cst);
+    try std.testing.expect(ctx.isCancelled());
+}
+
+test "R14 H-A01 verifyUnixPeerCred accepts same-process socketpair and rejects invalid fd" {
+    if (builtin.os.tag == .windows) return;
+    var fds: [2]c.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &fds));
+    defer {
+        _ = c.close(fds[0]);
+        _ = c.close(fds[1]);
+    }
+    try verifyUnixPeerCred(fds[0]);
+    try verifyUnixPeerCred(fds[1]);
+    try std.testing.expectError(error.CryptoPolicyViolation, verifyUnixPeerCred(-1));
 }

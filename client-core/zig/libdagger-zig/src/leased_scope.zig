@@ -128,6 +128,7 @@ pub const WireScopeHeaders = struct {
     pub fn deinit(self: *WireScopeHeaders, allocator: std.mem.Allocator) void {
         allocator.free(self.traceparent);
         allocator.free(self.lease_id);
+        std.crypto.secureZero(u8, self.lease_token_b64);
         allocator.free(self.lease_token_b64);
     }
 };
@@ -154,7 +155,8 @@ const SharedCtx = struct {
     events: std.ArrayListUnmanaged(ObsEvent) = .empty,
 
     fn create(allocator: std.mem.Allocator) !*SharedCtx {
-        const signer = try cnsa2.MlDsa87Signer.generate();
+        var signer = try cnsa2.MlDsa87Signer.generate();
+        errdefer signer.deinit();
         const s = try allocator.create(SharedCtx);
         s.* = .{
             .allocator = allocator,
@@ -258,7 +260,9 @@ pub const ScopeNode = struct {
     first_cause: c_int,
     effective_cause: c_int,
     cancel_level: c_int,
+    cancel_cause: c_int = 0,
     cancelled: bool,
+    cancelled_atomic: std.atomic.Value(bool) = .init(false),
     deadline_mono_ms: u64,
     evidence_deadline_ms: u64,
     heartbeat_interval_ms: u64,
@@ -293,7 +297,7 @@ pub const ScopeNode = struct {
     }
 
     pub fn remainingMs(self: *const ScopeNode) u64 {
-        const now = nowMonotonicMs();
+        const now = nowMonotonicMs() orelse return 0;
         if (now >= self.deadline_mono_ms) return 0;
         return self.deadline_mono_ms - now;
     }
@@ -336,12 +340,15 @@ pub const ScopeNode = struct {
     pub fn cancel(self: *ScopeNode, cause: c_int, level: c_int) void {
         if (!self.cancelled) {
             self.cancelled = true;
+            self.cancelled_atomic.store(true, .seq_cst);
             self.first_cause = cause;
             self.effective_cause = cause;
+            self.cancel_cause = cause;
             self.cancel_level = level;
         } else {
             if (causeSeverity(cause) > causeSeverity(self.effective_cause)) {
                 self.effective_cause = cause;
+                self.cancel_cause = cause;
             }
             if (level == LEVEL_HARD) {
                 self.cancel_level = LEVEL_HARD;
@@ -403,9 +410,15 @@ pub const ScopeNode = struct {
             tok_payload,
             SCOPE_LEASE_CTX,
         );
-        defer allocator.free(sig);
+        defer {
+            std.crypto.secureZero(u8, sig);
+            allocator.free(sig);
+        }
         const sig_hex = try allocator.alloc(u8, sig.len * 2);
-        defer allocator.free(sig_hex);
+        defer {
+            std.crypto.secureZero(u8, sig_hex);
+            allocator.free(sig_hex);
+        }
         _ = std.fmt.bufPrint(sig_hex, "{x}", .{sig}) catch return error.OutOfMemory;
         const vk_hex = self.shared.signer.verifyingKeyHex();
 
@@ -420,7 +433,10 @@ pub const ScopeNode = struct {
             "{{\"lease_id\":\"{s}\",\"scope_urn\":\"{s}\",\"deadline_remaining_ms\":{d},\"traceparent\":\"{s}\",\"algorithm\":\"ML-DSA-87\",\"verifying_key_hex\":\"{s}\",\"signature_hex\":\"{s}\"}}",
             .{ esc_lid, esc_urn, rem, esc_tp, vk_hex, sig_hex },
         );
-        defer allocator.free(tok_json);
+        defer {
+            std.crypto.secureZero(u8, tok_json);
+            allocator.free(tok_json);
+        }
 
         const enc_len = std.base64.standard.Encoder.calcSize(tok_json.len);
         const b64 = try allocator.alloc(u8, enc_len);
@@ -490,6 +506,65 @@ pub const ScopeNode = struct {
             allocator,
             "{{\"receipt_kind\":\"{s}\",\"scope_urn\":\"{s}\",\"lease_id\":\"{s}\",\"receipt_sha384\":\"{s}\",\"merkle_leaf_index\":{d},\"merkle_root_sha384\":\"{s}\",\"algorithm\":\"ML-DSA-87\",\"verifying_key_hex\":\"{s}\",\"signature_hex\":\"{s}\"}}",
             .{ esc_kind, esc_urn, esc_lid, r_sha, leaf.idx, leaf.root_hex, vk_hex, sig_hex },
+        );
+    }
+
+    pub fn emitCancelledActionReceiptJson(
+        self: *ScopeNode,
+        allocator: std.mem.Allocator,
+        op_digest_hex: []const u8,
+    ) ![]u8 {
+        const ts_ms = nowUnixMs();
+        const cause_str = causeName(self.cancel_cause);
+        const r_input = try std.fmt.allocPrint(
+            allocator,
+            "cancelled_action|scope={s}|lease={s}|cause={s}|op={s}|ts={d}",
+            .{ self.scope_urn, self.lease_id, cause_str, op_digest_hex, ts_ms },
+        );
+        defer allocator.free(r_input);
+        const r_sha = root.sha384Hex(r_input);
+
+        const msg = try std.fmt.allocPrint(
+            allocator,
+            "cancelled_action|{s}|{s}|{s}|{s}|{s}",
+            .{ self.scope_urn, self.lease_id, cause_str, op_digest_hex, r_sha },
+        );
+        defer allocator.free(msg);
+
+        const sig = try self.shared.signer.signWithContext(
+            allocator,
+            msg,
+            SCOPE_RECEIPT_CONTEXT,
+        );
+        defer allocator.free(sig);
+        const sig_hex = try allocator.alloc(u8, sig.len * 2);
+        defer allocator.free(sig_hex);
+        _ = std.fmt.bufPrint(sig_hex, "{x}", .{sig}) catch return error.OutOfMemory;
+        const vk_hex = self.shared.signer.verifyingKeyHex();
+        const leaf = self.shared.recordLeaf(msg);
+
+        self.shared.emitEvent(
+            "evidence",
+            "I8",
+            self.lease_id,
+            self.scope_urn,
+            self.phase,
+            "scope.receipt.cancelled_action",
+            false,
+        );
+
+        const esc_urn = try jsonEscapeAlloc(allocator, self.scope_urn);
+        defer allocator.free(esc_urn);
+        const esc_lid = try jsonEscapeAlloc(allocator, self.lease_id);
+        defer allocator.free(esc_lid);
+        const esc_cause = try jsonEscapeAlloc(allocator, cause_str);
+        defer allocator.free(esc_cause);
+        const esc_op = try jsonEscapeAlloc(allocator, op_digest_hex);
+        defer allocator.free(esc_op);
+        return std.fmt.allocPrint(
+            allocator,
+            "{{\"receipt_kind\":\"cancelled_action\",\"scope_urn\":\"{s}\",\"lease_id\":\"{s}\",\"cancel_cause\":\"{s}\",\"operation_digest_sha384\":\"{s}\",\"receipt_sha384\":\"{s}\",\"merkle_leaf_index\":{d},\"merkle_root_sha384\":\"{s}\",\"algorithm\":\"ML-DSA-87\",\"verifying_key_hex\":\"{s}\",\"signature_hex\":\"{s}\"}}",
+            .{ esc_urn, esc_lid, esc_cause, esc_op, r_sha, leaf.idx, leaf.root_hex, vk_hex, sig_hex },
         );
     }
 
@@ -668,13 +743,27 @@ fn nowUnixMs() u64 {
     return sec_u *| 1000 +| (nsec_u / 1_000_000);
 }
 
-fn nowMonotonicMs() u64 {
+fn nowMonotonicMs() ?u64 {
     var ts: c.timespec = .{ .sec = 0, .nsec = 0 };
-    if (c.clock_gettime(c.CLOCK.MONOTONIC, &ts) != 0) return 0;
-    if (ts.sec <= 0) return 0;
+    if (c.clock_gettime(c.CLOCK.MONOTONIC, &ts) != 0) return null;
+    if (ts.sec < 0) return null;
     const sec_u: u64 = @intCast(ts.sec);
     const nsec_u: u64 = if (ts.nsec > 0) @intCast(ts.nsec) else 0;
     return sec_u *| 1000 +| (nsec_u / 1_000_000);
+}
+
+fn causeName(cause: c_int) []const u8 {
+    return switch (cause) {
+        CAUSE_NONE => "none",
+        CAUSE_DEADLINE => "deadline",
+        CAUSE_PARENT_CANCELLED => "parent_cancelled",
+        CAUSE_SHUTDOWN => "shutdown",
+        CAUSE_BUDGET_EXHAUSTED => "budget_exhausted",
+        CAUSE_DRIFT => "drift",
+        CAUSE_REVOKED => "revoked",
+        CAUSE_QUARANTINE => "quarantine",
+        else => "unknown",
+    };
 }
 
 fn phaseName(phase: c_int) []const u8 {
@@ -846,6 +935,7 @@ pub fn bootScope(
     lock_sha: []const u8,
     policy_sha: []const u8,
 ) !*ScopeNode {
+    const now_mono = nowMonotonicMs() orelse return error.ClockFailed;
     const shared = try SharedCtx.create(allocator);
     errdefer shared.release();
 
@@ -882,7 +972,7 @@ pub fn bootScope(
         .effective_cause = CAUSE_NONE,
         .cancel_level = LEVEL_SOFT,
         .cancelled = false,
-        .deadline_mono_ms = nowMonotonicMs() +| opts.deadline_ms,
+        .deadline_mono_ms = now_mono +| opts.deadline_ms,
         .evidence_deadline_ms = opts.evidence_deadline_ms,
         .heartbeat_interval_ms = if (opts.heartbeat_interval_ms == 0) 1000 else opts.heartbeat_interval_ms,
         .heartbeat_missed = 0,
@@ -939,6 +1029,7 @@ pub fn deriveScope(
         return .{ .err = DAGGER_ERR_SCOPE_BUDGET_EXHAUSTED };
     }
 
+    const now_mono = nowMonotonicMs() orelse return .{ .err = DAGGER_ERR_INTERNAL };
     const allocator = parent.allocator;
     const child = allocator.create(ScopeNode) catch return .{ .err = DAGGER_ERR_INTERNAL };
     const lid = allocator.dupe(u8, child_lease_id) catch {
@@ -1001,7 +1092,7 @@ pub fn deriveScope(
         .effective_cause = CAUSE_NONE,
         .cancel_level = LEVEL_SOFT,
         .cancelled = false,
-        .deadline_mono_ms = @min(parent.deadline_mono_ms, nowMonotonicMs() +| child_dl_ms),
+        .deadline_mono_ms = @min(parent.deadline_mono_ms, now_mono +| child_dl_ms),
         .evidence_deadline_ms = child_ev_dl_ms,
         .heartbeat_interval_ms = parent.heartbeat_interval_ms,
         .heartbeat_missed = 0,
@@ -1161,7 +1252,7 @@ test "deriveScope enforces monotonic deadlines, evidence deadline, and double-sh
         .err => |rc| try std.testing.expectEqual(DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION, rc),
     }
 
-    node.deadline_mono_ms = nowMonotonicMs();
+    node.deadline_mono_ms = nowMonotonicMs() orelse return error.ClockFailed;
     const zero_dl: dagger_scope_derive_options_t = .{
         .struct_size = @sizeOf(dagger_scope_derive_options_t),
         .flags = 0,
@@ -1225,4 +1316,51 @@ test "exportObservabilityJson and emitFallbackInitFailedJson escape special JSON
     const parsed_fb = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, fb_json, .{ .duplicate_field_behavior = .@"error" });
     defer parsed_fb.deinit();
     try std.testing.expectEqualStrings("bad\n\"reason\"", parsed_fb.value.object.get("reason").?.string);
+}
+
+test "emitCancelledActionReceiptJson binds operation_digest_sha384 and cancel_cause" {
+    const sopts: dagger_scope_options_t = .{
+        .struct_size = @sizeOf(dagger_scope_options_t),
+        .flags = 0,
+        .lease_id = "ls-cancel-bind",
+        .scope_urn = "urn:ckx:scope:ls-cancel-bind",
+        .capability_lock_sha384 = null,
+        .policy_bundle_sha384 = null,
+        .reset_evidence_json = null,
+        .deadline_ms = 5000,
+        .evidence_deadline_ms = 500,
+        .heartbeat_interval_ms = 500,
+        .budget_wall_ms = 5000,
+        .budget_output_bytes = 4096,
+        .budget_steps = 10,
+        .budget_checkpoints = 4,
+        .budget_branches = 2,
+        .allowed_pool = POOL_ISOLATED_PR_RO,
+        .last_shutdown_cause = CAUSE_NONE,
+        .allow_network = false,
+    };
+    const node = try bootScope(std.testing.allocator, &sopts, "ls-cancel-bind", "urn:ckx:scope:ls-cancel-bind", "l", "p");
+    defer node.release();
+
+    node.cancel(CAUSE_REVOKED, LEVEL_HARD);
+    const op_digest = root.sha384Hex("{ version }");
+    const r_json = try node.emitCancelledActionReceiptJson(std.testing.allocator, &op_digest);
+    defer std.testing.allocator.free(r_json);
+
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, r_json, .{ .duplicate_field_behavior = .@"error" });
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+    try std.testing.expectEqualStrings("cancelled_action", obj.get("receipt_kind").?.string);
+    try std.testing.expectEqualStrings("revoked", obj.get("cancel_cause").?.string);
+    try std.testing.expectEqualStrings(&op_digest, obj.get("operation_digest_sha384").?.string);
+    try std.testing.expectEqualStrings("ML-DSA-87", obj.get("algorithm").?.string);
+    try std.testing.expectEqual(@as(i64, 0), obj.get("merkle_leaf_index").?.integer);
+
+    const other_digest = root.sha384Hex("{ ping }");
+    const r_json2 = try node.emitCancelledActionReceiptJson(std.testing.allocator, &other_digest);
+    defer std.testing.allocator.free(r_json2);
+    const parsed2 = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, r_json2, .{ .duplicate_field_behavior = .@"error" });
+    defer parsed2.deinit();
+    try std.testing.expectEqual(@as(i64, 1), parsed2.value.object.get("merkle_leaf_index").?.integer);
+    try std.testing.expect(!std.mem.eql(u8, obj.get("receipt_sha384").?.string, parsed2.value.object.get("receipt_sha384").?.string));
 }
