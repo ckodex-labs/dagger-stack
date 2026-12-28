@@ -18,6 +18,15 @@ import DaggerParity.Proofs
 #print axioms DaggerParity.Proofs.cnsa2_rejects_all_forbidden_signatures
 #print axioms DaggerParity.Proofs.transitional_p384_requires_x509_and_derogation
 #print axioms DaggerParity.Proofs.ffi_rejects_bad_struct_size_unknown_flags_or_unverified_fips
+#print axioms DaggerParity.Proofs.ffi_init_explicit_post_failure_always_rejected
+#print axioms DaggerParity.Proofs.ffi_init_release_or_live_post_fails_closed
+#print axioms DaggerParity.Proofs.ffi_init_debug_optional_post_admitted
+#print axioms DaggerParity.Proofs.ffi_options_struct_size_rejects_under_min
+#print axioms DaggerParity.Proofs.ffi_options_struct_size_rejects_over_max
+#print axioms DaggerParity.Proofs.ffi_options_struct_size_rejects_nonzero_tail
+#print axioms DaggerParity.Proofs.ffi_options_struct_size_rejects_wrong_tail_length
+#print axioms DaggerParity.Proofs.ffi_options_struct_size_admits_exact_v1
+#print axioms DaggerParity.Proofs.ffi_options_struct_size_admits_v1_plus_8_zero_tail
 #print axioms DaggerParity.Proofs.oci_stopped_is_terminal
 #print axioms DaggerParity.Proofs.oci_creating_cannot_skip_to_running
 #print axioms DaggerParity.Proofs.oci_missing_openat2_or_dev_tmpfs_blocks_spawn
@@ -45,6 +54,7 @@ import DaggerParity.Proofs
 #print axioms DaggerParity.Proofs.transitional_rsa_pss_requires_x509_and_derogation
 #print axioms DaggerParity.Proofs.cnsa2_rejects_sha256_hash
 #print axioms DaggerParity.Proofs.ffi_valid_init_admitted
+#print axioms DaggerParity.Proofs.ffi_extensible_struct_size_accepts_zero_tail
 #print axioms DaggerParity.Proofs.oci_valid_lifecycle_and_spawn_admitted
 #print axioms DaggerParity.Proofs.redacted_presence_never_conformant
 #print axioms DaggerParity.Proofs.conformant_state_vector_admitted

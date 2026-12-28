@@ -5,7 +5,7 @@
 **Platform:** `ckodex-dagger-platform` (`dagger-stack`)
 **Version:** `1.0.0-rc.2` (Pre-GA)
 **Assurance Profile:** CNSA 2.0 Sovereign Strict / FedRAMP High / NIST SP 800-53 Rev. 5 / SLSA Level 3 (target; `SLSA_SOURCE_LEVEL_2_BOOTSTRAP` currently enforced)
-**ABI Version:** `LIBDAGGER_1.1` (`0x00010100`, 32 C11 exports)
+**ABI Version:** `LIBDAGGER_1.2` (`0x00010200`, 34 C11 exports)
 **Date:** 2026-12-26
 **Status:** Offline & CI Verified (Pre-GA) — Ready for Independent External Assessment (`POAM-2026-01..05` open)
 
@@ -88,7 +88,7 @@ Enforced by `deny.toml` and `ckx-verify audit-cnsa2` across all Rust workspaces,
 
 ## 4. Adversarial & Regression Assurance Matrix
 
-Every SDK consumes the identical `LIBDAGGER_1.1` C11 ABI (`specs/abi/dagger.h`) with **zero direct cryptography inside the SDK**:
+Every SDK consumes the identical `LIBDAGGER_1.2` C11 ABI (`specs/abi/dagger.h`) with **zero direct cryptography inside the SDK**:
 
 | Adversarial / Regression Class | Coverage | Control Mapping |
 | :--- | :--- | :--- |
@@ -100,7 +100,7 @@ Every SDK consumes the identical `LIBDAGGER_1.1` C11 ABI (`specs/abi/dagger.h`) 
 | **SLSA L3 Offline Supply-Chain Tampering** | Missing bundle, wrong `artifact_digest_ref`, mutated signature hex, `Ed25519` downgrade bundle (`ckx-verify negative-tamper` + C#/Python/Swift tests) | `CM-14`, `SI-7`, `SR-11` |
 | **Leased Scope `I1–I12` Adversarial Suite** | `I1` pool/network escalation, `I2` deadline extension, `I3` budget over-carve, `I4` derive-while-draining/closed, `I5` `heartbeat_missed > 3` & push revoke, `I6` first-cause + Quarantine severity escalation (no downgrade), `I9` Quarantine reboot without reset evidence & forged reset evidence, `I11` signed shutdown receipt | `AC-6`, `AU-12`, `SC-39` |
 | **FFI Boundary, Injection & Lifetime** | Corrupted `struct_size`, unknown `flags`, `NULL` pointers, embedded `\0` rejected before FFI, GraphQL injection escaping (`\r\n\u0007`, quotes), use-after-dispose (`ObjectDisposedException`), double-dispose idempotency, 16-task concurrency stress | `SI-10`, `SI-16` |
-| **Formal & Policy Proofs** | Lean 4 (`56/56` theorems), Z3 (`12/12` SMT checks), OPA/Rego (`27/27` policy tests), `buf lint` | `SA-11`, `SC-13`, `CM-7` |
+| **Formal & Policy Proofs** | Lean 4 (`64/64` theorems), Z3 (`12/12` SMT checks), OPA/Rego (`27/27` policy tests), `buf lint` | `SA-11`, `SC-13`, `CM-7` |
 | **SDK Resilience & Sandbox Containment (`CKX-SBX-001`)** | `ckx-verify sdk-audit` (`31` checks across all 7 SDKs); `RetryPolicy` (`DAGGER_ERR_IO=12` only) + `CircuitBreaker`; `CKX-SBX-001` process containment regression verified on both Rust `1.100.1` and `1.101.0` | `SC-39`, `SI-16`, `CM-7` |
 | **Toolchain Qualification (`CKX-TSC-001` / `ADR-0011`)** | Side-by-side Rust `1.100.1` vs `1.101.0` across 12/12 workspaces (`+0` clippy warning delta), `git-fetch-with-cli = false`, dual-path `trim-paths = "object"` scan, standalone Go stdlib custodian verdict (`QUALIFIED_CANDIDATE`) | `CM-2`, `CM-14`, `SA-11` |
 | **Bare-Metal Linux Runtime Proof (Historical RC1 Baseline)** | Historical RC1 baseline (pending `v1.0.0` GA re-qualification): `linux-dev` (`kernel 7.0.0-44-generic`) live `engine:v1.0.0-beta.32` with `ckx-dagger-shim`, `CapEff=0`, `CapBnd=0`, `NoNewPrivs=1`, `Seccomp=2`, Dagger-in-Dagger blocked, `64/64` `MLKEM1024` mTLS, `64/64` sandbox + `8/8` breakouts quarantined, `16/16` revoke `403`s, `84/84` `ML-DSA-87` receipts verified | `AC-6(4)`, `SC-39`, `AU-12` |

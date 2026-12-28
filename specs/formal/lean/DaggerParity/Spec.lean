@@ -186,11 +186,47 @@ def allowedHash : HashAlg → Bool
   | .HkdfSha384 => true
   | .Sha256 => false
 
-def admitFfiInit (structSize expectedSize flags fipsVersion : Nat) (postVerified : Bool) : Bool :=
-  decide (structSize == expectedSize) &&
+def DAGGER_OPTIONS_MAX_STRUCT_SIZE : Nat := 4096
+
+inductive FfiOptionsStruct where
+  | InitOptions
+  | ClientOptions
+  | SecretOptions
+  | VerifyOptions
+  | ScopeOptions
+  | ScopeDeriveOptions
+  | ScopeShutdownOptions
+  deriving DecidableEq, Repr
+
+/-- Exact 64-bit v1 `sizeof` values for all 7 extensible option structs in `specs/abi/dagger.h`. -/
+def ffiMinStructSize : FfiOptionsStruct → Nat
+  | .InitOptions => 32
+  | .ClientOptions => 56
+  | .SecretOptions => 48
+  | .VerifyOptions => 48
+  | .ScopeOptions => 120
+  | .ScopeDeriveOptions => 88
+  | .ScopeShutdownOptions => 64
+
+/-- Extensible options struct validation across all 7 structs:
+    `ffiMinStructSize s ≤ structSize ≤ DAGGER_OPTIONS_MAX_STRUCT_SIZE`,
+    `tailBytes.length == structSize - ffiMinStructSize s`,
+    and every trailing byte beyond v1 must be zero when `structSize > ffiMinStructSize s`. -/
+def admitOptionsStructSize (s : FfiOptionsStruct) (structSize : Nat) (tailBytes : List UInt8) : Bool :=
+  decide (ffiMinStructSize s ≤ structSize) &&
+  decide (structSize ≤ DAGGER_OPTIONS_MAX_STRUCT_SIZE) &&
+  decide (tailBytes.length == structSize - ffiMinStructSize s) &&
+  (decide (structSize == ffiMinStructSize s) || tailBytes.all (· == 0))
+
+def admitFfiInit
+    (structSize minSize maxSize flags fipsVersion : Nat)
+    (unknownTailZero postVerified postExplicitFailure isReleaseBuild requireLivePost : Bool) : Bool :=
+  decide (minSize ≤ structSize) &&
+  decide (structSize ≤ maxSize) &&
+  (decide (structSize == minSize) || unknownTailZero) &&
   decide (flags == 0) &&
-  postVerified &&
-  decide (fipsVersion > 0)
+  (!postExplicitFailure) &&
+  (!(isReleaseBuild || requireLivePost) || (postVerified && decide (fipsVersion > 0)))
 
 /-! ## Domain E: OCI Runtime FSM & Symlink-Confinement Parity (`ckx-libcontainer`) -/
 

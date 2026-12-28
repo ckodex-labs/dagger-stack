@@ -200,7 +200,7 @@ int main(void) {
     dagger_error_t *err = NULL;
 
     /* 1. ABI version check */
-    ASSERT_TRUE(dagger_abi_version() == ((1U << 16U) | (1U << 8U) | 0U), "abi version 1.1.0");
+    ASSERT_TRUE(dagger_abi_version() == ((1U << 16U) | (2U << 8U) | 0U), "abi version 1.2.0");
 
     /* 2. Negative: bad struct_size and unknown flags */
     dagger_init_options_t bad_init = {0};
@@ -232,7 +232,21 @@ int main(void) {
     ASSERT_TRUE(dagger_init(&fail_post, &err) == DAGGER_ERR_FIPS_POST_FAILED, "fail closed on FIPS POST failure");
     clear_err(&err);
 
-    /* 5. Positive: strict CNSA 2.0 init + truthful fips_status */
+    /* 5. Positive: strict CNSA 2.0 init + extensible zero-tail struct_size + truthful fips_status */
+    struct {
+        dagger_init_options_t base;
+        uint64_t future_field;
+    } init_v2;
+    memset(&init_v2, 0, sizeof(init_v2));
+    init_v2.base.struct_size = sizeof(init_v2);
+    init_v2.base.crypto_profile = DAGGER_CRYPTO_CNSA2_STRICT;
+    ASSERT_TRUE(dagger_init(&init_v2.base, &err) == DAGGER_OK, "extensible zero-tail init accepted");
+    clear_err(&err);
+
+    init_v2.future_field = 1U;
+    ASSERT_TRUE(dagger_init(&init_v2.base, &err) == DAGGER_ERR_STRUCT_SIZE, "extensible nonzero-tail init rejected");
+    clear_err(&err);
+
     dagger_init_options_t good_init = {0};
     good_init.struct_size = sizeof(good_init);
     good_init.crypto_profile = DAGGER_CRYPTO_CNSA2_STRICT;
@@ -367,6 +381,74 @@ int main(void) {
     ASSERT_TRUE(dagger_client_drain_events(client, events, 4U, &count, &err) == DAGGER_OK, "drain events");
     ASSERT_TRUE(count == 1U && events[0].status == DAGGER_OK, "drained 1 event");
     dagger_bytes_free(&events[0].payload);
+
+    /* 10b. LIBDAGGER_1.2: dagger_eval_submit + dagger_client_wait_handle */
+    ASSERT_TRUE(dagger_client_wait_handle(NULL) == NULL, "wait_handle NULL client returns NULL");
+    ASSERT_TRUE(dagger_client_wait_handle(client) == NULL, "wait_handle POSIX returns NULL");
+    uint64_t submit_req_id = 0U;
+    ASSERT_TRUE(
+        dagger_eval_submit(client, (const char *)gql.data, gql.len, NULL, &submit_req_id, &err) == DAGGER_OK,
+        "eval_submit ok"
+    );
+    ASSERT_TRUE(submit_req_id > 0U, "eval_submit returned request_id > 0");
+    struct pollfd spfd = {dagger_client_poll_fd(client), POLLIN, 0};
+    ASSERT_TRUE(poll(&spfd, 1, 2000) == 1 && (spfd.revents & POLLIN) != 0, "eval_submit wakes poll_fd");
+    count = 0U;
+    ASSERT_TRUE(dagger_client_drain_events(client, events, 4U, &count, &err) == DAGGER_OK, "drain eval_submit event");
+    ASSERT_TRUE(count == 1U && events[0].request_id == submit_req_id && events[0].status == DAGGER_OK, "eval_submit event matched");
+    dagger_bytes_free(&events[0].payload);
+
+    /* 10c. D-11: Mixed multi-event FIFO queue (2x eval_submit + 1x eval_async before drain) */
+    uint64_t fifo_id1 = 0U;
+    uint64_t fifo_id2 = 0U;
+    async_ctx_t fifo_ctx = {0};
+    ASSERT_TRUE(
+        dagger_eval_submit(client, (const char *)gql.data, gql.len, NULL, &fifo_id1, &err) == DAGGER_OK,
+        "fifo submit 1 ok"
+    );
+    ASSERT_TRUE(
+        dagger_eval_submit(client, (const char *)gql.data, gql.len, NULL, &fifo_id2, &err) == DAGGER_OK,
+        "fifo submit 2 ok"
+    );
+    ASSERT_TRUE(fifo_id2 > fifo_id1, "fifo submit ids strictly monotonic");
+    ASSERT_TRUE(
+        dagger_eval_async(client, (const char *)gql.data, gql.len, NULL, on_eval_done, on_eval_log, &fifo_ctx, &err) == DAGGER_OK,
+        "fifo async 3 ok"
+    );
+    ASSERT_TRUE(fifo_ctx.completed && fifo_ctx.logged && fifo_ctx.status == DAGGER_OK, "fifo async 3 callbacks invoked");
+
+    struct pollfd fpfd = {dagger_client_poll_fd(client), POLLIN, 0};
+    ASSERT_TRUE(poll(&fpfd, 1, 2000) == 1 && (fpfd.revents & POLLIN) != 0, "fifo poll_fd readable before drain");
+
+    dagger_event_t fifo_events[4] = {0};
+    size_t fifo_total = 0U;
+    bool seen_id1 = false;
+    bool seen_id2 = false;
+    bool seen_async = false;
+    for (int round = 0; round < 10 && fifo_total < 3U; ++round) {
+        if (round > 0 && poll(&fpfd, 1, 2000) != 1) {
+            break;
+        }
+        count = 0U;
+        ASSERT_TRUE(dagger_client_drain_events(client, fifo_events, 4U, &count, &err) == DAGGER_OK, "fifo drain events");
+        for (size_t i = 0U; i < count; ++i) {
+            ASSERT_TRUE(fifo_events[i].status == DAGGER_OK, "fifo event status DAGGER_OK");
+            if (fifo_events[i].request_id == fifo_id1) {
+                seen_id1 = true;
+            } else if (fifo_events[i].request_id == fifo_id2) {
+                seen_id2 = true;
+            } else if (fifo_events[i].request_id > fifo_id2) {
+                seen_async = true;
+            }
+            dagger_bytes_free(&fifo_events[i].payload);
+        }
+        fifo_total += count;
+    }
+    ASSERT_TRUE(fifo_total == 3U, "fifo drained exact count 3");
+    ASSERT_TRUE(seen_id1 && seen_id2 && seen_async, "fifo delivered both submit events and async event");
+
+    struct pollfd idle_pfd = {dagger_client_poll_fd(client), POLLIN, 0};
+    ASSERT_TRUE(poll(&idle_pfd, 1, 0) == 0, "fifo poll_fd idle after full drain");
     dagger_bytes_free(&gql);
 
     /* 11. Offline SLSA L3 / @sha256: verification */

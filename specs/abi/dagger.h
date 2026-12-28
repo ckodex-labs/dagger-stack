@@ -10,10 +10,11 @@ extern "C" {
 #endif
 
 #define DAGGER_ABI_MAJOR 1U
-#define DAGGER_ABI_MINOR 1U
+#define DAGGER_ABI_MINOR 2U
 #define DAGGER_ABI_PATCH 0U
 
 #define DAGGER_SECRET_MAX_BYTES 128000U
+#define DAGGER_OPTIONS_MAX_STRUCT_SIZE 4096U
 
 typedef enum dagger_status {
     DAGGER_OK = 0,
@@ -75,7 +76,10 @@ typedef enum dagger_crypto_profile {
     DAGGER_CRYPTO_CNSA2_TRANSITIONAL_X509 = 2
 } dagger_crypto_profile_t;
 
-/* Opaque handles: zero exposed struct layouts across ABI boundaries. */
+/* Opaque handles: zero exposed struct layouts across ABI boundaries.
+ * Library affinity (D-02): opaque handles (dagger_client_t, dagger_cancel_token_t,
+ * dagger_handle_t, dagger_scope_t) are bound to the native library instance/backend
+ * that created them and MUST NOT be passed across different library instances or backends. */
 typedef struct dagger_client dagger_client_t;
 typedef struct dagger_query_builder dagger_query_builder_t;
 typedef struct dagger_handle dagger_handle_t;
@@ -95,7 +99,12 @@ typedef struct dagger_fips_info {
     const char *module_name;
 } dagger_fips_info_t;
 
-/* Extensible options structs: callers must set struct_size = sizeof(*opts) and zero-init. */
+/* Extensible options structs: callers must zero-init and set struct_size = sizeof(*opts).
+ * Readable-buffer precondition (D-14): callers passing an options struct MUST provide at
+ * least sizeof(size_t) readable bytes, and when struct_size >= sizeof(v1_struct), at least
+ * struct_size readable bytes. Implementations accept
+ * sizeof(v1_struct) <= struct_size <= DAGGER_OPTIONS_MAX_STRUCT_SIZE and reject any
+ * non-zero trailing byte beyond known fields with DAGGER_ERR_STRUCT_SIZE. */
 typedef struct dagger_init_options {
     size_t struct_size;
     uint64_t flags;
@@ -235,9 +244,23 @@ dagger_status_t dagger_client_open(
     dagger_error_t **err_out
 );
 
+/* Concurrent-close admission safety (D-01): dagger_client_close revokes new admissions,
+ * cancels and joins the async submit worker, and defers releasing OS descriptors and
+ * secrets until any concurrently admitted FFI call returns (close itself does not block
+ * on unrelated in-flight calls). Double-close is a safe no-op (NULL is ignored; callers
+ * must not race a second close after the client allocation itself has been freed by the
+ * first close). */
 void dagger_client_close(dagger_client_t *client);
 
 int dagger_client_poll_fd(const dagger_client_t *client);
+
+/* LIBDAGGER_1.2: Returns a native waitable manual-reset Win32 Event HANDLE on Windows
+ * (signaled whenever the pending event queue is non-empty or on shutdown), or NULL on
+ * POSIX / invalid client.
+ * Borrowed lifetime (D-09): the returned HANDLE is borrowed and valid only while the
+ * client remains open; it is signaled on shutdown. Callers MUST NOT wait on the handle
+ * concurrently with dagger_client_close without external synchronization or DuplicateHandle. */
+void *dagger_client_wait_handle(const dagger_client_t *client);
 
 dagger_status_t dagger_client_drain_events(
     dagger_client_t *client,
@@ -290,6 +313,9 @@ dagger_status_t dagger_execute_graphql(
     dagger_error_t **err_out
 );
 
+/* Preserved LIBDAGGER_1.0 synchronous contract: executes on the calling thread and invokes
+ * on_log/on_complete before returning. Use dagger_eval_submit (LIBDAGGER_1.2) for non-blocking
+ * asynchronous submission delivering completions and failures through the event queue. */
 dagger_status_t dagger_eval_async(
     dagger_client_t *client,
     const char *graphql_query,
@@ -298,6 +324,18 @@ dagger_status_t dagger_eval_async(
     dagger_eval_complete_cb on_complete,
     dagger_log_cb on_log,
     void *userdata,
+    dagger_error_t **err_out
+);
+
+/* LIBDAGGER_1.2: Non-blocking asynchronous GraphQL submission. Returns immediately with a
+ * monotonic request_id; both success and failure outcomes are queued for dagger_client_drain_events
+ * and wake dagger_client_poll_fd (POSIX) / dagger_client_wait_handle (Windows). */
+dagger_status_t dagger_eval_submit(
+    dagger_client_t *client,
+    const char *graphql_query,
+    size_t query_len,
+    const dagger_cancel_token_t *cancel_token,
+    uint64_t *request_id_out,
     dagger_error_t **err_out
 );
 

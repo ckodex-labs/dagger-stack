@@ -339,6 +339,32 @@
     (= sig_len 9254)
     sig_hex))
 
+(declare-datatypes ((FfiOptionsStruct 0))
+  (((InitOptions) (ClientOptions) (SecretOptions) (VerifyOptions) (ScopeOptions) (ScopeDeriveOptions) (ScopeShutdownOptions))))
+
+(define-fun ffi-min-struct-size ((s FfiOptionsStruct)) Int
+  (ite (= s InitOptions) 32
+  (ite (= s ClientOptions) 56
+  (ite (= s SecretOptions) 48
+  (ite (= s VerifyOptions) 48
+  (ite (= s ScopeOptions) 120
+  (ite (= s ScopeDeriveOptions) 88 64)))))))
+
+(define-fun admit-options-struct-size ((s FfiOptionsStruct) (sz Int) (tail_zero Bool)) Bool
+  (and
+    (>= sz (ffi-min-struct-size s))
+    (<= sz 4096)
+    (or (= sz (ffi-min-struct-size s)) tail_zero)))
+
+(define-fun admit-ffi-init ((sz Int) (min_sz Int) (max_sz Int) (fl Int) (fv Int) (tail_zero Bool) (pv Bool) (post_fail Bool) (is_rel Bool) (req_live Bool)) Bool
+  (and
+    (>= sz min_sz)
+    (<= sz max_sz)
+    (or (= sz min_sz) tail_zero)
+    (= fl 0)
+    (not post_fail)
+    (or (not (or is_rel req_live)) (and pv (> fv 0)))))
+
 (push)
 (declare-const h HashAlg)
 (declare-const rs Sig)
@@ -349,8 +375,30 @@
 (declare-const rsha_hex Bool)
 (declare-const rsig_len Int)
 (declare-const rsig_hex Bool)
+(declare-const fopt FfiOptionsStruct)
+(declare-const fsz Int)
+(declare-const fmin Int)
+(declare-const fmax Int)
+(declare-const ffl Int)
+(declare-const ffv Int)
+(declare-const ftz Bool)
+(declare-const fpv Bool)
+(declare-const fpf Bool)
+(declare-const fis_rel Bool)
+(declare-const freq_live Bool)
 (assert (or
   (and (allowed-hash h) (= h Sha256))
+  (and (admit-options-struct-size fopt fsz ftz)
+       (or (< fsz (ffi-min-struct-size fopt))
+           (> fsz 4096)
+           (and (> fsz (ffi-min-struct-size fopt)) (not ftz))))
+  (and (admit-ffi-init fsz fmin fmax ffl ffv ftz fpv fpf fis_rel freq_live)
+       (or (< fsz fmin)
+           (> fsz fmax)
+           (and (> fsz fmin) (not ftz))
+           (not (= ffl 0))
+           fpf
+           (and (or fis_rel freq_live) (or (not fpv) (<= ffv 0)))))
   (and (valid-reset-evidence rs ra rne rurn rsha_len rsha_hex rsig_len rsig_hex)
        (or (not (= rs MlDsa87))
            (= ra ActorBot)
@@ -384,6 +432,17 @@
   (not (heartbeat-cancelled 3 false))
   (admit-cancel-evidence true 500 40 EffEmitReceipt)
   (admit-history-gate true (valid-reset-evidence MlDsa87 ActorHuman true true 96 true 9254 true))
+  (admit-ffi-init 32 32 4096 0 30000 true true false true true)
+  (admit-ffi-init 40 32 4096 0 30000 true true false true true)
+  (admit-ffi-init 32 32 4096 0 0 true false false false false)
+  (not (admit-ffi-init 32 32 4096 0 0 true false true false false))
+  (admit-options-struct-size InitOptions 32 true)
+  (admit-options-struct-size ClientOptions 64 true)
+  (admit-options-struct-size SecretOptions 48 true)
+  (admit-options-struct-size VerifyOptions 48 true)
+  (admit-options-struct-size ScopeOptions 120 true)
+  (admit-options-struct-size ScopeDeriveOptions 88 true)
+  (admit-options-struct-size ScopeShutdownOptions 64 true)
   (admit-ready true true true true)
   (admit-close 0 300 200 200 200 100 1000))))
 (echo "PROVE_NON_VACUITY_WITNESSES:")

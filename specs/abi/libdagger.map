@@ -39,3 +39,9 @@ LIBDAGGER_1.1 {
     dagger_scope_shutdown;
     dagger_scope_free;
 } LIBDAGGER_1.0;
+
+LIBDAGGER_1.2 {
+  global:
+    dagger_client_wait_handle;
+    dagger_eval_submit;
+} LIBDAGGER_1.1;

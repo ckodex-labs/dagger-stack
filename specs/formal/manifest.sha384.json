@@ -1,9 +1,10 @@
 {
   "files": {
-    "specs/abi/abi-baseline.json": "0451adee5700ecb907df9cd92596078ea1246913b21b81a88e791828f5549aacac65b0676853301fec57b4c881936c35",
-    "specs/abi/dagger.h": "b501d9d2fe24a28cd098f548d53a89dff26fba973a935a936af7e7e613ec4f585a7c24aa498ff3484efeda3ed414aced",
-    "specs/formal/lean/DaggerParity/Spec.lean": "2f10ed18b6b883a8598884edfcf34223d7175e3bab83899e02eea3d1d6cad6032da540c8b157e9bc7583c3a4d744c4ac",
-    "specs/formal/smt/dagger_parity.smt2": "7fb1744f7cb0fc47c27be5775dc61297121740d035bdea4de971575f2889f205dd95f4b224d44219a02101da2b1c51a1",
+    "specs/abi/abi-baseline.json": "a16deb87177f8169ce55cc99a47190a5727d7a7fccd257deb500686405ba013d7be1ef0631fefcfd8af9de322316d587",
+    "specs/abi/dagger.h": "ceb2789db4f56c53b537aeb2ef968412eae139e7042dd9f4561aa399dc63ebf574fd1858149075d08ab9d6a37486a193",
+    "specs/abi/libdagger.map": "3b35b79383f0f2d927de7e1a6508cbafcff35cd5ff793eeaf9894a0da856f1cf11686f8a758f183e42a106315e3999f3",
+    "specs/formal/lean/DaggerParity/Spec.lean": "a5ce64d7b5b06001eac456dbf969da893daab59eefad8e44caac1c7d1ce59371a2aca23b8614e6a97514d6d5df7971a2",
+    "specs/formal/smt/dagger_parity.smt2": "909141f47f90a395cec6764b6f3a53298dfe07a6c855bf502ec156b30a084029adcd54f94d96393db42c64295cef8a2d",
     "specs/policy/fips_crypto.rego": "3a70ab18f369b8a049a06da622f9f1b7ccde5c6c5177443724dd630f4b7af48aab293451b32b9e2d8dc444e9316ddc0e",
     "specs/policy/leased_scope.rego": "8698429d423570b7bf27482358ba30479d2696b7df9c6a889b37a95141cfbd2e748c168c3d0ff5ad21140abb47f91cdf",
     "specs/policy/supply_chain.rego": "2dcf3bcdf89f9ad9da16c5972b02a4513a5ec1db1fb2efd737ed9670f1ecf5f92214f64bca5042b65fe33f2de415f085",

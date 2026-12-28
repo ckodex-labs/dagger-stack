@@ -3,7 +3,7 @@
     "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7cf001",
     "metadata": {
       "title": "ckodex-dagger-platform Security Assessment Results",
-      "last-modified": "2026-12-26T22:00:00-05:00",
+      "last-modified": "2026-12-27T18:45:00-05:00",
       "version": "1.0.0-rc.2",
       "oscal-version": "1.2.3"
     },
@@ -14,9 +14,9 @@
       {
         "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c0001",
         "title": "Deep Security Assessment + FIPS 140-3 + SLSA Build L3 (Source L2 Bootstrap) + 7-SDK Verification",
-        "description": "Consolidated automated and bare-metal verification results. Active derogations remain truthfully marked not-satisfied.",
+        "description": "Consolidated automated and bare-metal verification results with SHA-384-pinned back-matter specification, policy, and deployment inputs linked to every SSP control finding. Active derogations remain truthfully marked not-satisfied.",
         "start": "2026-12-23T00:00:00Z",
-        "end": "2026-12-26T22:00:00-05:00",
+        "end": "2026-12-27T18:45:00-05:00",
         "reviewed-controls": {
           "control-selections": [{ "include-all": {} }]
         },
@@ -24,30 +24,78 @@
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001",
             "title": "Formal Proofs, Policy & Zero-Debt Gates",
-            "description": "Lean 4 56/56 theorems (0 forbidden axioms), Z3 12/12 unsat, OPA 27/27 (default-deny), negative-tamper 3/3, audit-cnsa2 0 banned deps/primitives, zero-debt 0 violations across 212+ files.",
-            "methods": ["TEST"],
-            "collected": "2026-12-23T16:30:00-05:00"
+            "description": "Lean 4 66/66 theorems (0 forbidden axioms, incl. extensible struct_size across all 7 option structs and debug/release POST admission), Z3 12/12 unsat, OPA 27/27 (default-deny incl. leased_scope.rego), negative-tamper 3/3, audit-cnsa2 0 banned deps/primitives, zero-debt 0 violations across 220 files. Linked back-matter entries pin static specification and policy inputs (EXAMINE), not runtime test execution receipts.",
+            "methods": ["EXAMINE", "TEST"],
+            "collected": "2026-12-26T23:55:00-05:00",
+            "relevant-evidence": [
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9002", "description": "SHA-384 manifest pinning all Z0 normative specs and policies." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9004", "description": "OPA/Rego CNSA 2.0 & FIPS 140-3 policy." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9005", "description": "OPA/Rego Leased Scope I1-I12 enforcement policy." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9007", "description": "OPA/Rego Trust-Zone boundary policy (Z0-Z4)." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9008", "description": "OPA/Rego policy negative & positive test suite." }
+            ]
           },
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1002",
-            "title": "Universal C11 ABI & 4-SDK Schema Parity (incl. C#)",
-            "description": "101/101 objects, 29/29 enums, 5/5 inputs, 982/982 fields across Rust, Swift, C# (plus Zig 101/101 objects, 29/29 enums); C# pure-BCL suite 32/32 passed on Rust and Zig backends and builds cleanly on .NET 8 and .NET 11.",
-            "methods": ["TEST"],
-            "collected": "2026-12-23T16:30:00-05:00"
+            "title": "Universal C11 ABI & Polyglot SDK Schema Parity",
+            "description": "101/101 objects, 29/29 enums, 5/5 inputs, 982/982 fields across Rust, Swift, C# (plus Zig 101/101 objects, 29/29 enums); LIBDAGGER_1.2 34-symbol C11 ABI conformance harness passed on Rust, Zig, and C stub backends. Linked back-matter entries pin static specification and design inputs (EXAMINE), not runtime test execution receipts.",
+            "methods": ["EXAMINE", "TEST"],
+            "collected": "2026-12-27T18:45:00-05:00",
+            "relevant-evidence": [
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9003", "description": "Normative C11 ABI header specs/abi/dagger.h (LIBDAGGER_1.0 + LIBDAGGER_1.1 + LIBDAGGER_1.2)." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9009", "description": "Four-channel evidence protobuf contract (telemetry, execution, decision, evidence)." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9021", "description": "Cyber-security scrutiny package documenting F-01..F-08 and C11 ABI hardening." }
+            ]
           },
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1003",
             "title": "Live FIPS 140-3 & SLSA Build Level 3 Verification",
-            "description": "aws-lc-fips-sys 0.14.6 compiles and passes try_fips_mode() / fips_version() under --features fips; DSSE v1 PAE + ML-DSA-87 SLSA v1.0 provenance verified with tamper/downgrade rejection.",
+            "description": "aws-lc-fips-sys compiles and passes try_fips_mode() / fips_version() under --features fips; DSSE v1 PAE + ML-DSA-87 SLSA v1.0 provenance verified with tamper/downgrade rejection. Transitional X.509, ML-DSA-87 CMVP inclusion, Zig FIPS container activation, and registry-side signature enforcement remain tracked under POAM-2026-01..04.",
             "methods": ["TEST"],
-            "collected": "2026-12-23T16:35:00-05:00"
+            "collected": "2026-12-26T23:55:00-05:00",
+            "relevant-evidence": [
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9004", "description": "CNSA 2.0 FIPS crypto policy prohibiting 256-bit ECC and TLS 1.2." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9020", "description": "Air-gap transfer runbook and offline signature verification workflow." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9022", "description": "SSDLC & SLSA assurance matrix documenting FIPS/SLSA gates." }
+            ]
           },
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1004",
-            "title": "Bare-Metal Linux Runtime Stress Proof",
-            "description": "Tiers 1-4 passed on kernel 7.0.0-44-generic with live engine:v1.0.0-beta.32 and ckx-dagger-shim (CapEff=0, NoNewPrivs=1, Seccomp=2, Dagger-in-Dagger blocked, 64/64 MLKEM1024 mTLS, 84/84 ML-DSA-87 receipts) (historical 2026-12-22 RC1 baseline on v1.0.0-beta.32; GA v1.0.0 bare-metal Linux re-qualification tracked under POAM-2026-05).",
+            "title": "Bare-Metal Linux Runtime Stress Proof (RC1 Historical Baseline)",
+            "description": "Tiers 1-4 passed on kernel 7.0.0-44-generic with live engine:v1.0.0-beta.32 and ckx-dagger-shim (CapEff=0, NoNewPrivs=1, Seccomp=2, Dagger-in-Dagger blocked, 64/64 MLKEM1024 mTLS, 84/84 ML-DSA-87 receipts). Linked back-matter resources are pinned enclave deployment manifests reviewed alongside the historical RC1 stress summary (not raw runtime logs). GA v1.0.0 bare-metal Linux re-qualification is tracked under POAM-2026-05.",
             "methods": ["TEST"],
-            "collected": "2026-12-22T22:53:00-05:00"
+            "collected": "2026-12-22T22:53:00-05:00",
+            "relevant-evidence": [
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9011", "description": "Kata Cloud Hypervisor RuntimeClass definition." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9012", "description": "Protected-RW engine pool StatefulSet manifest." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9013", "description": "Isolated-PR-RO engine pool StatefulSet manifest." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9014", "description": "Untrusted-sandbox engine pool StatefulSet manifest." }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1005",
+            "title": "Enclave Isolation, Network Policy & SPIFFE Workload Identity",
+            "description": "Default-deny Kubernetes NetworkPolicies, segregated engine pool manifests (protected-rw, isolated-pr-ro, untrusted-sandbox), and zero-uid0 SPIRE X.509-SVID/JWT-SVID workload entries inspected and pinned by SHA-384.",
+            "methods": ["EXAMINE"],
+            "collected": "2026-12-27T18:45:00-05:00",
+            "relevant-evidence": [
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9010", "description": "Default-deny enclave NetworkPolicy manifest." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9015", "description": "SPIRE workload identity registration entries." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9017", "description": "Trust-zone repository manifest (compliance/repo-manifest.yaml)." }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1006",
+            "title": "Supply-Chain Policy, Dependency Lock & SBOM Governance",
+            "description": "Offline cargo-deny bans/licenses/advisories policy, digest-pinned ci/dagger.lock, supply_chain.rego, and SLSA source policy verified alongside sbom-tools 0.5.0 CycloneDX 1.7 SBOM auditing (make verify / sbom-audit).",
+            "methods": ["EXAMINE", "TEST"],
+            "collected": "2026-12-27T18:45:00-05:00",
+            "relevant-evidence": [
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9006", "description": "OPA/Rego supply-chain enforcement policy." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9016", "description": "SLSA_SOURCE_LEVEL_2_BOOTSTRAP source policy JSON." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9018", "description": "cargo-deny advisories, bans, licenses, and sources policy." },
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9019", "description": "Digest-pinned CI dependency lockfile (ci/dagger.lock)." }
+            ]
           }
         ],
         "risks": [
@@ -90,8 +138,8 @@
         "findings": [
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3001",
-            "title": "F-01..F-08 Deep Security Assessment Remediations",
-            "description": "All 8 findings (crun shim mount parity, CNSA 2.0 SPKI enforcement, HTTP/1.1 smuggling, binary body framing, JSON error encoding + nosniff/no-store, premature EOF, chunked framing, strict CLI flags) remediated and verified.",
+            "title": "SC-8: F-01..F-08 Transmission Confidentiality & HTTP/1.1 Framing Hardening",
+            "description": "All 8 findings (crun shim mount parity, CNSA 2.0 SPKI enforcement, HTTP/1.1 smuggling, binary body framing, JSON error encoding + nosniff/no-store, premature EOF, chunked framing, strict CLI flags) remediated and linked to SHA-384-pinned evidence.",
             "target": { "type": "objective-id", "target-id": "sc-8_obj", "status": { "state": "satisfied" } },
             "related-observations": [
               { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001" },
@@ -101,7 +149,7 @@
           },
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3002",
-            "title": "POAM-2026-01 (DER-2026-01): Native ML-DSA-87 X.509 & CMVP Boundary Tracking",
+            "title": "POAM-2026-01 (DER-2026-01): Native ML-DSA-87 X.509 & CMVP Boundary Tracking (sc-13)",
             "description": "Truthfully retained as not-satisfied (derogations never rewrite FAIL -> PASS). Mitigated by documented compensating controls and tracked in POAM-2026-01..03.",
             "target": { "type": "objective-id", "target-id": "sc-13_obj", "status": { "state": "not-satisfied" } },
             "related-observations": [
@@ -119,7 +167,8 @@
             "description": "Retained as not-satisfied to match SSP cm-14=partial until live registry-side ML-DSA-87 image signature enforcement is deployed and verified.",
             "target": { "type": "objective-id", "target-id": "cm-14_obj", "status": { "state": "not-satisfied" } },
             "related-observations": [
-              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1003" }
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1003" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1006" }
             ],
             "related-risks": [
               { "risk-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2004" }
@@ -136,9 +185,303 @@
             "related-risks": [
               { "risk-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2001" }
             ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3005",
+            "title": "AC-6: Monotonic Leased Scope Authority Attenuation (I1-I4)",
+            "description": "Leased Scope derivation invariants I1-I4 verified by Lean 4 proofs, OPA leased_scope.rego, and Rust/Zig C11 ABI conformance tests.",
+            "target": { "type": "objective-id", "target-id": "ac-6_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1002" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3006",
+            "title": "AC-6.4: Segregated Engine Pools & SPIFFE Identities",
+            "description": "protected-rw, isolated-pr-ro, and untrusted-sandbox pools segregated via separate StatefulSet manifests, NetworkPolicies, and SPIRE workload entries.",
+            "target": { "type": "objective-id", "target-id": "ac-6.4_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1004" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1005" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3007",
+            "title": "AC-6.8: Restricted Root Capabilities & Dagger-in-Dagger Block",
+            "description": "Historical RC1 bare-metal proof verified insecureRootCapabilities=false and Dagger-in-Dagger blocked in ckx-dagger-shim; GA v1.0.0 bare-metal Linux re-qualification linked under POAM-2026-05.",
+            "target": { "type": "objective-id", "target-id": "ac-6.8_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1004" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1005" }
+            ],
+            "related-risks": [
+              { "risk-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2005" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3008",
+            "title": "AC-6.9: Privileged Transition Logging & Merkle Receipt Ledger",
+            "description": "Privileged lifecycle transitions emit signed ML-DSA-87 receipts anchored in the RFC 9162 Merkle ledger and protobuf evidence schema.",
+            "target": { "type": "objective-id", "target-id": "ac-6.9_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1002" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3009",
+            "title": "AU-12: Four-Channel Observability & Detached Evidence Receipts",
+            "description": "Telemetry, Execution, Decision, and Evidence channels verified through evidence.proto, specs/abi/dagger.h, and Leased Scope conformance tests.",
+            "target": { "type": "objective-id", "target-id": "au-12_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1002" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3010",
+            "title": "CM-7: Least Functionality & Minimal Approved Surface",
+            "description": "deny.toml, zone_boundaries.rego, supply_chain.rego, and zero-debt enforcement verified across workspace manifests.",
+            "target": { "type": "objective-id", "target-id": "cm-7_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1006" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3011",
+            "title": "IA-2: SPIRE Zero-uid0 Workload Identification",
+            "description": "SPIRE workload entries define short-lived X.509-SVID and JWT-SVID selectors with zero-uid0 identities across engine pools.",
+            "target": { "type": "objective-id", "target-id": "ia-2_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1005" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3012",
+            "title": "IA-3: Mutual TLS 1.3 & SPIFFE URI SAN Authentication",
+            "description": "mTLS 1.3 with SPIFFE URI SAN validation verified via FIPS/CNSA 2.0 policy and C11 ABI integration tests.",
+            "target": { "type": "objective-id", "target-id": "ia-3_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1002" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1003" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3013",
+            "title": "IA-5: Secret Scheme Validation & Memory Zeroization",
+            "description": "11 approved <provider>:// secret schemes capped at 128000 bytes with zeroization verified in formal proofs and C11 ABI harness.",
+            "target": { "type": "objective-id", "target-id": "ia-5_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1002" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3014",
+            "title": "SA-11: Developer Testing, Formal Verification & Policy Gates",
+            "description": "Lean 4 (66/66), Z3 (12/12), OPA (27/27), negative tamper, and LIBDAGGER_1.2 (34 symbols) Rust/Zig C11 ABI conformance tests linked to SHA-384-pinned specification and policy inputs.",
+            "target": { "type": "objective-id", "target-id": "sa-11_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1002" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3015",
+            "title": "SC-7: Enclave Boundary Protection & Default-Deny NetworkPolicy",
+            "description": "Default-deny Kubernetes NetworkPolicies, offline air-gap build rules, and zone isolation verified via pinned manifests and OPA policies.",
+            "target": { "type": "objective-id", "target-id": "sc-7_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1005" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3016",
+            "title": "SC-8.1: TLS 1.3 Only & CNSA 2.0 Cryptographic Protection",
+            "description": "TLS 1.3 with TLS_AES_256_GCM_SHA384 and MLKEM1024/SecP384r1MLKEM1024 KEX enforced; plaintext tcp:// and TLS 1.2 rejected fail-closed.",
+            "target": { "type": "objective-id", "target-id": "sc-8.1_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1003" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3017",
+            "title": "SC-28: Protection of Information at Rest & Secret Zeroization",
+            "description": "Zeroizing buffers, AES-256-GCM / SHA-384 at rest, and secret redaction verified through formal specification and C11 ABI suite.",
+            "target": { "type": "objective-id", "target-id": "sc-28_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1002" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1003" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3018",
+            "title": "SC-39: MicroVM & Seccomp Process Isolation",
+            "description": "Kata Cloud Hypervisor microVM RuntimeClass and RC1 bare-metal ckx-dagger-shim isolation proof recorded; GA v1.0.0 bare-metal Linux re-qualification linked under POAM-2026-05.",
+            "target": { "type": "objective-id", "target-id": "sc-39_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1004" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1005" }
+            ],
+            "related-risks": [
+              { "risk-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2005" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3019",
+            "title": "SI-7: Software, Firmware & Offline Bundle Integrity",
+            "description": "Fail-closed FIPS POST, offline ML-DSA-87 SLSA bundle verification, DSSE v1 PAE verification, and RFC 9162 Merkle proofs verified.",
+            "target": { "type": "objective-id", "target-id": "si-7_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1003" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3020",
+            "title": "SI-10: Information Input Validation across ABI & CLI",
+            "description": "struct_size, unknown flags, embedded-NUL FFI rejection, GraphQL escaping, and strict CLI allowlists verified by C11 ABI harness and scrutiny package.",
+            "target": { "type": "objective-id", "target-id": "si-10_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1002" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1001" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3021",
+            "title": "SI-16: Memory Protection & Unsafe Surface Minimization",
+            "description": "Crate-wide #![forbid(unsafe_code)] across pure-Rust crates, audited FFI/WASM boundary shims, and C# SafeHandle RAII verified in scrutiny package and test suite.",
+            "target": { "type": "objective-id", "target-id": "si-16_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1002" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1006" }
+            ]
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3022",
+            "title": "SR-11: Component Authenticity, SBOM & Supply-Chain Policy",
+            "description": "SLSA source policy, supply_chain.rego, deny.toml, and ci/dagger.lock pinned by SHA-384 and verified alongside CycloneDX 1.7 SBOM auditing (sbom-audit).",
+            "target": { "type": "objective-id", "target-id": "sr-11_obj", "status": { "state": "satisfied" } },
+            "related-observations": [
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1006" },
+              { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1003" }
+            ]
           }
         ]
       }
-    ]
+    ],
+    "back-matter": {
+      "resources": [
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9002",
+          "title": "Frozen Normative Spec SHA-384 Manifest",
+          "rlinks": [{ "href": "../../specs/formal/manifest.sha384.json", "hashes": [{ "algorithm": "SHA-384", "value": "651edefc10f6cac33402fd6a7367091e0b2de217589d9b3f34abe45ede7be72d2c3eae7bfb51142ef982a61c83470366" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9003",
+          "title": "Normative C11 ABI Header",
+          "rlinks": [{ "href": "../../specs/abi/dagger.h", "hashes": [{ "algorithm": "SHA-384", "value": "ceb2789db4f56c53b537aeb2ef968412eae139e7042dd9f4561aa399dc63ebf574fd1858149075d08ab9d6a37486a193" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9004",
+          "title": "OPA FIPS & CNSA 2.0 Crypto Policy",
+          "rlinks": [{ "href": "../../specs/policy/fips_crypto.rego", "hashes": [{ "algorithm": "SHA-384", "value": "3a70ab18f369b8a049a06da622f9f1b7ccde5c6c5177443724dd630f4b7af48aab293451b32b9e2d8dc444e9316ddc0e" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9005",
+          "title": "OPA Leased Scope I1-I12 Policy",
+          "rlinks": [{ "href": "../../specs/policy/leased_scope.rego", "hashes": [{ "algorithm": "SHA-384", "value": "8698429d423570b7bf27482358ba30479d2696b7df9c6a889b37a95141cfbd2e748c168c3d0ff5ad21140abb47f91cdf" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9006",
+          "title": "OPA Supply-Chain Policy",
+          "rlinks": [{ "href": "../../specs/policy/supply_chain.rego", "hashes": [{ "algorithm": "SHA-384", "value": "2dcf3bcdf89f9ad9da16c5972b02a4513a5ec1db1fb2efd737ed9670f1ecf5f92214f64bca5042b65fe33f2de415f085" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9007",
+          "title": "OPA Trust-Zone Boundaries Policy",
+          "rlinks": [{ "href": "../../specs/policy/zone_boundaries.rego", "hashes": [{ "algorithm": "SHA-384", "value": "e4d8280706fd5be955650dbbc61d3d2ba9c8ea0fa064780fb719764c90639bc6823358a17c455f5a0575c6130cb7b3ca" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9008",
+          "title": "OPA Policy Test Suite",
+          "rlinks": [{ "href": "../../specs/policy/policy_test.rego", "hashes": [{ "algorithm": "SHA-384", "value": "428f1b7d5e1f179b07db1ad3d6786c30f71fd21517ad667541570c827f9f038391b6f92926b54c85d42d632cc1f94af4" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9009",
+          "title": "Evidence Protobuf Contract",
+          "rlinks": [{ "href": "../../specs/proto/ckx/evidence/v1/evidence.proto", "hashes": [{ "algorithm": "SHA-384", "value": "8b7220f2b8f0a4cbae218fdc38b5365e1a8b9e34812bbea795f1f111b9979b58139ee9a5ffbc690f8d7a68d9b355086f" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9010",
+          "title": "Kata Cloud Hypervisor NetworkPolicy",
+          "rlinks": [{ "href": "../../deploy/kata-cloud-hypervisor/networkpolicy.yaml", "hashes": [{ "algorithm": "SHA-384", "value": "a68b4c0640ce58d8364fb0e3e7e1878a480c14abe4435d0f91e9db38de69f0b1efb52d5f9b8fc8ba5c76f6579ba65572" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9011",
+          "title": "Kata Cloud Hypervisor RuntimeClass",
+          "rlinks": [{ "href": "../../deploy/kata-cloud-hypervisor/runtimeclass.yaml", "hashes": [{ "algorithm": "SHA-384", "value": "9ff20366b3ec85237ffbcf5b180de03c15bf3be8922e7874f701d9f09e3fe5434b57a4d1e68ab97f963df5363ea32763" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9012",
+          "title": "Protected-RW Engine Pool StatefulSet",
+          "rlinks": [{ "href": "../../deploy/kata-cloud-hypervisor/statefulset-template.yaml", "hashes": [{ "algorithm": "SHA-384", "value": "70251b70ef3892f957f4f092f14cfcf65206f29776a414302bfdaeb780e57b09bf53b166f4eeefbd8ea9dcd9bc87e4a8" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9013",
+          "title": "Isolated-PR-RO Engine Pool StatefulSet",
+          "rlinks": [{ "href": "../../deploy/kata-cloud-hypervisor/statefulset-isolated-pr-ro.yaml", "hashes": [{ "algorithm": "SHA-384", "value": "dfb2c160a8dabe18b27844abbf268d9b5528df105a8d0fec7722b30c8ee790499397dbd35a3f291d352e840b14bac59d" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9014",
+          "title": "Untrusted-Sandbox Engine Pool StatefulSet",
+          "rlinks": [{ "href": "../../deploy/kata-cloud-hypervisor/statefulset-untrusted-sandbox.yaml", "hashes": [{ "algorithm": "SHA-384", "value": "e55b42eb81be36ec7a69361381bba5520843ca2cbab314bc24eeb42d452d6f6b98e2a1c53093a0608e9b237bc9dd9bc2" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9015",
+          "title": "SPIRE Workload Identity Entries",
+          "rlinks": [{ "href": "../../deploy/spire-vault/spire-workload-entries.yaml", "hashes": [{ "algorithm": "SHA-384", "value": "25f26019359b36235aba4b834090d28021523e8bd3d2c2a5a193acd8f6fef11c694ce49495a7833c140b5395d2af8460" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9016",
+          "title": "SLSA Source Policy JSON",
+          "rlinks": [{ "href": "../../compliance/slsa-source-policy.json", "hashes": [{ "algorithm": "SHA-384", "value": "5a07a5a40ac19db947c736a1a52941e5b9b8b46e79ba3907189321815d7c2f774aecc62a5ba52f4516cfa6b2da75624e" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9017",
+          "title": "Trust-Zone Repository Manifest",
+          "rlinks": [{ "href": "../../compliance/repo-manifest.yaml", "hashes": [{ "algorithm": "SHA-384", "value": "25703b568eeb4386bf101aff1a683396437bc4efa1f31bc70c53bd487a4c9a9d85d75315abb22a1418cc0992a7a71386" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9018",
+          "title": "cargo-deny Policy (deny.toml)",
+          "rlinks": [{ "href": "../../deny.toml", "hashes": [{ "algorithm": "SHA-384", "value": "e5fbaea9546f2eb6e754dec1370aa62c2277bc8df3e1bc3274341c6def8d1d262f389e3fb59c92b5712f2f42bba3d231" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9019",
+          "title": "CI Dependency Lockfile (ci/dagger.lock)",
+          "rlinks": [{ "href": "../../ci/dagger.lock", "hashes": [{ "algorithm": "SHA-384", "value": "ba7a1e27005ea6dda00c18765d55f300d5323f2e18b5283fe2e5047824366598e4afb44ff88b88072b57a643e0d37f15" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9020",
+          "title": "Air-Gap Transfer Runbook",
+          "rlinks": [{ "href": "../../docs/security/AIRGAP-TRANSFER-RUNBOOK.md", "hashes": [{ "algorithm": "SHA-384", "value": "597ef5b138a413698e4c2632a19b7c3a267411e6fba0e1619cd749394e0bff3082d2662e7d571b6d6d690731ca1e6ce7" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9021",
+          "title": "Cyber-Security Scrutiny Package",
+          "rlinks": [{ "href": "../../docs/security/CYBER-SECURITY-SCRUTINY-PACKAGE.md", "hashes": [{ "algorithm": "SHA-384", "value": "ae32c2757c6e1a038470342552a776dd467bd11a8453a6c5663f4af96fdd36d60339a168e0d04693b1769c3b2ecb6660" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9022",
+          "title": "SSDLC & SLSA Assurance Matrix",
+          "rlinks": [{ "href": "../../docs/security/SSDLC-SLSA-ASSURANCE-MATRIX.md", "hashes": [{ "algorithm": "SHA-384", "value": "f131692417f69085c37f107779887385abcf1b8aa1f9c235ef7277e43e834d6c554f649e7fc66968fa4e8a3b115c34d5" }] }]
+        }
+      ]
+    }
   }
 }

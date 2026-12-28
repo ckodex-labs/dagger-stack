@@ -53,7 +53,7 @@
         }
       ],
       "system-name": "CKODEX Sovereign Dagger Platform",
-      "description": "Air-gapped, FIPS 140-3 / CNSA 2.0 governed Dagger 1.0 execution platform with Kata Cloud Hypervisor microVM isolation, universal LIBDAGGER_1.1 C11 ABI across 7 polyglot SDKs, Leased Scope I1-I12 governance, SLSA Build Level 3 release pipeline, and SLSA_SOURCE_LEVEL_2_BOOTSTRAP source policy (target SLSA_SOURCE_LEVEL_3).",
+      "description": "Air-gapped, FIPS 140-3 / CNSA 2.0 governed Dagger 1.0 execution platform with Kata Cloud Hypervisor microVM isolation, universal LIBDAGGER_1.2 C11 ABI (34 exported symbols) across 7 polyglot SDKs, Leased Scope I1-I12 governance, SLSA Build Level 3 release pipeline, and SLSA_SOURCE_LEVEL_2_BOOTSTRAP source policy (target SLSA_SOURCE_LEVEL_3).",
       "security-sensitivity-level": "high",
       "system-information": {
         "information-types": [
@@ -160,7 +160,7 @@
         },
         {
           "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5a2003",
-          "description": "Universal LIBDAGGER_1.1 Polyglot SDKs (Rust, Zig, Go purego, Swift 6, C# .NET pure-BCL, Python CFFI, Browser WASM)."
+          "description": "Universal LIBDAGGER_1.2 Polyglot SDKs (Rust, Zig, Go purego, Swift 6, C# .NET pure-BCL, Python CFFI, Browser WASM)."
         }
       ]
     },
@@ -316,7 +316,7 @@
               "implementation-status": {
                 "state": "implemented"
               },
-              "description": "Lean 4 (56/56 theorems), Z3 (12/12 unsat), OPA (27/27 default-deny), negative tamper, and 7-SDK adversarial test suites.",
+              "description": "Lean 4 (66/66 theorems), Z3 (12/12 unsat), OPA (27/27 default-deny), negative tamper, and 7-SDK adversarial test suites.",
               "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0b01"
             }
           ]

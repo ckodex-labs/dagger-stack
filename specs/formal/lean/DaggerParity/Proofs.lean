@@ -137,15 +137,83 @@ theorem transitional_p384_requires_x509_and_derogation
     (cases tls <;> cases cipher <;> cases kex <;> simp [admitCrypto, allowedKex, allowedSig])
 
 theorem ffi_rejects_bad_struct_size_unknown_flags_or_unverified_fips
-    (sz exp fl fv : Nat) (pv : Bool)
-    (h : sz ≠ exp ∨ fl ≠ 0 ∨ pv = false ∨ fv = 0) :
-    admitFfiInit sz exp fl fv pv = false := by
+    (sz minSz maxSz fl fv : Nat) (tailZero pv pf isRel reqLive : Bool)
+    (h : sz < minSz ∨ sz > maxSz ∨ (sz > minSz ∧ tailZero = false) ∨ fl ≠ 0 ∨
+         pf = true ∨ ((isRel = true ∨ reqLive = true) ∧ (pv = false ∨ fv = 0))) :
+    admitFfiInit sz minSz maxSz fl fv tailZero pv pf isRel reqLive = false := by
   unfold admitFfiInit
-  rcases h with hsz | hfl | hpv | hfv
-  · simp [hsz]
+  rcases h with hlt | hgt | ⟨hgtMin, htz⟩ | hfl | hpf | ⟨hreq, hfips⟩
+  · have hnot : ¬ (minSz ≤ sz) := Nat.not_le_of_gt hlt
+    simp [hnot]
+  · have hnot : ¬ (sz ≤ maxSz) := Nat.not_le_of_gt hgt
+    simp [hnot]
+  · have hne : sz ≠ minSz := Nat.ne_of_gt hgtMin
+    simp [hne, htz]
   · simp [hfl]
-  · simp [hpv]
-  · simp [hfv]
+  · simp [hpf]
+  · rcases hreq with rfl | rfl <;> rcases hfips with rfl | rfl <;> simp
+
+theorem ffi_init_explicit_post_failure_always_rejected
+    (sz minSz maxSz fl fv : Nat) (tailZero pv isRel reqLive : Bool) :
+    admitFfiInit sz minSz maxSz fl fv tailZero pv true isRel reqLive = false := by
+  unfold admitFfiInit
+  simp
+
+theorem ffi_init_release_or_live_post_fails_closed
+    (sz minSz maxSz fl fv : Nat) (tailZero pv pf isRel reqLive : Bool)
+    (hreq : isRel = true ∨ reqLive = true)
+    (hfips : pv = false ∨ fv = 0) :
+    admitFfiInit sz minSz maxSz fl fv tailZero pv pf isRel reqLive = false := by
+  unfold admitFfiInit
+  rcases hreq with rfl | rfl <;> rcases hfips with rfl | rfl <;> simp
+
+theorem ffi_init_debug_optional_post_admitted :
+    admitFfiInit 32 32 DAGGER_OPTIONS_MAX_STRUCT_SIZE 0 0 true false false false false = true := by
+  decide
+
+theorem ffi_options_struct_size_rejects_under_min
+    (s : FfiOptionsStruct) (sz : Nat) (tail : List UInt8)
+    (h : sz < ffiMinStructSize s) :
+    admitOptionsStructSize s sz tail = false := by
+  unfold admitOptionsStructSize
+  have hnot : ¬ (ffiMinStructSize s ≤ sz) := Nat.not_le_of_gt h
+  simp [hnot]
+
+theorem ffi_options_struct_size_rejects_over_max
+    (s : FfiOptionsStruct) (sz : Nat) (tail : List UInt8)
+    (h : sz > DAGGER_OPTIONS_MAX_STRUCT_SIZE) :
+    admitOptionsStructSize s sz tail = false := by
+  unfold admitOptionsStructSize
+  have hnot : ¬ (sz ≤ DAGGER_OPTIONS_MAX_STRUCT_SIZE) := Nat.not_le_of_gt h
+  simp [hnot]
+
+theorem ffi_options_struct_size_rejects_nonzero_tail
+    (s : FfiOptionsStruct) (sz : Nat) (tail : List UInt8)
+    (hgt : sz > ffiMinStructSize s)
+    (hnz : ∃ b ∈ tail, b ≠ 0) :
+    admitOptionsStructSize s sz tail = false := by
+  unfold admitOptionsStructSize
+  have hne : sz ≠ ffiMinStructSize s := Nat.ne_of_gt hgt
+  rcases hnz with ⟨b, hb, hbnz⟩
+  have hnotAll : tail.all (· == 0) = false := by
+    rw [List.all_eq_false]
+    exact ⟨b, hb, by simp [hbnz]⟩
+  simp [hne, hnotAll]
+
+theorem ffi_options_struct_size_rejects_wrong_tail_length
+    (s : FfiOptionsStruct) (sz : Nat) (tail : List UInt8)
+    (h : tail.length ≠ sz - ffiMinStructSize s) :
+    admitOptionsStructSize s sz tail = false := by
+  unfold admitOptionsStructSize
+  simp [h]
+
+theorem ffi_options_struct_size_admits_exact_v1 (s : FfiOptionsStruct) :
+    admitOptionsStructSize s (ffiMinStructSize s) [] = true := by
+  cases s <;> decide
+
+theorem ffi_options_struct_size_admits_v1_plus_8_zero_tail (s : FfiOptionsStruct) :
+    admitOptionsStructSize s (ffiMinStructSize s + 8) [0, 0, 0, 0, 0, 0, 0, 0] = true := by
+  cases s <;> decide
 
 /-! ## Domain E Theorems: OCI Runtime FSM & Confinement Parity -/
 
@@ -333,7 +401,11 @@ theorem cnsa2_rejects_sha256_hash :
   rfl
 
 theorem ffi_valid_init_admitted :
-    admitFfiInit 64 64 0 30000 true = true := by
+    admitFfiInit 32 32 DAGGER_OPTIONS_MAX_STRUCT_SIZE 0 30000 true true false true true = true := by
+  decide
+
+theorem ffi_extensible_struct_size_accepts_zero_tail :
+    admitFfiInit 40 32 DAGGER_OPTIONS_MAX_STRUCT_SIZE 0 30000 true true false true true = true := by
   decide
 
 theorem oci_valid_lifecycle_and_spawn_admitted :

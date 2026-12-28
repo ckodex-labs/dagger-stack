@@ -12,7 +12,7 @@ use crate::{now_unix_s, run_cmd, run_cmd_checked, schema, sha384_file};
 
 const ALLOWED_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
 const FORBIDDEN_AXIOMS: &[&str] = &["sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler"];
-const EXPECTED_LEAN_THEOREMS: usize = 56;
+const EXPECTED_LEAN_THEOREMS: usize = 66;
 const EXPECTED_Z3_OBLIGATIONS: &[&str] = &[
     "PROVE_PR_NONINTERFERENCE",
     "PROVE_CNSA2_ZERO_256ECC_TLS12",
@@ -47,6 +47,7 @@ fn frozen_spec_files(root: &Path) -> Result<Vec<String>, String> {
         "specs/formal/lean/DaggerParity/Spec.lean".to_string(),
         "specs/formal/smt/dagger_parity.smt2".to_string(),
         "specs/abi/dagger.h".to_string(),
+        "specs/abi/libdagger.map".to_string(),
         "specs/abi/abi-baseline.json".to_string(),
         "specs/policy/fips_crypto.rego".to_string(),
         "specs/policy/leased_scope.rego".to_string(),
@@ -549,7 +550,7 @@ fn check_nm_symbols(
     let missing: Vec<&String> = expected.difference(&defined).collect();
     if !missing.is_empty() {
         return Err(format!(
-            "Missing LIBDAGGER_1.1 symbols in {binary_rel}: {missing:?}"
+            "Missing LIBDAGGER_1.2 symbols in {binary_rel}: {missing:?}"
         ));
     }
     Ok(())
@@ -566,6 +567,34 @@ fn check_nm_symbols(
     ))
 }
 
+fn parse_version_script_symbols(content: &str) -> BTreeSet<String> {
+    let mut syms = BTreeSet::new();
+    let mut in_global = false;
+    for raw_line in content.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "global:" {
+            in_global = true;
+            continue;
+        }
+        if line == "local:" || line.starts_with('}') {
+            in_global = false;
+            continue;
+        }
+        if in_global {
+            for tok in line.split(|c: char| c.is_whitespace() || c == ';') {
+                let sym = tok.trim();
+                if sym.starts_with("dagger_") {
+                    syms.insert(sym.to_string());
+                }
+            }
+        }
+    }
+    syms
+}
+
 fn check_runtime_and_abi_parity(root: &Path) -> Result<Value, String> {
     run_cmd_checked(
         "make",
@@ -579,6 +608,26 @@ fn check_runtime_and_abi_parity(root: &Path) -> Result<Value, String> {
         root,
         &[],
     )?;
+    run_cmd_checked(
+        "make",
+        &[
+            "-C",
+            "client-core/conformance",
+            "test-rust",
+            "test-zig",
+            "verify-soname-script-elf",
+        ],
+        root,
+        &[("DAGGER_SESSION_TOKEN", "loopback-fixture")],
+    )?;
+    if cfg!(target_os = "linux") {
+        run_cmd_checked(
+            "make",
+            &["-C", "client-core/conformance", "linux-soname-rust"],
+            root,
+            &[("DAGGER_SESSION_TOKEN", "loopback-fixture")],
+        )?;
+    }
     let baseline: Value = serde_json::from_str(
         &fs::read_to_string(root.join("specs/abi/abi-baseline.json"))
             .map_err(|e| format!("read abi-baseline.json: {e}"))?,
@@ -592,6 +641,16 @@ fn check_runtime_and_abi_parity(root: &Path) -> Result<Value, String> {
         .collect();
     if expected_syms.is_empty() {
         return Err("abi-baseline.json exported_symbols is empty".to_string());
+    }
+    let map_content = fs::read_to_string(root.join("specs/abi/libdagger.map"))
+        .map_err(|e| format!("read specs/abi/libdagger.map: {e}"))?;
+    let map_syms = parse_version_script_symbols(&map_content);
+    let missing_in_map: Vec<&String> = expected_syms.difference(&map_syms).collect();
+    let extra_in_map: Vec<&String> = map_syms.difference(&expected_syms).collect();
+    if !missing_in_map.is_empty() || !extra_in_map.is_empty() {
+        return Err(format!(
+            "specs/abi/libdagger.map symbol mismatch against abi-baseline.json: missing={missing_in_map:?}, extra={extra_in_map:?}"
+        ));
     }
     check_nm_symbols(
         root,
@@ -665,6 +724,7 @@ fn check_runtime_and_abi_parity(root: &Path) -> Result<Value, String> {
     Ok(json!({
         "status": "PASS",
         "cabi_implementations_verified": ["c11-stub", "rust-ffi", "zig-cabi"],
+        "conformance_regressions_verified": ["rust-ffi", "zig-cabi", "soname-elf-map"],
         "go_purego_universal_cabi_verified": ["rust-ffi", "zig-cabi"],
         "zone_z4_deploy_and_ci_verified": true,
         "abi_symbols_verified_per_impl": expected_syms.len(),
@@ -865,8 +925,10 @@ fn check_dagger_1_0_parity_matrix(root: &Path) -> Result<Value, String> {
                 && adapters_http.contains("Authorization: Basic"),
         ),
         (
-            "c11_abi_32_symbols_rust_and_zig",
+            "c11_abi_34_symbols_rust_and_zig",
             dagger_h.contains("dagger_client_poll_fd")
+                && dagger_h.contains("dagger_client_wait_handle")
+                && dagger_h.contains("dagger_eval_submit")
                 && dagger_h.contains("dagger_scope_boot")
                 && root
                     .join("client-core/zig/libdagger-zig/src/cabi.zig")
@@ -954,7 +1016,7 @@ pub fn run_all(root: &Path, manifest_path: &Path, receipt_path: &Path) -> Result
                     opa_res["differential_cases_verified"].as_u64().unwrap_or(0)
                 ),
                 format!(
-                    "3-way C11 ABI conformance (Rust liblibdagger_ffi.a and Zig libdagger_zig.a; {} LIBDAGGER_1.1 symbols verified in both Rust and Zig)",
+                    "3-way C11 ABI conformance (Rust liblibdagger_ffi.a and Zig libdagger_zig.a; {} LIBDAGGER_1.2 symbols verified in both Rust and Zig)",
                     rt_res["abi_symbols_verified_per_impl"].as_u64().unwrap_or(0)
                 ),
                 format!(
