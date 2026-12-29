@@ -39,16 +39,17 @@ jobs:
           rustc --version | grep -q "1.100.1"
           cargo --version
           go version
-      - name: Install Zig, OpenSSL 4, Lean 4 (elan), and Z3 via Linuxbrew
+      - name: Install Zig, OpenSSL 4, Lean 4 (elan), Z3, and OPA via Linuxbrew
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          /home/linuxbrew/.linuxbrew/bin/brew install zig openssl@4 elan-init z3
+          /home/linuxbrew/.linuxbrew/bin/brew install zig openssl@4 elan-init z3 opa
           echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
           /home/linuxbrew/.linuxbrew/bin/zig version
           /home/linuxbrew/.linuxbrew/opt/openssl@4/bin/openssl version
           /home/linuxbrew/.linuxbrew/bin/z3 --version
+          /home/linuxbrew/.linuxbrew/bin/opa version
           LEAN_TC="$(tr -d '[:space:]' < specs/formal/lean/lean-toolchain)"
           /home/linuxbrew/.linuxbrew/bin/elan toolchain install "$LEAN_TC"
           /home/linuxbrew/.linuxbrew/bin/elan default "$LEAN_TC"
