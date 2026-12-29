@@ -623,7 +623,7 @@ unsafe fn set_nonblocking(fd: c_int) -> bool {
 unsafe fn sys_pipe(fds: *mut c_int) -> c_int {
     #[cfg(target_os = "linux")]
     {
-        return unsafe { pipe2(fds, O_NONBLOCK | O_CLOEXEC) };
+        unsafe { pipe2(fds, O_NONBLOCK | O_CLOEXEC) }
     }
     #[cfg(not(target_os = "linux"))]
     {
