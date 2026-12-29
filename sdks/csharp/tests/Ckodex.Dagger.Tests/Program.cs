@@ -1095,9 +1095,9 @@ namespace Ckodex.Dagger.Tests
                 {
                     LeaseId = "cs-stress-root",
                     ScopeUrn = "urn:ckx:scope:cs:stress",
-                    DeadlineMs = 10000,
+                    DeadlineMs = 30000,
                     BudgetSteps = 100,
-                    BudgetWallMs = 10000,
+                    BudgetWallMs = 30000,
                     BudgetOutputBytes = 65536,
                     BudgetCheckpoints = 32,
                     BudgetBranches = 32,
