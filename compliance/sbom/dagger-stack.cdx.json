@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.7",
-  "serialNumber": "urn:uuid:dc8c6101-b9e3-4d51-b4a0-3f73def3b55e",
+  "serialNumber": "urn:uuid:408a97c6-e5cc-4481-a27f-af61a1c3d78f",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-27T05:03:09Z",
+    "timestamp": "2026-12-29T06:33:22Z",
     "tools": {
       "components": [
         {
@@ -17,7 +17,7 @@
       ]
     },
     "component": {
-      "bom-ref": "9bed1e73f9897cb5",
+      "bom-ref": "08ca03d5de9da765",
       "type": "application",
       "name": "dagger-stack",
       "version": "1.0.0-rc.2",
@@ -36,7 +36,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "f11ca52a61dd3c0f781dbae2f827fa69bb0d6c479aa054649d7d46e0ee9a776cb33bf282ccdecadac71d0ffe2053e42e"
+          "content": "0b1c932fc2c3d9a4b9a08c6ab3d3111541a3828def10d6d9350c7b7a1f94b7444595d3db0dbb954b09bd72062e70d366"
         }
       ],
       "externalReferences": [
@@ -91,250 +91,6 @@
   },
   "components": [
     {
-      "bom-ref": "pkg:nuget/Ckodex.Dagger@1.0.0?package-id=f7a0b1c6190ea9c6",
-      "type": "library",
-      "name": "Ckodex.Dagger",
-      "version": "1.0.0",
-      "cpe": "cpe:2.3:a:ckodex_dagger:ckodex_dagger_.net:1.0.0:*:*:*:*:*:*:*",
-      "purl": "pkg:nuget/Ckodex.Dagger@1.0.0",
-      "properties": [
-        {
-          "name": "syft:package:foundBy",
-          "value": "dotnet-deps-binary-cataloger"
-        },
-        {
-          "name": "syft:package:language",
-          "value": "dotnet"
-        },
-        {
-          "name": "syft:package:type",
-          "value": "dotnet"
-        },
-        {
-          "name": "syft:package:metadataType",
-          "value": "dotnet-deps-entry"
-        },
-        {
-          "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckodex_dagger:ckodex_dagger:1.0.0:*:*:*:*:*:*:*"
-        },
-        {
-          "name": "syft:location:0:path",
-          "value": "/sdks/csharp/src/Ckodex.Dagger/bin/Release/net11.0/Ckodex.Dagger.deps.json"
-        },
-        {
-          "name": "syft:location:1:path",
-          "value": "/sdks/csharp/src/Ckodex.Dagger/bin/Release/net11.0/Ckodex.Dagger.dll"
-        }
-      ],
-      "supplier": {
-        "name": "Upstream Maintainers (Ckodex.Dagger)"
-      },
-      "description": "Software component Ckodex.Dagger v1.0.0",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-384",
-          "content": "950ab0ffab81a191890270fae14a1ba30a21b33c4813e7259ef8bf54617ef2a80c2f5aee2eec422a5f185e7703c1e685"
-        }
-      ],
-      "externalReferences": [
-        {
-          "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:nuget/Ckodex.Dagger@1.0.0.0?package-id=0fcc7fd54edcaddc",
-      "type": "library",
-      "name": "Ckodex.Dagger",
-      "version": "1.0.0.0",
-      "cpe": "cpe:2.3:a:ckodex_dagger:ckodex_dagger_.net:1.0.0.0:*:*:*:*:*:*:*",
-      "purl": "pkg:nuget/Ckodex.Dagger@1.0.0.0",
-      "properties": [
-        {
-          "name": "syft:package:foundBy",
-          "value": "dotnet-deps-binary-cataloger"
-        },
-        {
-          "name": "syft:package:language",
-          "value": "dotnet"
-        },
-        {
-          "name": "syft:package:type",
-          "value": "dotnet"
-        },
-        {
-          "name": "syft:package:metadataType",
-          "value": "dotnet-portable-executable-entry"
-        },
-        {
-          "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckodex_dagger:ckodex_dagger:1.0.0.0:*:*:*:*:*:*:*"
-        },
-        {
-          "name": "syft:location:0:path",
-          "value": "/sdks/csharp/src/Ckodex.Dagger/obj/Release/net11.0/Ckodex.Dagger.dll"
-        },
-        {
-          "name": "syft:location:0:path",
-          "value": "/sdks/csharp/src/Ckodex.Dagger/obj/Release/net11.0/ref/Ckodex.Dagger.dll"
-        },
-        {
-          "name": "syft:location:0:path",
-          "value": "/sdks/csharp/src/Ckodex.Dagger/obj/Release/net11.0/refint/Ckodex.Dagger.dll"
-        }
-      ],
-      "supplier": {
-        "name": "Upstream Maintainers (Ckodex.Dagger)"
-      },
-      "description": "Software component Ckodex.Dagger v1.0.0.0",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-384",
-          "content": "4da41a0089853ada45df7ec41961dbe4632c149eb9e0cb9f9ef3a58cc22c1bc635b03afc99d54b109b4295d7824b0041"
-        }
-      ],
-      "externalReferences": [
-        {
-          "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:nuget/Ckodex.Dagger.Tests@1.0.0?package-id=c2ef1b97d644d5e1",
-      "type": "library",
-      "name": "Ckodex.Dagger.Tests",
-      "version": "1.0.0",
-      "cpe": "cpe:2.3:a:ckodex_dagger_tests:ckodex_dagger_tests_.net:1.0.0:*:*:*:*:*:*:*",
-      "purl": "pkg:nuget/Ckodex.Dagger.Tests@1.0.0",
-      "properties": [
-        {
-          "name": "syft:package:foundBy",
-          "value": "dotnet-deps-binary-cataloger"
-        },
-        {
-          "name": "syft:package:language",
-          "value": "dotnet"
-        },
-        {
-          "name": "syft:package:type",
-          "value": "dotnet"
-        },
-        {
-          "name": "syft:package:metadataType",
-          "value": "dotnet-deps-entry"
-        },
-        {
-          "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckodex_dagger_tests:ckodex_dagger_tests:1.0.0:*:*:*:*:*:*:*"
-        },
-        {
-          "name": "syft:location:0:path",
-          "value": "/sdks/csharp/tests/Ckodex.Dagger.Tests/bin/Release/net11.0/Ckodex.Dagger.Tests.deps.json"
-        },
-        {
-          "name": "syft:location:1:path",
-          "value": "/sdks/csharp/tests/Ckodex.Dagger.Tests/bin/Release/net11.0/Ckodex.Dagger.Tests.dll"
-        }
-      ],
-      "supplier": {
-        "name": "Upstream Maintainers (Ckodex.Dagger.Tests)"
-      },
-      "description": "Software component Ckodex.Dagger.Tests v1.0.0",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-384",
-          "content": "19d4d693687da25bf5dc2cb20d312e3ed632b6d1c7f5eaedb905801c895bcb685d085409cef2d21433db5bb9678379ec"
-        }
-      ],
-      "externalReferences": [
-        {
-          "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:nuget/Ckodex.Dagger.Tests@1.0.0.0?package-id=3a2737383c757787",
-      "type": "library",
-      "name": "Ckodex.Dagger.Tests",
-      "version": "1.0.0.0",
-      "cpe": "cpe:2.3:a:ckodex_dagger_tests:ckodex_dagger_tests_.net:1.0.0.0:*:*:*:*:*:*:*",
-      "purl": "pkg:nuget/Ckodex.Dagger.Tests@1.0.0.0",
-      "properties": [
-        {
-          "name": "syft:package:foundBy",
-          "value": "dotnet-deps-binary-cataloger"
-        },
-        {
-          "name": "syft:package:language",
-          "value": "dotnet"
-        },
-        {
-          "name": "syft:package:type",
-          "value": "dotnet"
-        },
-        {
-          "name": "syft:package:metadataType",
-          "value": "dotnet-portable-executable-entry"
-        },
-        {
-          "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckodex_dagger_tests:ckodex_dagger_tests:1.0.0.0:*:*:*:*:*:*:*"
-        },
-        {
-          "name": "syft:location:0:path",
-          "value": "/sdks/csharp/tests/Ckodex.Dagger.Tests/obj/Release/net11.0/Ckodex.Dagger.Tests.dll"
-        },
-        {
-          "name": "syft:location:0:path",
-          "value": "/sdks/csharp/tests/Ckodex.Dagger.Tests/obj/Release/net11.0/ref/Ckodex.Dagger.Tests.dll"
-        },
-        {
-          "name": "syft:location:0:path",
-          "value": "/sdks/csharp/tests/Ckodex.Dagger.Tests/obj/Release/net11.0/refint/Ckodex.Dagger.Tests.dll"
-        }
-      ],
-      "supplier": {
-        "name": "Upstream Maintainers (Ckodex.Dagger.Tests)"
-      },
-      "description": "Software component Ckodex.Dagger.Tests v1.0.0.0",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-384",
-          "content": "a34858caccdbea151b2eaa8b75cebce4ae7924a641912ba19a28eeada94e6b5d697eeba3ae4cea7bc1b0ebf198356701"
-        }
-      ],
-      "externalReferences": [
-        {
-          "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
-        }
-      ]
-    },
-    {
       "bom-ref": "pkg:github/actions/checkout@v7.0.1?package-id=aafce726990c08df",
       "type": "library",
       "name": "actions/checkout",
@@ -363,19 +119,104 @@
           "value": "/.github/workflows/upstream-parity-watch.yml"
         }
       ],
+      "scope": "excluded",
       "supplier": {
         "name": "Upstream Maintainers (actions/checkout)"
       },
       "description": "Software component actions/checkout vv7.0.1",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "id": "MIT"
+          }
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "0a6129162ba7693b8f569e096a2408389382b63cdc033780c0fc7b0d61748b491b2dcffa3bb292434f13271ce4467b77"
+          "content": "b91b3238a32015f65263658bb2da4da73f3d090b51130d21eac399ad58a5c5c0cff92b14b1c5dabb4d71f5b3e0087fd7"
+        },
+        {
+          "alg": "SHA-384",
+          "content": "e7edefd4139b21e68a4c31aea6bf310d438da405dd2336590c02affe59eec74152dc400e02a59c00e779282b3687dd7c"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:github/actions/setup-go@v7.1.0?package-id=b1e739c61469012e",
+      "type": "library",
+      "name": "actions/setup-go",
+      "version": "v7.1.0",
+      "cpe": "cpe:2.3:a:actions\\/setup-go:actions\\/setup-go:v7.1.0:*:*:*:*:*:*:*",
+      "purl": "pkg:github/actions/setup-go@v7.1.0",
+      "properties": [
+        {
+          "name": "syft:package:foundBy",
+          "value": "github-actions-usage-cataloger"
+        },
+        {
+          "name": "syft:package:type",
+          "value": "github-action"
+        },
+        {
+          "name": "syft:package:metadataType",
+          "value": "github-actions-use-statement"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:actions\\/setup-go:actions\\/setup_go:v7.1.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:actions\\/setup_go:actions\\/setup-go:v7.1.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:actions\\/setup_go:actions\\/setup_go:v7.1.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:actions\\/setup:actions\\/setup-go:v7.1.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:actions\\/setup:actions\\/setup_go:v7.1.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:location:0:path",
+          "value": "/.github/workflows/ssdlc-slsa-release-gate.yml"
+        },
+        {
+          "name": "syft:location:0:path",
+          "value": "/.github/workflows/upstream-parity-watch.yml"
+        }
+      ],
+      "scope": "excluded",
+      "supplier": {
+        "name": "Upstream Maintainers (actions/setup-go)"
+      },
+      "description": "Software component actions/setup-go vv7.1.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-384",
+          "content": "b91b3238a32015f65263658bb2da4da73f3d090b51130d21eac399ad58a5c5c0cff92b14b1c5dabb4d71f5b3e0087fd7"
+        },
+        {
+          "alg": "SHA-384",
+          "content": "e7edefd4139b21e68a4c31aea6bf310d438da405dd2336590c02affe59eec74152dc400e02a59c00e779282b3687dd7c"
         }
       ],
       "externalReferences": [
@@ -434,19 +275,26 @@
           "value": "/.github/workflows/upstream-parity-watch.yml"
         }
       ],
+      "scope": "excluded",
       "supplier": {
         "name": "Upstream Maintainers (actions/upload-artifact)"
       },
       "description": "Software component actions/upload-artifact vv7.0.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "id": "MIT"
+          }
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "4b9389f0ce6c7d06d7344efe0b0b1e348063827f466df012af3d35a9451c1287a770c9328958c5bd11cd631e0f4c3b23"
+          "content": "b91b3238a32015f65263658bb2da4da73f3d090b51130d21eac399ad58a5c5c0cff92b14b1c5dabb4d71f5b3e0087fd7"
+        },
+        {
+          "alg": "SHA-384",
+          "content": "e7edefd4139b21e68a4c31aea6bf310d438da405dd2336590c02affe59eec74152dc400e02a59c00e779282b3687dd7c"
         }
       ],
       "externalReferences": [
@@ -470,7 +318,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/BurntSushi/aho-corasick"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/BurntSushi/aho-corasick"
         }
       ],
       "properties": [
@@ -560,18 +412,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (aho-corasick)"
+        "name": "Andrew Gallant <jamslam@gmail.com>"
       },
-      "description": "Software component aho-corasick v1.1.5",
+      "description": "Fast multiple substring searching.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Unlicense OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "fbf540b8cbfa415a6ece5a6aaaff5a2ddb2fc71d75fc36bda5f6d3cf9a0cf5d5b341a4839c644b6a833b4c936aacf79c"
+          "alg": "SHA-256",
+          "content": "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
         }
       ]
     },
@@ -589,7 +441,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/anyhow"
         }
       ],
       "properties": [
@@ -643,9 +495,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (anyhow)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component anyhow v1.0.105",
+      "description": "Flexible concrete Error type built on std::error::Error",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -653,8 +505,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "bb3e9ec29445f48dfbb5c240bf07442725a440e8050f04b02c3f4677595bd79c8bfaf44f7c6e9dd60a4e58373908fab3"
+          "alg": "SHA-256",
+          "content": "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
         }
       ]
     },
@@ -672,7 +524,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rusticata/asn1-rs.git"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rusticata/asn1-rs"
         }
       ],
       "properties": [
@@ -742,9 +598,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (asn1-rs)"
+        "name": "Pierre Chifflier <chifflier@wzdftpd.net>"
       },
-      "description": "Software component asn1-rs v0.7.2",
+      "description": "Parser/encoder for ASN.1 BER/DER data",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -752,8 +608,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "3dff7bd5bd46139cd473726198887700f0d888edf32e1d8379931cde97ea1ce7c7fb17de5533b0b02888dbba9a8b797e"
+          "alg": "SHA-256",
+          "content": "b7f43a50ac4fdca5df8e885c21b835997f0a1cdee65494a6847694a98652d9d8"
         }
       ]
     },
@@ -771,7 +627,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rusticata/asn1-rs.git"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rusticata/asn1-rs"
         }
       ],
       "properties": [
@@ -857,9 +717,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (asn1-rs-derive)"
+        "name": "Pierre Chifflier <chifflier@wzdftpd.net>"
       },
-      "description": "Software component asn1-rs-derive v0.6.0",
+      "description": "Derive macros for the `asn1-rs` crate",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -867,8 +727,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "8b10e40f34e9af52091b96fa54071d9a5c1a2689827cc6ea4a801cf8555371904ba488d9773fca29141811f4e643a28c"
+          "alg": "SHA-256",
+          "content": "3109e49b1e4909e9db6515a30c633684d68cdeaa252f215214cb4fa1a5bfee2c"
         }
       ]
     },
@@ -886,7 +746,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rusticata/asn1-rs.git"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rusticata/asn1-rs"
         }
       ],
       "properties": [
@@ -972,9 +836,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (asn1-rs-impl)"
+        "name": "Pierre Chifflier <chifflier@wzdftpd.net>"
       },
-      "description": "Software component asn1-rs-impl v0.2.0",
+      "description": "Implementation details for the `asn1-rs` crate",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -982,8 +846,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "39374660e315e45f575cfeccbd28a1cc14ddf78fe7946b55d179235d5cce0cd3f50024b3a6e1253d5c81bc8710dcb4f2"
+          "alg": "SHA-256",
+          "content": "7b18050c2cd6fe86c3a76584ef5e0baf286d038cda203eb6223df2cc413565f7"
         }
       ]
     },
@@ -1001,7 +865,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/cuviper/autocfg"
         }
       ],
       "properties": [
@@ -1067,18 +931,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (autocfg)"
+        "name": "Josh Stone <cuviper@gmail.com>"
       },
-      "description": "Software component autocfg v1.5.2",
+      "description": "Automatic cfg for Rust compiler features",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "9f4dff5917f0b9d3f12945b1119c19eb77debca5028027fe4140ad16d3e1957f83ea107c1efc586caf11850922943baf"
+          "alg": "SHA-256",
+          "content": "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
         }
       ]
     },
@@ -1159,13 +1023,15 @@
       "description": "Software component aws-lc-fips-sys v0.14.6",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "name": "NOASSERTION"
+          }
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "a802d34741d30a150fda32fb3d2e24fe0118fdf5a91d49c866f757c7bce5d3c8fb11ca87d1eb374f6ba27819a7fd1c24"
+          "alg": "SHA-256",
+          "content": "708c33c9f830c40f2960065e1aaf8ffb6876b9a1fbf1d16fbbeb6be6aa9dcbfd"
         }
       ]
     },
@@ -1183,7 +1049,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/aws/aws-lc-rs"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/aws/aws-lc-rs"
         }
       ],
       "properties": [
@@ -1241,18 +1111,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (aws-lc-rs)"
+        "name": "AWS-LibCrypto"
       },
-      "description": "Software component aws-lc-rs v1.20.0",
+      "description": "aws-lc-rs is a cryptographic library using AWS-LC for its cryptographic operations. This library strives to be API-compatible with the popular Rust library named ring.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "ISC AND (Apache-2.0 OR ISC)"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "6c9dbf0cba649d5ef6de058700482ddeed41a0d4c76ceece7322a8458a22be98c2bf0b5e066972b6ec015dc34b9bcd2f"
+          "alg": "SHA-256",
+          "content": "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
         }
       ]
     },
@@ -1270,7 +1140,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/aws/aws-lc-rs"
         }
       ],
       "properties": [
@@ -1328,18 +1198,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (aws-lc-sys)"
+        "name": "AWS-LC"
       },
-      "description": "Software component aws-lc-sys v0.48.0",
+      "description": "AWS-LC is a general-purpose cryptographic library maintained by the AWS Cryptography team for AWS and their customers. It \u0456s based on code from the Google BoringSSL project and the OpenSSL project.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "c76a214ce50147f86f9b196e5d87637f09ec9b00eec6280c8a340b88ad0be316d8dfef9cb9a3de2897f15b23ae8fcd21"
+          "alg": "SHA-256",
+          "content": "82ec955e13eec806cd038e664fd67b891ed5df90d973b525ce6b61464f0e2563"
         }
       ]
     },
@@ -1357,7 +1227,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/marshallpierce/rust-base64"
         }
       ],
       "properties": [
@@ -1403,9 +1273,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (base64)"
+        "name": "Marshall Pierce <marshall@mpierce.org>"
       },
-      "description": "Software component base64 v0.23.1",
+      "description": "encodes and decodes base64 as bytes or utf8",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -1413,8 +1283,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "8d3f0ceb736ce80bc0a0b889fa567c430b4cfae1bb88cf65fcaa67d31d145bb4e57def10b6dd32aa53d63a23250e05d7"
+          "alg": "SHA-256",
+          "content": "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
         }
       ]
     },
@@ -1432,7 +1302,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/formats"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/RustCrypto/formats/tree/master/base64ct"
         }
       ],
       "properties": [
@@ -1498,18 +1372,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (base64ct)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component base64ct v1.8.3",
+      "description": "Pure Rust implementation of Base64 (RFC 4648) which avoids any usages of data-dependent branches/LUTs and thereby provides portable \"best effort\" constant-time operation and embedded-friendly no_std support",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "2c079ff45610dba78fbdb6cb9f5b3654a2076572685a04fcb29ccd4ec4be2ddbc5d1d62580ec67c88afdd07e2ab92e99"
+          "alg": "SHA-256",
+          "content": "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
         }
       ]
     },
@@ -1594,13 +1468,15 @@
       "description": "Software component bindgen v0.73.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "name": "NOASSERTION"
+          }
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "c9d48908b5558375c089ea3391c8dbdc3c6bf17a0a1b88a4dd9dac75a69ad6e9a51f1686105c87f5ee6295d91745d437"
+          "alg": "SHA-256",
+          "content": "787ef8ef523575546b106a58213d6e6b06198a05c2f757258c68a74273670cfa"
         }
       ]
     },
@@ -1618,7 +1494,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/contain-rs/bit-vec"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/contain-rs/bit-vec"
         }
       ],
       "properties": [
@@ -1688,18 +1568,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (bit-vec)"
+        "name": "Alexis Beingessner <a.beingessner@gmail.com>"
       },
-      "description": "Software component bit-vec v0.9.1",
+      "description": "A vector of bits",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "14aaee988c42f96e4ccd6d759e6f4bee847a1b2c2e1c45d1d0de68c3ed48210532d90edd78afe2c5f10ffa15b466362e"
+          "alg": "SHA-256",
+          "content": "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
         }
       ]
     },
@@ -1784,13 +1664,15 @@
       "description": "Software component bitflags v2.13.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "name": "NOASSERTION"
+          }
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "17a253313c720e6402acdebda6c98ed1860e618e7d3f04062fa155fcfefb0f03e7ee8959e1fd7c67d8044efb4ced1f80"
+          "alg": "SHA-256",
+          "content": "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
         }
       ]
     },
@@ -1808,7 +1690,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/utils"
         }
       ],
       "properties": [
@@ -1894,9 +1776,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (block-buffer)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component block-buffer v0.12.2",
+      "description": "Buffer types for block processing of data",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -1904,8 +1786,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "52efd75490da64f6bd4b550d6f0bf945b3600f38fb5c0168507922086a2ade41e4f693ff451965e348a372e2ace068f7"
+          "alg": "SHA-256",
+          "content": "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
         }
       ]
     },
@@ -1923,7 +1805,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/utils"
         }
       ],
       "properties": [
@@ -1977,9 +1859,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (block-buffer)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component block-buffer v0.12.3",
+      "description": "Buffer types for block processing of data",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -1987,8 +1869,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "3ebaf327bb2a92ed392ffc418c0b4c8eee1a9871fb27742258cc5bc0b35402da23d8bb187fd0cfe5d8456bda4a0ae432"
+          "alg": "SHA-256",
+          "content": "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
         }
       ]
     },
@@ -2006,7 +1888,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-lang/cc-rs"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rust-lang/cc-rs"
         }
       ],
       "properties": [
@@ -2068,9 +1954,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (cc)"
+        "name": "rust-lang (github.com)"
       },
-      "description": "Software component cc v1.14.0",
+      "description": "A build-time dependency for Cargo build scripts to assist in invoking the native C compiler to compile native C code into a static archive to be linked into Rust code.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -2078,8 +1964,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "fdbe98dc82bf39eebcba8d1d887226aeb92ac12db717155e9b8bc01d8c5d9ed42d116470a4074be3bed8d2ce64f82ffb"
+          "alg": "SHA-256",
+          "content": "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
         }
       ]
     },
@@ -2164,13 +2050,15 @@
       "description": "Software component cexpr v0.6.0",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "name": "NOASSERTION"
+          }
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "a1a2710dc85086894049c0e4cfb4aa881fe214de12223b35bf123329f76a93371ff7a520adece821e876c6ed9156bc6c"
+          "alg": "SHA-256",
+          "content": "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
         }
       ]
     },
@@ -2188,7 +2076,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-lang/cfg-if"
         }
       ],
       "properties": [
@@ -2278,9 +2166,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (cfg-if)"
+        "name": "Alex Crichton <alex@alexcrichton.com>"
       },
-      "description": "Software component cfg-if v1.0.5",
+      "description": "A macro to ergonomically define an item depending on a large number of #[cfg] parameters. Structured like an if-else chain, the first matching branch is the item that gets emitted.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -2288,8 +2176,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "26fa5198e6a4d75b21bef44e4db5015765fc24036f6137a0137a9fdc2b23b778b6fd341cfec41afc07d04eb46a5c424c"
+          "alg": "SHA-256",
+          "content": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
         }
       ]
     },
@@ -2371,18 +2259,18 @@
       ],
       "purl": "pkg:cargo/ckodex-gate@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (ckodex-gate)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component ckodex-gate v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "c040fe8e1769e36b9084542361c7e3e9220f3fa835201df0afa97bfdfaed8b283ab37e50b26d6c6b5fe0fa93316be893"
+          "content": "7afe8312493d0374248db3eeef4e264fe4b8c4e06eb1a1b316a0de87cb523f16cb612caf927c77d5b9f6ad0fa047eac2"
         }
       ],
       "externalReferences": [
@@ -2470,18 +2358,18 @@
       ],
       "purl": "pkg:cargo/ckx-agent-sandbox@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (ckx-agent-sandbox)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component ckx-agent-sandbox v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "d3d7d6b89655d4fff19df1262ce0b40101f66496389a7bdc87cfa9b84c924597b91f7300b4b2c958b4f1daecb8b586ac"
+          "content": "3519fb9e395c963d29c1d9bdacc18514d628a801170a2d6b27594a47384454463d9f9c58579a2bbc227213e9eb56575a"
         }
       ],
       "externalReferences": [
@@ -2565,18 +2453,18 @@
       ],
       "purl": "pkg:cargo/ckx-cas-proxy@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (ckx-cas-proxy)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component ckx-cas-proxy v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "e447332819eea24f53acbd6b8b4a96645d468f8ffd9d91a024b32fcf355399cd2bdad8031918877f2a060c8e61e5a373"
+          "content": "ead3678ab01855bdff952c2a8abcf9b358c5447b59c3637cd1d31180792414c4a245a4d130a2b5ef7bcc15ea5e2a0716"
         }
       ],
       "externalReferences": [
@@ -2644,18 +2532,18 @@
       ],
       "purl": "pkg:cargo/ckx-dagger@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (ckx-dagger)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component ckx-dagger v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "032c31e0d20c22be7fafaab69d8d62f1ae53604d4c1a8555f1da6b90eada8ce8d5ab059d9c471cb421d96a403d5e89da"
+          "content": "9fd5a151694dc5c0c0f5f4459dfc96332dac759abda6531357fd40cd1a573f839683c6c6af150a34183968847b316bd3"
         }
       ],
       "externalReferences": [
@@ -2739,18 +2627,18 @@
       ],
       "purl": "pkg:cargo/ckx-oci-contract@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (ckx-oci-contract)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component ckx-oci-contract v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "f790505196314d8eac7a7c22b0f6e85004084d637dd44f856c561e6a9f8b857d6ced37169ad492696b2ab0418cc529da"
+          "content": "f774ce3449884b1e7006ae4b788e6e74da235e5706bad46d17352babdcb4aa9e1bbdcf9d822bd82eebb29e6f50c0c538"
         }
       ],
       "externalReferences": [
@@ -2818,18 +2706,18 @@
       ],
       "purl": "pkg:cargo/ckx-release@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (ckx-release)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component ckx-release v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "9a39dc1f847ec27cee6afd40f3910a1e58895eeea83083630d557d84ed46ea31e64963b8bf8691f8b4f35aee4277ee7d"
+          "content": "aeba29b7e167dd6f8de04699d613a12b2c662b8b1fc687a6a0c01910ab932dce1d2b5e20b69294c77f0436e014b86253"
         }
       ],
       "externalReferences": [
@@ -2897,18 +2785,18 @@
       ],
       "purl": "pkg:cargo/ckx-verify@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (ckx-verify)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component ckx-verify v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "d68c5d18c07d829ffcdff082af7bf35497f91553a74e1b20cef891d83d211027b96d63f6e8cc495f7680e904a65c1ff3"
+          "content": "6e702e5a68f49cd068524b06fa28c4b6303e648df51a3367de92ff22e61e4f947abba65a332eb20c37cae14bf7e98176"
         }
       ],
       "externalReferences": [
@@ -2976,18 +2864,18 @@
       ],
       "purl": "pkg:cargo/ckx-zygote@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (ckx-zygote)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component ckx-zygote v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "685bf1fc2c7fab64be979284b30c8ad4d4081f7cdbcaf7dba628f975c18b5e34df18bd635f543ee9a00d40208f865735"
+          "content": "11955c71e883e39a0bf337e3b7dcb114b98d5b06783d718d8a917e4e52617ce45fbb21c0fef34ba5c293d30ebf12430a"
         }
       ],
       "externalReferences": [
@@ -3102,13 +2990,15 @@
       "description": "Software component clang-sys v1.9.1",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "name": "NOASSERTION"
+          }
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "490fc073b9ed5b81c0b5e0892dc28bd8e261ca5907545fe79868be78825b361b464304cee4d6efcdeea454d06ec9ee44"
+          "alg": "SHA-256",
+          "content": "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
         }
       ]
     },
@@ -3126,7 +3016,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-lang/cmake-rs"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rust-lang/cmake-rs"
         }
       ],
       "properties": [
@@ -3188,9 +3082,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (cmake)"
+        "name": "Alex Crichton <alex@alexcrichton.com>"
       },
-      "description": "Software component cmake v0.1.58",
+      "description": "A build dependency for running `cmake` to build a native library",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -3198,8 +3092,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "9175d571d1f6570b50f42ad2c48f430e374403efbe0f71bcc77322b2f686ceac81db08bcbb28d88d239d134584533f4f"
+          "alg": "SHA-256",
+          "content": "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
         }
       ]
     },
@@ -3217,7 +3111,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/utils"
         }
       ],
       "properties": [
@@ -3279,18 +3173,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (cmov)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component cmov v0.5.4",
+      "description": "Conditional move CPU intrinsics which are guaranteed on major platforms (ARM32/ARM64, x86/x86_64, RISC-V) to execute in constant-time and not be rewritten as branches by the compiler. Provides wrappers for the CMOV family of instructions on x86/x86_64 and CSEL on AArch64, along with a portable \"best-effort\" pure Rust fallback implementation.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "89e46da5fdebc001dcc3e6a69c41b603321c9c15e752e27e9f439212bff126497f990ebbcfbac93dfb525a4685230c0a"
+          "alg": "SHA-256",
+          "content": "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
         }
       ]
     },
@@ -3308,7 +3202,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/formats"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/RustCrypto/formats/tree/master/const-oid"
         }
       ],
       "properties": [
@@ -3398,18 +3296,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (const-oid)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component const-oid v0.10.3",
+      "description": "Const-friendly implementation of the ISO/IEC Object Identifier (OID) standard as defined in ITU X.660, with support for BER/DER encoding/decoding as well as no_std + no_alloc (i.e. embedded) support",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "75aa2d0db0f7e3bad5e87e45f545ca2076f443baee91f95d2ad3e8eb20fe893bd7da74be9572626146cd05e07cdc8a73"
+          "alg": "SHA-256",
+          "content": "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
         }
       ]
     },
@@ -3427,7 +3325,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rodrimati1992/const_format_crates/"
         }
       ],
       "properties": [
@@ -3481,18 +3379,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (const_format)"
+        "name": "rodrimati1992 <rodrimatt1985@gmail.com>"
       },
-      "description": "Software component const_format v0.2.37",
+      "description": "Compile-time string formatting",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Zlib"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "c8a94d902662b117c1eb33266e1e6657843a17a5c9aa2a16b9e8a0537b6db6b6e3a367b28e0038e1acf8ba97d56dbbf5"
+          "alg": "SHA-256",
+          "content": "a3decb4d6965448659923544a634a0571ba44cede4e11ef15a5a317126840454"
         }
       ]
     },
@@ -3510,7 +3408,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rodrimati1992/const_format_crates/"
         }
       ],
       "properties": [
@@ -3596,18 +3494,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (const_format_proc_macros)"
+        "name": "rodrimati1992 <rodrimatt1985@gmail.com>"
       },
-      "description": "Software component const_format_proc_macros v0.2.37",
+      "description": "Implementation detail of the `const_format` crate",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Zlib"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "530c70bc637faf29c7082138984085acd6343c70d2e7267173bc5693bc7b21f36fe533d7429df9d00f098b5f0f2cc401"
+          "alg": "SHA-256",
+          "content": "941b570269a642506f08cb5b688c04bfa6cfd41a26f8bcdc49db8fd00c0ab659"
         }
       ]
     },
@@ -3625,7 +3523,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rutrum/convert-case"
         }
       ],
       "properties": [
@@ -3703,18 +3601,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (convert_case)"
+        "name": "David Purdum <purdum41@gmail.com>"
       },
-      "description": "Software component convert_case v0.4.0",
+      "description": "Convert strings into any case",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "a0201ee187d32f50366a43ef5a53f91ebc600137db8f616059481100664a03cf0d266a7c1cb5cb95a5de85457b13b1dd"
+          "alg": "SHA-256",
+          "content": "6245d59a3e82a7fc217c5828a6692dbc6dfb63a0c8c90495621f7b9d79704a0e"
         }
       ]
     },
@@ -3732,7 +3630,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/utils"
         }
       ],
       "properties": [
@@ -3798,9 +3696,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (cpufeatures)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component cpufeatures v0.3.2",
+      "description": "Lightweight runtime CPU feature detection for aarch64, loongarch64, and x86/x86_64 targets, with no_std support and support for mobile targets including Android and iOS",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -3808,8 +3706,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "e7168c1f04dd57a69601e205b7501f681af9ee96c2166308075df4fa77906d30cbebfd88ba89a209b3faa8f4e4c20f45"
+          "alg": "SHA-256",
+          "content": "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
         }
       ]
     },
@@ -3827,7 +3725,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/traits"
         }
       ],
       "properties": [
@@ -3917,9 +3815,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (crypto-common)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component crypto-common v0.2.2",
+      "description": "Common traits used by cryptographic algorithms",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -3927,8 +3825,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "b15366101cf29aeac90af3c1a14ab7d34605474fb552b2091959a6b6db7348adf4336ed31f15c86365e9297d9385b8cd"
+          "alg": "SHA-256",
+          "content": "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
         }
       ]
     },
@@ -3946,7 +3844,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/utils"
         }
       ],
       "properties": [
@@ -4012,18 +3910,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (ctutils)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component ctutils v0.4.9",
+      "description": "Constant-time utility library with selection and equality testing support targeting cryptographic applications. Supports `const fn` where appropriate. Built on the `cmov` crate which provides architecture-specific predication intrinsics. Heavily inspired by the `subtle` crate.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "f43c6417ced47c5b6e5d68fa80e408df58ce4a52e0a709a7928635d7ede54a930c579eb2851bc05b59b3bc065579ca67"
+          "alg": "SHA-256",
+          "content": "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
         }
       ]
     },
@@ -4101,18 +3999,18 @@
       ],
       "purl": "pkg:cargo/dagger-browser-kernel@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (dagger-browser-kernel)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component dagger-browser-kernel v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "64050492c46841f7c79df28c6f28e32094ed1396c9314f687a2f9c02dd16ac32e005d35107589451f286ec2ac0b3e3b5"
+          "content": "06884eb219fae0b093a21b4160f444139025dbcd87435e5d1c58efbcd4864f81556b2f057c0e38e163da19c664288f0b"
         }
       ],
       "externalReferences": [
@@ -4196,18 +4094,18 @@
       ],
       "purl": "pkg:cargo/dagger-cabi-gen@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (dagger-cabi-gen)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component dagger-cabi-gen v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "6f585e1ca899e477766df5da92bc4e881513f480aa91ee98f88e2288e6049f4c94f5b613ed4838a87be6d6edab46b176"
+          "content": "5a976e9fdb59a0f06c18a2be0fd238e05f4053655228d53064f4be7c30a596e590018b8d7c0bed4d5b1d51f3b2c9e9f9"
         }
       ],
       "externalReferences": [
@@ -4279,18 +4177,18 @@
       ],
       "purl": "pkg:cargo/dagger-client@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (dagger-client)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component dagger-client v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "e61ebbf2b23e4ff2af8ebf99e3f0cbd852aff67e7bd02a1980cdc97087a081246ea1dad1f91913698110aacc97860c43"
+          "content": "332bd7696732df13bec21073ea8563e27c5e1863272b07a0e1f01c0994f58261a18d3fe31845123a1e2ba37a3fdcab77"
         }
       ],
       "externalReferences": [
@@ -4374,18 +4272,18 @@
       ],
       "purl": "pkg:cargo/dagger-lb-rs@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (dagger-lb-rs)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component dagger-lb-rs v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "6910a3b6d047a1e4f843162916d396fd9ff27bbb86b4f4053ab5d10435ec23ea5297430494e8a03686a28ea472a223e5"
+          "content": "7e25069297010d6fd9cb29c9081eec8ca2b40a5b2bbd7d5ed45e87ef98bcae7a62478e9d5a305591ca3ab2e7212343a4"
         }
       ],
       "externalReferences": [
@@ -4409,7 +4307,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/TedDriggs/darling"
         }
       ],
       "properties": [
@@ -4439,18 +4337,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (darling)"
+        "name": "Ted Driggs <ted.driggs@outlook.com>"
       },
-      "description": "Software component darling v0.20.11",
+      "description": "A proc-macro library for reading attributes into structs when implementing custom derives.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "45d42f1a97491ba31cf8f4a029fbd04fbde01af88676d07cbeef393d8acfb13a341c33b0c453b9fd97aaf7a7605d8506"
+          "alg": "SHA-256",
+          "content": "fc7f46116c46ff9ab3eb1597a45688b6715c6e628b5c133e288e709a29bcb4ee"
         }
       ]
     },
@@ -4468,7 +4366,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/TedDriggs/darling"
         }
       ],
       "properties": [
@@ -4522,18 +4420,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (darling_core)"
+        "name": "Ted Driggs <ted.driggs@outlook.com>"
       },
-      "description": "Software component darling_core v0.20.11",
+      "description": "Helper crate for proc-macro library for reading attributes into structs when implementing custom derives. Use https://crates.io/crates/darling in your code.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "775b6f0e46f431c6627671c74b50cc4d952e378c7ba762f9ef1833ae3ec063ec5ed381dfc9e01675be2f8502cc538a2b"
+          "alg": "SHA-256",
+          "content": "0d00b9596d185e565c2207a0b01f8bd1a135483d02d9b7b0a54b11da8d53412e"
         }
       ]
     },
@@ -4551,7 +4449,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/TedDriggs/darling"
         }
       ],
       "properties": [
@@ -4605,18 +4503,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (darling_macro)"
+        "name": "Ted Driggs <ted.driggs@outlook.com>"
       },
-      "description": "Software component darling_macro v0.20.11",
+      "description": "Internal support for a proc-macro library for reading attributes into structs when implementing custom derives. Use https://crates.io/crates/darling in your code.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "884d797b20edeca97e9872cedc57484b7740488c463ddcb9082e56b6f56168d7d53d8930ae3802b74249b8a497b03bcb"
+          "alg": "SHA-256",
+          "content": "fc34b93ccb385b40dc71c6fceac4b2ad23662c7eeb248cf10d529b7e055b6ead"
         }
       ]
     },
@@ -4634,7 +4532,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/ia0/data-encoding"
         }
       ],
       "properties": [
@@ -4704,18 +4602,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (data-encoding)"
+        "name": "ia0 (github.com)"
       },
-      "description": "Software component data-encoding v2.11.1",
+      "description": "Efficient and customizable data-encoding functions like base64, base32, and hex",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "489d9a7c5b09a3dfbd59cf3d38b6c97c9f8a92a9136b28f383390ae031155f6b7236f1e22be6d3ffd427306b4fdd4532"
+          "alg": "SHA-256",
+          "content": "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
         }
       ]
     },
@@ -4733,7 +4631,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/formats"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/RustCrypto/formats/tree/master/der"
         }
       ],
       "properties": [
@@ -4799,18 +4701,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (der)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component der v0.8.3",
+      "description": "Pure Rust embedded-friendly implementation of the Distinguished Encoding Rules (DER) for Abstract Syntax Notation One (ASN.1) as described in ITU X.690 with full support for heapless `no_std`/`no_alloc` targets",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "f5eb3a0d8c307d6f4e1e8bac6ec60908eab98991acef9c809dcf23816373b5098b45de3c66702c78955636eb1f38f063"
+          "alg": "SHA-256",
+          "content": "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004"
         }
       ]
     },
@@ -4828,7 +4730,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rusticata/der-parser.git"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rusticata/der-parser"
         }
       ],
       "properties": [
@@ -4898,9 +4804,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (der-parser)"
+        "name": "Pierre Chifflier <chifflier@wzdftpd.net>"
       },
-      "description": "Software component der-parser v10.0.0",
+      "description": "Parser/encoder for ASN.1 BER/DER data",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -4908,8 +4814,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "2fb1215c15eedb8496851d4f08ddebdf06b504883402ddb00df747fa5473640b50a2f0ae6070ba86ae2abffee76026b8"
+          "alg": "SHA-256",
+          "content": "07da5016415d5a3c4dd39b11ed26f915f52fc4e0dc197d87908bc916e51bc1a6"
         }
       ]
     },
@@ -4927,7 +4833,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/jhpratt/deranged"
         }
       ],
       "properties": [
@@ -4973,9 +4879,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (deranged)"
+        "name": "Jacob Pratt <jacob@jhpratt.dev>"
       },
-      "description": "Software component deranged v0.5.9",
+      "description": "Ranged integers",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -4983,8 +4889,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "84bf1fe96194a4d2ad958bc240172670175daf2221fc7729e3e65fcb5022489996fde013e10fd60b15699a1fb1f503ea"
+          "alg": "SHA-256",
+          "content": "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
         }
       ]
     },
@@ -5002,7 +4908,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/colin-kiegel/rust-derive-builder"
         }
       ],
       "properties": [
@@ -5056,9 +4962,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (derive_builder)"
+        "name": "Colin Kiegel <kiegel@gmx.de>"
       },
-      "description": "Software component derive_builder v0.20.2",
+      "description": "Rust macro to automatically implement the builder pattern for arbitrary structs.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5066,8 +4972,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "cf203d663006d96e70a15bea2c929d0acabfc1350fd0d08014002ecea8878959bc4d852eb96baa17e93496535be0da20"
+          "alg": "SHA-256",
+          "content": "507dfb09ea8b7fa618fcf76e953f4f5e192547945816d5358edffe39f6f94947"
         }
       ]
     },
@@ -5085,7 +4991,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/colin-kiegel/rust-derive-builder"
         }
       ],
       "properties": [
@@ -5155,9 +5061,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (derive_builder_core)"
+        "name": "Colin Kiegel <kiegel@gmx.de>"
       },
-      "description": "Software component derive_builder_core v0.20.2",
+      "description": "Internal helper library for the derive_builder crate.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5165,8 +5071,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "421bab1756ef5162e2d3279b43d063f6e21c8f23369d8ac1ac05b87153caed03716cf11fffb6c8e4f88261ced64fa8d3"
+          "alg": "SHA-256",
+          "content": "2d5bcf7b024d6835cfb3d473887cd966994907effbe9227e8c8219824d06c4e8"
         }
       ]
     },
@@ -5184,7 +5090,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/colin-kiegel/rust-derive-builder"
         }
       ],
       "properties": [
@@ -5254,9 +5160,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (derive_builder_macro)"
+        "name": "Colin Kiegel <kiegel@gmx.de>"
       },
-      "description": "Software component derive_builder_macro v0.20.2",
+      "description": "Rust macro to automatically implement the builder pattern for arbitrary structs.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5264,8 +5170,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "8009a40830e08a7bb9e2d86fb0ecdcb50787dedc8f8ee2d1af4ec1a96109fdb829f838613b22a6c1e74f57a157aba9b9"
+          "alg": "SHA-256",
+          "content": "ab63b0e2bf4d5928aff72e83a7dace85d7bba5fe12dcc3c5a572d78caffd3f3c"
         }
       ]
     },
@@ -5283,7 +5189,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/traits"
         }
       ],
       "properties": [
@@ -5349,9 +5255,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (digest)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component digest v0.11.3",
+      "description": "Traits for cryptographic hash functions and message authentication codes",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5359,8 +5265,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "40be9cf20f08d279d454dc086faa3deb2557d94e4943d03f6d4ffd4d01afcd2005187546c9689ec7ce0496ab47d54332"
+          "alg": "SHA-256",
+          "content": "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
         }
       ]
     },
@@ -5378,7 +5284,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/yaahc/displaydoc"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/yaahc/displaydoc"
         }
       ],
       "properties": [
@@ -5424,9 +5334,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (displaydoc)"
+        "name": "Jane Lusby <jlusby@yaah.dev>"
       },
-      "description": "Software component displaydoc v0.2.7",
+      "description": "A derive macro for implementing the display Trait via a doc comment and string interpolation",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5434,8 +5344,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "c6e4fc6e5917371d43e04199b0afa555fa74e4ccce6288340c3b9be5c83db00d7fd6d5a3827c52c7b16d84ee11bcdd3e"
+          "alg": "SHA-256",
+          "content": "c6232dd377dcc64799954cbd3a9bb882e9cdc1308ccd87b1c098f1fb2eaf82a8"
         }
       ]
     },
@@ -5453,7 +5363,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://gitlab.com/kornelski/dunce"
+        },
+        {
+          "type": "website",
+          "url": "https://lib.rs/crates/dunce"
         }
       ],
       "properties": [
@@ -5515,18 +5429,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (dunce)"
+        "name": "Kornel <kornel@geekhood.net>"
       },
-      "description": "Software component dunce v1.0.5",
+      "description": "Normalize Windows paths to the most compatible format, avoiding UNC where possible",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "CC0-1.0 OR MIT-0 OR Apache-2.0"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "85584a0fd22fbc2c23fdbc40030f4cc0c0da965a9f9a485d29bbe6ff26ff5204a8deb1d9b160b2a9a3c17bdf2ea751e1"
+          "alg": "SHA-256",
+          "content": "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
         }
       ]
     },
@@ -5544,7 +5458,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/indexmap-rs/equivalent"
         }
       ],
       "properties": [
@@ -5598,18 +5512,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (equivalent)"
+        "name": "indexmap-rs (github.com)"
       },
-      "description": "Software component equivalent v1.0.3",
+      "description": "Traits for key comparison in maps.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "64cc06ce55d623abb6e8bc51de25ea26dc1aa6238bce25f4ba1c593269edb7cfd3e3d208b90e681584a6827ea781867a"
+          "alg": "SHA-256",
+          "content": "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
         }
       ]
     },
@@ -5627,7 +5541,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-lang/cc-rs"
         }
       ],
       "properties": [
@@ -5729,9 +5643,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (find-msvc-tools)"
+        "name": "rust-lang (github.com)"
       },
-      "description": "Software component find-msvc-tools v0.1.18",
+      "description": "Find windows-specific tools, read MSVC versions from the registry and from COM interfaces",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5739,8 +5653,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "2bd78709feb11bf0b7d1d9c6ff8fe9c8d437b15b7e756a7e84a47649240e5a79708c1efd1df6b0b695d03243eb5fb134"
+          "alg": "SHA-256",
+          "content": "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
         }
       ]
     },
@@ -5758,7 +5672,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/servo/rust-fnv"
         }
       ],
       "properties": [
@@ -5788,18 +5702,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (fnv)"
+        "name": "Alex Crichton <alex@alexcrichton.com>"
       },
-      "description": "Software component fnv v1.0.7",
+      "description": "Fowler\u2013Noll\u2013Vo hash function",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "694f9dbc3e0aac95f5883cc323076a22bf808c715f30d7b4da7e8e14f8625a34ad10febabf6e5ce858d31871f35c858a"
+          "alg": "SHA-256",
+          "content": "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
         }
       ]
     },
@@ -5817,7 +5731,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-random/getrandom"
         }
       ],
       "properties": [
@@ -5875,9 +5789,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (getrandom)"
+        "name": "The Rand Project Developers"
       },
-      "description": "Software component getrandom v0.2.17",
+      "description": "A small cross-platform library for retrieving random data from system source",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5885,8 +5799,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "810241cd0c067612aecc61c70c0714b1b1b4fc4c22c87c45c5003d6c7da0199d5279531649c40d738d031d8ab8ea7155"
+          "alg": "SHA-256",
+          "content": "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
         }
       ]
     },
@@ -5904,7 +5818,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-random/getrandom"
         }
       ],
       "properties": [
@@ -5962,9 +5876,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (getrandom)"
+        "name": "The Rand Project Developers"
       },
-      "description": "Software component getrandom v0.4.4",
+      "description": "A small cross-platform library for retrieving random data from system source",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5972,8 +5886,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "17488c704163765ee184d7f79a6ea7994957d3beece65fac1804f6262a1e819b5c320e262b14cffae8e452ccb865fdb2"
+          "alg": "SHA-256",
+          "content": "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
         }
       ]
     },
@@ -5991,7 +5905,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/jbaublitz/getset"
         }
       ],
       "properties": [
@@ -6021,18 +5935,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (getset)"
+        "name": "Ana Hobden <ana@hoverbear.org>"
       },
-      "description": "Software component getset v0.1.8",
+      "description": "Getset, we're ready to go! A procedural macro for generating the most basic getters and setters on fields.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "4f1a2ecd120361aa53252577445506d13fb85dbca7be34764b3d4a7021a7f408e7acffed4a76a157d66a0cde78244528"
+          "alg": "SHA-256",
+          "content": "f44bc5025378c345a2ac9b9522255226fa256ddf005b2670cac0e4304ea4dda7"
         }
       ]
     },
@@ -6075,13 +5989,15 @@
       "description": "Software component github.com/ebitengine/purego vv0.11.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "id": "Apache-2.0"
+          }
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "6c3b7dd2eca52fba7d0ffc95ccd208986012c1649dd537d554793c01f9577bf8b8b9a563c0e5512f8d07e3ce039b7ab6"
+          "alg": "SHA-256",
+          "content": "596893c7cac3f3361d3b04a3f0efcd88d6ec3af4808093139725755e56d449e5"
         }
       ],
       "externalReferences": [
@@ -6172,13 +6088,15 @@
       "description": "Software component glob v0.3.4",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "name": "NOASSERTION"
+          }
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "36995805f58d495eb9d9236a455004e4ceb8c2fa24fe529757ed736e32dafe5b22611dd79cc001afda6e6026c53ccb14"
+          "alg": "SHA-256",
+          "content": "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
         }
       ]
     },
@@ -6196,7 +6114,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-lang/hashbrown"
         }
       ],
       "properties": [
@@ -6250,9 +6168,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (hashbrown)"
+        "name": "rust-lang (github.com)"
       },
-      "description": "Software component hashbrown v0.17.2",
+      "description": "A Rust port of Google's SwissTable hash map",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -6260,8 +6178,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "963eb0a55b0f8f376bd49b6db37eec204572a1a46f419bbde36d44e5caacce2574542b2c0c48e0009e67e823dae01150"
+          "alg": "SHA-256",
+          "content": "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
         }
       ]
     },
@@ -6279,7 +6197,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/withoutboats/heck"
         }
       ],
       "properties": [
@@ -6309,9 +6227,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (heck)"
+        "name": "withoutboats (github.com)"
       },
-      "description": "Software component heck v0.5.0",
+      "description": "heck is a case conversion library.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -6319,8 +6237,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "0daafa9b7a17713139e11ece23ac109d138b04de18d90ecb89b6e186b2e8810bad87b8ae0f935488830c8cac8f4a519f"
+          "alg": "SHA-256",
+          "content": "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
         }
       ]
     },
@@ -6338,7 +6256,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/KokaKiwi/rust-hex"
         }
       ],
       "properties": [
@@ -6404,9 +6322,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (hex)"
+        "name": "KokaKiwi <kokakiwi@kokakiwi.net>"
       },
-      "description": "Software component hex v0.4.3",
+      "description": "Encoding and decoding data into/from hexadecimal representation.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -6414,8 +6332,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "2abc696b8b3f37d5e1fda13004d5849f7786cc71addbc20834dee72e51ac070fb6949b56808564dd922f2f78b3e879c1"
+          "alg": "SHA-256",
+          "content": "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
         }
       ]
     },
@@ -6433,7 +6351,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/hybrid-array"
         }
       ],
       "properties": [
@@ -6523,9 +6441,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (hybrid-array)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component hybrid-array v0.4.16",
+      "description": "Hybrid typenum-based and const generic array types designed to provide the flexibility of typenum-based expressions while also allowing interoperability and a transition path to const generics",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -6533,8 +6451,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "ba4a1cbae3a7f78c7b9eed39868cc6d8cb45f32eb932f2076d99fc81d19043a26b41b8955d25b12b6e11f616eeabeaea"
+          "alg": "SHA-256",
+          "content": "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
         }
       ]
     },
@@ -6552,7 +6470,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/TedDriggs/ident_case"
         }
       ],
       "properties": [
@@ -6606,9 +6524,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (ident_case)"
+        "name": "Ted Driggs <ted.driggs@outlook.com>"
       },
-      "description": "Software component ident_case v1.0.1",
+      "description": "Utility for applying case rules to Rust identifiers.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -6616,8 +6534,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "d79fe360ff0f6bd2ddb7bbbffc9f65f983d87f83ea0382625f59e1b2f31866c52517db6183cf15af624e36bf04caf76a"
+          "alg": "SHA-256",
+          "content": "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
         }
       ]
     },
@@ -6635,7 +6553,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/indexmap-rs/indexmap"
         }
       ],
       "properties": [
@@ -6689,18 +6607,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (indexmap)"
+        "name": "indexmap-rs (github.com)"
       },
-      "description": "Software component indexmap v2.15.0",
+      "description": "A hash table with consistent order and fast iteration.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "2ddd8a56888de4b48bb97785ec2a1cc72df4881ffb90b3166f3049d414e62a9d0c12bdeabab2ccebd331fa984bf8b6ac"
+          "alg": "SHA-256",
+          "content": "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
         }
       ]
     },
@@ -6718,7 +6636,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/itoa"
         }
       ],
       "properties": [
@@ -6788,9 +6706,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (itoa)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component itoa v1.0.19",
+      "description": "Fast integer primitive to string conversion",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -6798,8 +6716,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "1c21708c89de51f4aac9a9283bd6c7da2690f05e1eac72f34706254b7ac4c146766b6d9cf057381e72036d7e957b2b94"
+          "alg": "SHA-256",
+          "content": "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
         }
       ]
     },
@@ -6817,7 +6735,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-lang/jobserver-rs"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rust-lang/jobserver-rs"
         }
       ],
       "properties": [
@@ -6879,9 +6801,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (jobserver)"
+        "name": "Alex Crichton <alex@alexcrichton.com>"
       },
-      "description": "Software component jobserver v0.1.36",
+      "description": "An implementation of the GNU Make jobserver for Rust.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -6889,8 +6811,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "1865e83c4b8bbf90825d4963af30ed89b5ffcc19c2ea75fdca4e1745c666c8a328b34a477af4db89700908457f310a66"
+          "alg": "SHA-256",
+          "content": "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
         }
       ]
     },
@@ -6908,7 +6830,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/sponges"
         }
       ],
       "properties": [
@@ -6974,18 +6896,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (keccak)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component keccak v0.2.4",
+      "description": "Pure Rust implementation of the Keccak sponge functions",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "37d6a0432b32a8e7f757a390625954e6110bb74ed052320f0376b1a046b0915c01dc3efb5267f6364dd4b9f774709cfa"
+          "alg": "SHA-256",
+          "content": "28996985e93b439ec41d932c04b414f8cdfacc0d6b7e98814eee1fe68f1eceb8"
         }
       ]
     },
@@ -7003,7 +6925,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rodrimati1992/konst/"
         }
       ],
       "properties": [
@@ -7033,18 +6955,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (konst)"
+        "name": "rodrimati1992 <rodrimatt1985@gmail.com>"
       },
-      "description": "Software component konst v0.2.20",
+      "description": "Const equivalents of std functions, compile-time comparison, and parsing",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Zlib"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "8246dba6af91a5b14efe1e996c7cf6c6c373d4591b0c9355bdd0510242e96355c8d8b499b962a4220c1da596d1c98e71"
+          "alg": "SHA-256",
+          "content": "128133ed7824fcd73d6e7b17957c5eb7bacb885649bd8c69708b2331a10bcefb"
         }
       ]
     },
@@ -7062,7 +6984,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rodrimati1992/konst/"
         }
       ],
       "properties": [
@@ -7132,18 +7054,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (konst_macro_rules)"
+        "name": "rodrimati1992 <rodrimatt1985@gmail.com>"
       },
-      "description": "Software component konst_macro_rules v0.2.19",
+      "description": "Implementation detail of the konst crate",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Zlib"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "1d570fd3cf39d6ebae1460eaac7a4b2f968fd76ebcebe0b8158901e22e7b086b1f7817f0c1fc44f1df3b39a252b45128"
+          "alg": "SHA-256",
+          "content": "a4933f3f57a8e9d9da04db23fb153356ecaf00cbd14aee46279c33dc80925c37"
         }
       ]
     },
@@ -7161,7 +7083,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-lang-nursery/lazy-static.rs"
         }
       ],
       "properties": [
@@ -7243,9 +7165,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (lazy_static)"
+        "name": "Marvin L\u00f6bel <loebel.marvin@gmail.com>"
       },
-      "description": "Software component lazy_static v1.5.1",
+      "description": "A macro for declaring lazily evaluated statics in Rust.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -7253,8 +7175,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "c5ef04b515f16b892b747f659ab67b8fd4a2f9c2ee1afc341dc2e02958411178a2560ad3f7dcab4a2b6f520df3322f59"
+          "alg": "SHA-256",
+          "content": "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
         }
       ]
     },
@@ -7272,7 +7194,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-lang/libc"
         }
       ],
       "properties": [
@@ -7338,9 +7260,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (libc)"
+        "name": "rust-lang (github.com)"
       },
-      "description": "Software component libc v0.2.191",
+      "description": "Raw FFI bindings to platform libraries like libc.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -7348,8 +7270,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "1a0abbb9d4b795d2d9fe5ec520b93e8b68156c42c1b009cc3f5fe2d5af3838f4973acb8eda299c0e359700f5220761fe"
+          "alg": "SHA-256",
+          "content": "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
         }
       ]
     },
@@ -7443,18 +7365,18 @@
       ],
       "purl": "pkg:cargo/libdagger-adapters@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (libdagger-adapters)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component libdagger-adapters v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "a98183f86bcb255a512dd594e2c07d946c86d211b7e201df98fce029390b04938d80968453016b148426d37fc93f5ee3"
+          "content": "ac310db4eaf566ac706e0d9a06eb76aacab2500b9d86bf9bcb249e59df9846c6ae55943813444cb7185d7dcfc75d67bf"
         }
       ],
       "externalReferences": [
@@ -7558,18 +7480,18 @@
       ],
       "purl": "pkg:cargo/libdagger-domain@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (libdagger-domain)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component libdagger-domain v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "8e47cfbdea57c87801b1269c3b0c9847040606169adc9b8463dfbf6dd283c36de991d84f33317953ba1aa1e56a0231e2"
+          "content": "13382a3f7e655cb63017ec35c04efa415e387e7361292d03ec21228f05dd20be3deaed19f3f65f1adef58d4b6680faad"
         }
       ],
       "externalReferences": [
@@ -7645,18 +7567,18 @@
       ],
       "purl": "pkg:cargo/libdagger-ffi@1.0.0-rc.2",
       "supplier": {
-        "name": "Upstream Maintainers (libdagger-ffi)"
+        "name": "dagger-stack Authors"
       },
       "description": "Software component libdagger-ffi v1.0.0-rc.2",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "5f051d697eee43121b52d41578b3ad8ccf95ab3c61e7683cfe8aa77293e1c9a058a5270c9b89246d795ed246c8d5fc25"
+          "content": "a4a3236868c48931fabb209c0184d942af4840746461a79905f7c2561c06ba6bb0bbef479bfa96df0558a67f82f5367c"
         }
       ],
       "externalReferences": [
@@ -7747,13 +7669,15 @@
       "description": "Software component libloading v0.8.9",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "name": "NOASSERTION"
+          }
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "946b7d524a27a81b1363cfc65c67af56a25c967d03c727f47f4e7cd8169f005576fc89e88efd1fd5e88afb7ef128c695"
+          "alg": "SHA-256",
+          "content": "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
         }
       ]
     },
@@ -7838,13 +7762,15 @@
       "description": "Software component log v0.4.35",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "name": "NOASSERTION"
+          }
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "e4dfdf79d29594980998cb72c230c14a46df08ca8a42ecc8a7b1948bc88ace2191baacd5d2e6cd991641ae4d7af5f52a"
+          "alg": "SHA-256",
+          "content": "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
         }
       ]
     },
@@ -7862,7 +7788,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/BurntSushi/memchr"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/BurntSushi/memchr"
         }
       ],
       "properties": [
@@ -7932,18 +7862,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (memchr)"
+        "name": "Andrew Gallant <jamslam@gmail.com>"
       },
-      "description": "Software component memchr v2.8.4",
+      "description": "Provides extremely fast (uses SIMD on x86_64, aarch64 and wasm32) routines for 1, 2 or 3 byte search and single substring search.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Unlicense OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "b7985ea5bdac31ef972223c17160feec324f0e2a80afdee95b7fcf1e80f84a326aad15b2c0ec443a0628baf31a233a10"
+          "alg": "SHA-256",
+          "content": "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
         }
       ]
     },
@@ -7961,7 +7891,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/Alexhuszagh/minimal-lexical"
         }
       ],
       "properties": [
@@ -8047,9 +7977,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (minimal-lexical)"
+        "name": "Alex Huszagh <ahuszagh@gmail.com>"
       },
-      "description": "Software component minimal-lexical v0.2.1",
+      "description": "Fast float parsing conversion routines.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -8057,8 +7987,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "92d4eb429e56a6f57d4f520f8ec5f5911fd9926668cd688fe436ae939f90b05548e0c92bf73d8c4d55a0494fcd2e06fa"
+          "alg": "SHA-256",
+          "content": "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
         }
       ]
     },
@@ -8076,7 +8006,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/signatures"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/RustCrypto/signatures/tree/master/ml-dsa"
         }
       ],
       "properties": [
@@ -8166,18 +8100,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (ml-dsa)"
+        "name": "RustCrypto (github.com)"
       },
-      "description": "Software component ml-dsa v0.1.3",
+      "description": "Pure Rust implementation of ML-DSA (formerly known as CRYSTALS-Dilithium) as described in FIPS-204 (final)",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "179091a9bcd7b0072ba89c4fa93f52fe9b0b7dc96e6e8a79577c430589355ea2631d08ce0cb456fbf89ae377223822ef"
+          "alg": "SHA-256",
+          "content": "38e28827319205698f363692c269e81a627ed8a4817b0e2e94e26a062c39614f"
         }
       ]
     },
@@ -8195,7 +8129,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/KEMs"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/RustCrypto/KEMs/tree/master/module-lattice"
         }
       ],
       "properties": [
@@ -8285,18 +8223,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (module-lattice)"
+        "name": "RustCrypto (github.com)"
       },
-      "description": "Software component module-lattice v0.2.7",
+      "description": "Functionality shared between the `ml-kem` and `ml-dsa` crates, including linear algebra with degree-256 polynomials over a prime-order field, vectors of such polynomials, and NTT polynomials and vectors, as well as packing of polynomials into coefficients with a specified number of bits",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "5329a0a8ad837bfac8ff5e7d8c8d232814cb3d8aa65460fea065dfe0c7d797bdd6ebf1e5ec294bf7b0f47a1cac3851b9"
+          "alg": "SHA-256",
+          "content": "c396ab437b035a3a853cb605424c527a62400ce0388cdd6391c2167b3e1e54b4"
         }
       ]
     },
@@ -8314,7 +8252,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/Geal/nom"
         }
       ],
       "properties": [
@@ -8376,18 +8314,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (nom)"
+        "name": "contact@geoffroycouprie.com"
       },
-      "description": "Software component nom v7.1.3",
+      "description": "A byte-oriented, zero-copy, parser combinators library",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "6c8faf1c4967c89f7d9ee0b764cb17fffa900adc85d30357b9247c54238cd48faeeeb2e6210e945edd63f1b8dab80db4"
+          "alg": "SHA-256",
+          "content": "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
         }
       ]
     },
@@ -8405,7 +8343,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-num/num-bigint"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rust-num/num-bigint"
         }
       ],
       "properties": [
@@ -8475,9 +8417,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (num-bigint)"
+        "name": "The Rust Project Developers"
       },
-      "description": "Software component num-bigint v0.4.8",
+      "description": "Big integer implementation for Rust",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -8485,8 +8427,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "ef105f3629443460942fd2381fa23ac123ad7332d4597572abef03a3efd6913cbd23c8f3fbae7c736456d4c28d8e7a2c"
+          "alg": "SHA-256",
+          "content": "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
         }
       ]
     },
@@ -8504,7 +8446,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-num/num-bigint"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rust-num/num-bigint"
         }
       ],
       "properties": [
@@ -8582,9 +8528,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (num-bigint)"
+        "name": "rust-num (github.com)"
       },
-      "description": "Software component num-bigint v0.5.1",
+      "description": "Big integer implementation for Rust",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -8592,8 +8538,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "7bc412a9273a3edad0d34a618d1c5cd4e0e56f35872937630723994fadccdd8d11f74f6d396d3948e7578183ed763cea"
+          "alg": "SHA-256",
+          "content": "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
         }
       ]
     },
@@ -8611,7 +8557,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/jhpratt/num-conv"
         }
       ],
       "properties": [
@@ -8681,9 +8627,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (num-conv)"
+        "name": "Jacob Pratt <jacob@jhpratt.dev>"
       },
-      "description": "Software component num-conv v0.2.2",
+      "description": "`num_conv` is a crate to convert between integer types without using `as` casts. This provides better certainty when refactoring, makes the exact behavior of code more explicit, and allows using turbofish syntax.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -8691,8 +8637,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "d854b4dcd95c5b77d3ce92540d8eb769b90b3e5cd8318c3a8ee24953feb3c23f537197052b50e059b442ee7a13ae6ca2"
+          "alg": "SHA-256",
+          "content": "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
         }
       ]
     },
@@ -8710,7 +8656,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-num/num-integer"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rust-num/num-integer"
         }
       ],
       "properties": [
@@ -8792,9 +8742,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (num-integer)"
+        "name": "The Rust Project Developers"
       },
-      "description": "Software component num-integer v0.1.47",
+      "description": "Integer traits and functions",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -8802,8 +8752,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "2a4fd097069b77118eb028927c8e497874ccf1ce3cf896b72f883218b2e151471d23992ce5c6672fe75fe521e9bcac61"
+          "alg": "SHA-256",
+          "content": "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
         }
       ]
     },
@@ -8821,7 +8771,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-num/num-traits"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rust-num/num-traits"
         }
       ],
       "properties": [
@@ -8911,9 +8865,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (num-traits)"
+        "name": "The Rust Project Developers"
       },
-      "description": "Software component num-traits v0.2.19",
+      "description": "Numeric traits for generic mathematics",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -8921,8 +8875,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "0866b9dc0bb4beb49ac699be9c06ceb45f4c103d14e4e3eeed8060c0229eba0d9ac6ee59c6b441944467416e39a9426a"
+          "alg": "SHA-256",
+          "content": "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
         }
       ]
     },
@@ -8940,7 +8894,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/youki-dev/oci-spec-rs"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/youki-dev/oci-spec-rs"
         }
       ],
       "properties": [
@@ -8994,18 +8952,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (oci-spec)"
+        "name": "Furisto"
       },
-      "description": "Software component oci-spec v0.10.0",
+      "description": "Open Container Initiative Specifications in Rust",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "c7145f52bfc5635475db3ab171c3f1dc13c3249c9783a8fa23ab0dcaaabc1921fddc9be92553b51cce4a16421e6666bd"
+          "alg": "SHA-256",
+          "content": "3df6f876ad774d6a676f7e968f5c3edacc32f90e65fe680a8b686235396556fb"
         }
       ]
     },
@@ -9023,7 +8981,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rusticata/oid-registry.git"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rusticata/oid-registry"
         }
       ],
       "properties": [
@@ -9093,9 +9055,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (oid-registry)"
+        "name": "Pierre Chifflier <chifflier@wzdftpd.net>"
       },
-      "description": "Software component oid-registry v0.8.1",
+      "description": "Object Identifier (OID) database",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -9103,8 +9065,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "0315e515d4a01e73b39be9202af0320b94a7ec379656521702e758f1924e8d9fc800a3ff24f642eab37a803e776a2233"
+          "alg": "SHA-256",
+          "content": "12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7"
         }
       ]
     },
@@ -9122,7 +9084,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/matklad/once_cell"
         }
       ],
       "properties": [
@@ -9208,9 +9170,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (once_cell)"
+        "name": "Aleksey Kladov <aleksey.kladov@gmail.com>"
       },
-      "description": "Software component once_cell v1.21.4",
+      "description": "Single assignment cells and lazy values.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -9218,8 +9180,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "78ca584cad275ea9ccef0a094ea7a24e04445ce98d1004c27452d58834a7ddae58d8579f88f1a77fc172e3511dd999c3"
+          "alg": "SHA-256",
+          "content": "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
         }
       ]
     },
@@ -9237,7 +9199,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/jcreekmore/pem-rs.git"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/jcreekmore/pem-rs.git"
         }
       ],
       "properties": [
@@ -9283,18 +9249,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (pem)"
+        "name": "Jonathan Creekmore <jonathan@thecreekmores.org>"
       },
-      "description": "Software component pem v4.0.1",
+      "description": "Parse and encode PEM-encoded data.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "f55b1403195cf1a62619c2b4d72e85324ee15a607ce6badb009cfe1ae7dcd573ba04d71c86d83957f73c3ddd4c84818a"
+          "alg": "SHA-256",
+          "content": "2562f7914a879222f3cd7641f89ed8f7f0d9784cd17252fb6ca092e7eab03560"
         }
       ]
     },
@@ -9312,7 +9278,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/formats"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/RustCrypto/formats/tree/master/pkcs8"
         }
       ],
       "properties": [
@@ -9378,18 +9348,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (pkcs8)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component pkcs8 v0.11.0",
+      "description": "Pure Rust implementation of Public-Key Cryptography Standards (PKCS) #8: Private-Key Information Syntax Specification (RFC 5208), with additional support for PKCS#8v2 asymmetric key packages (RFC 5958)",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "651b59dbe73ce4f45a2ecd4653701210ebef4726537d5963f931fbf067cd526fc0a3595f1d92105c8b78b531e7f7f957"
+          "alg": "SHA-256",
+          "content": "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
         }
       ]
     },
@@ -9407,7 +9377,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-lang/pkg-config-rs"
         }
       ],
       "properties": [
@@ -9493,9 +9463,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (pkg-config)"
+        "name": "Alex Crichton <alex@alexcrichton.com>"
       },
-      "description": "Software component pkg-config v0.3.34",
+      "description": "A library to run the pkg-config system tool at build time in order to be used in Cargo build scripts.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -9503,8 +9473,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "0cc749b88c507d29acae18146e123654120f133cccb2a544e3acbedaa856150f71278012e378cbab9999888e64ef36db"
+          "alg": "SHA-256",
+          "content": "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
         }
       ]
     },
@@ -9522,7 +9492,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/jhpratt/powerfmt"
         }
       ],
       "properties": [
@@ -9568,9 +9538,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (powerfmt)"
+        "name": "Jacob Pratt <jacob@jhpratt.dev>"
       },
-      "description": "Software component powerfmt v0.2.1",
+      "description": "`powerfmt` is a library that provides utilities for formatting values. This crate makes it significantly easier to support filling to a minimum width with alignment, avoid heap allocation, and avoid repetitive calculations.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -9578,8 +9548,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "08795517453ce05a76a69863e28237bc3e5c6a71aa53cee720620924613d2717b164754b563a701129906475952124a0"
+          "alg": "SHA-256",
+          "content": "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
         }
       ]
     },
@@ -9660,13 +9630,15 @@
       "description": "Software component prettyplease v0.2.37",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "name": "NOASSERTION"
+          }
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "eb236d14371c54e2fe323c58053d41fb6ff0c9574f709df29db3b0af52c14937ccc5e0d05c58e52e5c63be10d37c5d9d"
+          "alg": "SHA-256",
+          "content": "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
         }
       ]
     },
@@ -9719,13 +9691,15 @@
       "description": "Software component prettyplease v0.3.0",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "name": "NOASSERTION"
+          }
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "d1461489bb35fc53755098bf9115a8460adada11a57b88c0fb1382ac23d246dd36a3c465b8d4a463cc03a92fab7c22ff"
+          "alg": "SHA-256",
+          "content": "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
         }
       ]
     },
@@ -9743,7 +9717,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/proc-macro2"
         }
       ],
       "properties": [
@@ -9833,9 +9807,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (proc-macro2)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component proc-macro2 v1.0.107",
+      "description": "A substitute implementation of the compiler's `proc_macro` API to decouple token-based libraries from the procedural macro use case.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -9843,8 +9817,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "d78df8174fa9540a5f026717151ed92c8f1cfe5a22eba393bf0f391c372b50fbf840a28797a5a6cc10e2ce24553cec36"
+          "alg": "SHA-256",
+          "content": "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
         }
       ]
     },
@@ -9862,7 +9836,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/proc-macro2"
         }
       ],
       "properties": [
@@ -9916,9 +9890,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (proc-macro2)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component proc-macro2 v1.0.112",
+      "description": "A substitute implementation of the compiler's `proc_macro` API to decouple token-based libraries from the procedural macro use case.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -9926,8 +9900,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "bf666dd343a222e9de3e370a9e4108bf9be12126b2078a5ce6fcfe004c6fe51df981b4e49f8459896fadac80cbd5db92"
+          "alg": "SHA-256",
+          "content": "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263"
         }
       ]
     },
@@ -9945,7 +9919,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/quote"
         }
       ],
       "properties": [
@@ -10011,9 +9985,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (quote)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component quote v1.0.47",
+      "description": "Quasi-quoting macro quote!(...)",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -10021,8 +9995,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "814743aab527a40bbaff41be27fee45214a360a2b29ec4529efe922a443939fd9f8e691bec5d5885d3e13569754eb49b"
+          "alg": "SHA-256",
+          "content": "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
         }
       ]
     },
@@ -10040,7 +10014,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/r-efi/r-efi"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/r-efi/r-efi/wiki"
         }
       ],
       "properties": [
@@ -10126,18 +10104,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (r-efi)"
+        "name": "r-efi (github.com)"
       },
-      "description": "Software component r-efi v7.2.0",
+      "description": "UEFI Reference Specification Protocol Constants and Definitions",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT OR Apache-2.0 OR LGPL-2.1-or-later"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "993f4303044d507437b2309e7fd8e9cccba9c0e1d601b8f50426dc6f0cb8acf2357d9fe68d7cc21ba85a1b54cd673cdc"
+          "alg": "SHA-256",
+          "content": "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
         }
       ]
     },
@@ -10155,7 +10133,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rustls/rcgen"
         }
       ],
       "properties": [
@@ -10201,9 +10179,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (rcgen)"
+        "name": "rustls (github.com)"
       },
-      "description": "Software component rcgen v0.14.12",
+      "description": "Rust X.509 certificate generator",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -10211,8 +10189,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "bea3b46762d8cda282d52a4bbf0a29f11676f5bfce777fbab0e2a0d1ac1a5ff0a60de4ce7c67e30b1eec41503e3e2e31"
+          "alg": "SHA-256",
+          "content": "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
         }
       ]
     },
@@ -10230,7 +10208,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-lang/regex"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rust-lang/regex"
         }
       ],
       "properties": [
@@ -10296,9 +10278,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (regex)"
+        "name": "The Rust Project Developers"
       },
-      "description": "Software component regex v1.13.2",
+      "description": "An implementation of regular expressions for Rust. This implementation uses finite automata and guarantees linear time matching on all inputs.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -10306,8 +10288,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "0c36c4b66f62d57a03955ad915b2616d1a281eff50cc4626429047aaffff4223bf9c6421ee0a885c9fd76ae6975e6fb0"
+          "alg": "SHA-256",
+          "content": "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
         }
       ]
     },
@@ -10325,7 +10307,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-lang/regex"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rust-lang/regex/tree/master/regex-automata"
         }
       ],
       "properties": [
@@ -10415,9 +10401,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (regex-automata)"
+        "name": "The Rust Project Developers"
       },
-      "description": "Software component regex-automata v0.4.19",
+      "description": "Automata construction and matching using regular expressions.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -10425,8 +10411,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "cb482a764b2f64a4ede447bf3314f12946852373ada59f28756257b0c4fba6bae621c7e3332e9e03161cb11e83a93f34"
+          "alg": "SHA-256",
+          "content": "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
         }
       ]
     },
@@ -10444,7 +10430,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rust-lang/regex"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rust-lang/regex/tree/master/regex-syntax"
         }
       ],
       "properties": [
@@ -10534,9 +10524,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (regex-syntax)"
+        "name": "The Rust Project Developers"
       },
-      "description": "Software component regex-syntax v0.8.12",
+      "description": "A regular expression parser.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -10544,8 +10534,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "8467477c84072c9aa9a90175e1c41c8b6e8e61671e63469b12670153a0fc9506c47f72e12fc7b9c2949cba949ee71893"
+          "alg": "SHA-256",
+          "content": "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
         }
       ]
     },
@@ -10563,7 +10553,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/microsoft/regorus"
         }
       ],
       "properties": [
@@ -10617,18 +10607,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (regorus)"
+        "name": "microsoft (github.com)"
       },
-      "description": "Software component regorus v0.15.0",
+      "description": "A fast, lightweight Rego (OPA policy language) interpreter",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT AND Apache-2.0 AND BSD-3-Clause"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "b4285870c83308260435573f93e4b674c60a3d8ed67aca8f9f5aee9657c0be2babddf5466a028e046f088a0b025f1e12"
+          "alg": "SHA-256",
+          "content": "463ad781640cf7750bfc84b22cda8dffd529feb10d058d8796e2200e7209dfe7"
         }
       ]
     },
@@ -10646,7 +10636,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/briansmith/ring"
         }
       ],
       "properties": [
@@ -10708,18 +10698,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (ring)"
+        "name": "briansmith (github.com)"
       },
-      "description": "Software component ring v0.17.14",
+      "description": "An experiment.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 AND ISC"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "0bf36d269dd0af342b2c098c5093bb95ae47f755bb3f1c581e74625bcac83d39b3a82c98023b35783106ec5241895ab5"
+          "alg": "SHA-256",
+          "content": "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
         }
       ]
     },
@@ -10828,13 +10818,15 @@
       "description": "Software component rustc-hash v2.1.5",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "name": "NOASSERTION"
+          }
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "6b63cd9a58db8b248179f4075343fa48d56ac670353bc56039bea3ad3f12d0f19cd4c54533917bea6767c8812d7a248c"
+          "alg": "SHA-256",
+          "content": "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
         }
       ]
     },
@@ -10852,7 +10844,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rusticata/rusticata-macros.git"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rusticata/rusticata-macros"
         }
       ],
       "properties": [
@@ -10922,9 +10918,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (rusticata-macros)"
+        "name": "Pierre Chifflier <chifflier@wzdftpd.net>"
       },
-      "description": "Software component rusticata-macros v4.1.0",
+      "description": "Helper macros for Rusticata",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -10932,8 +10928,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "a78d069db17ea653979afef710c57ea4d4de2db4fb358c61889d70c726ea9441c772c89a8d9e4c3b2af78ef1973439f6"
+          "alg": "SHA-256",
+          "content": "faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632"
         }
       ]
     },
@@ -10951,7 +10947,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rustls/rustls"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rustls/rustls"
         }
       ],
       "properties": [
@@ -11009,18 +11009,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (rustls)"
+        "name": "rustls (github.com)"
       },
-      "description": "Software component rustls v0.23.49",
+      "description": "Rustls is a modern TLS library written in Rust.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR ISC OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "3b39dea2e0239e62d84341a2f7ff6d9e40d3834ded48712d917b70c2337a8f0f5b792ccb6f1fea990bd642e00e31313a"
+          "alg": "SHA-256",
+          "content": "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
         }
       ]
     },
@@ -11038,7 +11038,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rustls/pki-types"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rustls/pki-types"
         }
       ],
       "properties": [
@@ -11140,9 +11144,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (rustls-pki-types)"
+        "name": "rustls (github.com)"
       },
-      "description": "Software component rustls-pki-types v1.16.0",
+      "description": "Shared types for the rustls PKI ecosystem",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -11150,8 +11154,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "108713a3ec83f3209484013e2e05618546ba8bb0cb115b1d46a96a594610b9f23dc75d4200fd82b1ea3e63ff2faf5f79"
+          "alg": "SHA-256",
+          "content": "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
         }
       ]
     },
@@ -11169,7 +11173,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rustls/webpki"
         }
       ],
       "properties": [
@@ -11255,18 +11259,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (rustls-webpki)"
+        "name": "rustls (github.com)"
       },
-      "description": "Software component rustls-webpki v0.103.17",
+      "description": "Web PKI X.509 Certificate Verification.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "ISC"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "3783634f93e86724d1f747dfacfe5d9198bdab7f2d1e7c0cd9511319d80ae6f09a4cc1f8375a1089c0dd049c3528fe6e"
+          "alg": "SHA-256",
+          "content": "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
         }
       ]
     },
@@ -11284,7 +11288,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/serde-rs/serde"
+        },
+        {
+          "type": "website",
+          "url": "https://serde.rs"
         }
       ],
       "properties": [
@@ -11354,9 +11362,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (serde)"
+        "name": "Erick Tryzelaar <erick.tryzelaar@gmail.com>"
       },
-      "description": "Software component serde v1.0.230",
+      "description": "A generic serialization/deserialization framework",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -11364,8 +11372,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "e3e6e085dffcc2f7b2bc53b3f1e5d30bfe92ea2718d0eb1c50fbf1d0bd6a10b44be2810a9322410727a79bf260654c1d"
+          "alg": "SHA-256",
+          "content": "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
         }
       ]
     },
@@ -11383,7 +11391,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/serde-rs/serde"
+        },
+        {
+          "type": "website",
+          "url": "https://serde.rs"
         }
       ],
       "properties": [
@@ -11477,9 +11489,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (serde_core)"
+        "name": "Erick Tryzelaar <erick.tryzelaar@gmail.com>"
       },
-      "description": "Software component serde_core v1.0.230",
+      "description": "Serde traits only, with no support for derive -- use the `serde` crate instead",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -11487,8 +11499,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "b4935d8417242170c39eb919580bace87578b828ad265ca556c42ad837de3d78794b16aecd72daf7313bde9ca24bc360"
+          "alg": "SHA-256",
+          "content": "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
         }
       ]
     },
@@ -11506,7 +11518,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/serde-rs/serde"
+        },
+        {
+          "type": "website",
+          "url": "https://serde.rs"
         }
       ],
       "properties": [
@@ -11600,9 +11616,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (serde_derive)"
+        "name": "Erick Tryzelaar <erick.tryzelaar@gmail.com>"
       },
-      "description": "Software component serde_derive v1.0.230",
+      "description": "Macros 1.1 implementation of #[derive(Serialize, Deserialize)]",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -11610,8 +11626,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "93bfbdb6e8766da7278292f41c67112b1d37304444e945c24e3734ab3149ca0efd8d3975679942fb1fb45283aad87cac"
+          "alg": "SHA-256",
+          "content": "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
         }
       ]
     },
@@ -11629,7 +11645,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/serde-rs/json"
         }
       ],
       "properties": [
@@ -11723,9 +11739,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (serde_json)"
+        "name": "serde-rs (github.com)"
       },
-      "description": "Software component serde_json v1.0.157",
+      "description": "A JSON serialization file format",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -11733,8 +11749,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "81dd1bb0d227e68160fbe757151606592ffa10c0bd380386198c76b7a469f166b2aeda495e423681d4080ba31fda8bd6"
+          "alg": "SHA-256",
+          "content": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
         }
       ]
     },
@@ -11752,7 +11768,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/XOFs"
         }
       ],
       "properties": [
@@ -11818,9 +11834,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (shake)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component shake v0.1.0",
+      "description": "Implementation of the SHAKE family of extendable-output functions (XOFs)",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -11828,8 +11844,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "e1b3b621d42ac504d6bd529b4eb2bf50124a526dea1db7b158ceeb3843df48c48fd897aa6fe33c128243daf1e87554b9"
+          "alg": "SHA-256",
+          "content": "09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a"
         }
       ]
     },
@@ -11847,7 +11863,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/comex/rust-shlex"
         }
       ],
       "properties": [
@@ -11909,9 +11925,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (shlex)"
+        "name": "comex <comexk@gmail.com>"
       },
-      "description": "Software component shlex v2.0.1",
+      "description": "Split a string into shell words, like Python's shlex.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -11919,8 +11935,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "43d125f554953bb1f183c2ea2da7b393f9cbfa0db3fed42c155e7514ec558dcf0f595e32bbdc84073af2ff2fe2f13fcd"
+          "alg": "SHA-256",
+          "content": "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
         }
       ]
     },
@@ -11938,7 +11954,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/traits"
         }
       ],
       "properties": [
@@ -12004,18 +12020,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (signature)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component signature v3.0.0",
+      "description": "Traits for cryptographic signature algorithms (e.g. ECDSA, Ed25519)",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "be0eeaa0296814c66d7de78a8c33dcbb4153e5b43b4cf5251125594e81b5ed081ba20f4b80b152b6d11d972dc8cf4bd3"
+          "alg": "SHA-256",
+          "content": "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
         }
       ]
     },
@@ -12033,7 +12049,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://codeberg.org/zesterer/spin"
         }
       ],
       "properties": [
@@ -12087,18 +12103,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (spin)"
+        "name": "Mathijs van de Nes <git@mathijs.vd-nes.nl>"
       },
-      "description": "Software component spin v0.12.3",
+      "description": "Spin-based synchronization primitives",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "d90b2e218674a9dfca22c0b02bed15bceb2a7422f9fc78ba93368150b268d6b3a6af2e3b8cc72e1b7b475394d2c5b295"
+          "alg": "SHA-256",
+          "content": "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
         }
       ]
     },
@@ -12116,7 +12132,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/mvdnes/spin-rs.git"
         }
       ],
       "properties": [
@@ -12170,18 +12186,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (spin)"
+        "name": "Mathijs van de Nes <git@mathijs.vd-nes.nl>"
       },
-      "description": "Software component spin v0.9.9",
+      "description": "Spin-based synchronization primitives",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "0f74365591ba9c4e48059f7be6a91c2c1973fc3985b8b0c45931b9c000c0ab881d2a7f54ec4dc5abcc97ab777b99c02b"
+          "alg": "SHA-256",
+          "content": "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
         }
       ]
     },
@@ -12199,7 +12215,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/formats"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/RustCrypto/formats/tree/master/spki"
         }
       ],
       "properties": [
@@ -12265,18 +12285,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (spki)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component spki v0.8.1",
+      "description": "X.509 Subject Public Key Info (RFC5280) describing public keys as well as their associated AlgorithmIdentifiers (i.e. OIDs)",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "6ce1f6253c467d9d6f301bfb43bd008f02a0dea240a4630e90d21572cffafe5466d6702d48235c5ec00e8cb9709bedb0"
+          "alg": "SHA-256",
+          "content": "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
         }
       ]
     },
@@ -12294,7 +12314,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/utils"
         }
       ],
       "properties": [
@@ -12384,9 +12404,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (sponge-cursor)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component sponge-cursor v0.1.0",
+      "description": "Cursor for sponge-based absorption and squeezing",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -12394,8 +12414,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "d678b29a9e8082c7b70d1aa8dd89e5631c605b04aefef2a6b64e0d629f427b4d3b869ec55ae42de6c08502e27f39efde"
+          "alg": "SHA-256",
+          "content": "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
         }
       ]
     },
@@ -12413,7 +12433,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rapidfuzz/strsim-rs"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rapidfuzz/strsim-rs"
         }
       ],
       "properties": [
@@ -12443,18 +12467,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (strsim)"
+        "name": "Danny Guo <danny@dannyguo.com>"
       },
-      "description": "Software component strsim v0.11.1",
+      "description": "Implementations of string similarity metrics. Includes Hamming, Levenshtein, OSA, Damerau-Levenshtein, Jaro, Jaro-Winkler, and S\u00f8rensen-Dice.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "3c7c418786fc7925b13537a33b8665bfc728696589a647f582cbdc87b07b87600c3426cdac2aedf52aaed0459e6c5ad8"
+          "alg": "SHA-256",
+          "content": "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
         }
       ]
     },
@@ -12472,7 +12496,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/Peternator7/strum"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/Peternator7/strum"
         }
       ],
       "properties": [
@@ -12502,18 +12530,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (strum)"
+        "name": "Peter Glotfelty <peter.glotfelty@microsoft.com>"
       },
-      "description": "Software component strum v0.27.2",
+      "description": "Helpful macros for working with enums and strings",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "b1c7943e1d97f9079581fb01c6b25ae9316e521abcd1e9c541a6967f5e034930d322ea427532f2b5eec24e163048e678"
+          "alg": "SHA-256",
+          "content": "af23d6f6c1a224baef9d3f61e287d2761385a5b88fdab4eb4c6f11aeb54c4bcf"
         }
       ]
     },
@@ -12531,7 +12559,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/Peternator7/strum"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/Peternator7/strum"
         }
       ],
       "properties": [
@@ -12585,18 +12617,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (strum_macros)"
+        "name": "Peter Glotfelty <peter.glotfelty@microsoft.com>"
       },
-      "description": "Software component strum_macros v0.27.2",
+      "description": "Helpful macros for working with enums and strings",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "4f7b13e5851fb7bbe165348962c420ed5984022cbf93b05c67299193ddc5a7852823857baa7e7315126c0ce940f61cd0"
+          "alg": "SHA-256",
+          "content": "7695ce3845ea4b33927c055a39dc438a45b059f7c1b3d91d38d10355fb8cbca7"
         }
       ]
     },
@@ -12614,7 +12646,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dalek-cryptography/subtle"
+        },
+        {
+          "type": "website",
+          "url": "https://dalek.rs/"
         }
       ],
       "properties": [
@@ -12676,18 +12712,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (subtle)"
+        "name": "Isis Lovecruft <isis@patternsinthevoid.net>"
       },
-      "description": "Software component subtle v2.6.1",
+      "description": "Pure-Rust traits and utilities for constant-time cryptographic implementations.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "BSD-3-Clause"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "34a41c9021cbdc89e33855428aff9707a5474255084acede28bc7d629c0777a782fea7ade7ef4070d84a5ef0313a3e20"
+          "alg": "SHA-256",
+          "content": "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
         }
       ]
     },
@@ -12705,7 +12741,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/syn"
         }
       ],
       "properties": [
@@ -12775,9 +12811,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (syn)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component syn v2.0.119",
+      "description": "Parser for Rust source code",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -12785,8 +12821,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "f4b491c492e7f3fc8eb0b58393d8bf56197d2781f3db58aa3eefb2997b151ef3a87822797148fec8621bb9c7e961b1ac"
+          "alg": "SHA-256",
+          "content": "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
         }
       ]
     },
@@ -12804,7 +12840,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/syn"
         }
       ],
       "properties": [
@@ -12874,9 +12910,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (syn)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component syn v3.0.10",
+      "description": "Parser for Rust source code",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -12884,8 +12920,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "cc12bd2eb188791dcd05eaa6c57fbc6f65543402e320b22b94ed64a50fdd143ad3774c11340b0f89c46dab461c60f948"
+          "alg": "SHA-256",
+          "content": "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
         }
       ]
     },
@@ -12903,7 +12939,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/mystor/synstructure"
         }
       ],
       "properties": [
@@ -12961,18 +12997,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (synstructure)"
+        "name": "Nika Layzell <nika@thelayzells.com>"
       },
-      "description": "Software component synstructure v0.13.2",
+      "description": "Helper methods and macros for custom derives",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "ff06ba29b8ae74f93cb1fbfaf26534a8c2087acb85a2ccdc66ef9eb92927681afb75b0eff36458342caa98e30cdcbe74"
+          "alg": "SHA-256",
+          "content": "728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2"
         }
       ]
     },
@@ -12990,7 +13026,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/thiserror"
         }
       ],
       "properties": [
@@ -13048,9 +13084,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (thiserror)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component thiserror v2.0.21",
+      "description": "derive(Error)",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -13058,8 +13094,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "1cb4379eaef39ae5fff37596cad39af1333a64966131f8693396e17f03127b8948850e2941a0cb5bcf25d5f8a7981c77"
+          "alg": "SHA-256",
+          "content": "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
         }
       ]
     },
@@ -13077,7 +13113,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/thiserror"
         }
       ],
       "properties": [
@@ -13107,9 +13143,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (thiserror)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component thiserror v2.0.24",
+      "description": "derive(Error)",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -13117,8 +13153,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "a512804b1230c7544f27a7f6a60e3c59c77b0d9049eec1774d602c01fe30303daa6bf8c5f888bf1b87f4560cdcffd49c"
+          "alg": "SHA-256",
+          "content": "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
         }
       ]
     },
@@ -13136,7 +13172,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/thiserror"
         }
       ],
       "properties": [
@@ -13218,9 +13254,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (thiserror-impl)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component thiserror-impl v2.0.21",
+      "description": "Implementation detail of the `thiserror` crate",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -13228,8 +13264,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "d7f9aaf67fb84d7fa3e9d32c7706e983c08c87b9f1977dcdad95fd7cc25f50f8ff7d7849be33ea408f5045f517d1ac5b"
+          "alg": "SHA-256",
+          "content": "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
         }
       ]
     },
@@ -13247,7 +13283,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/thiserror"
         }
       ],
       "properties": [
@@ -13301,9 +13337,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (thiserror-impl)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component thiserror-impl v2.0.24",
+      "description": "Implementation detail of the `thiserror` crate",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -13311,8 +13347,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "53bc4a8bfde6537371b671af8ddd1be8723cb7fa924c2f6d56ad498eb8e7a95c2b61d684edc62c9b4c96ced517bf935b"
+          "alg": "SHA-256",
+          "content": "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
         }
       ]
     },
@@ -13330,7 +13366,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/time-rs/time"
+        },
+        {
+          "type": "website",
+          "url": "https://time-rs.github.io"
         }
       ],
       "properties": [
@@ -13376,9 +13416,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (time)"
+        "name": "Jacob Pratt <open-source@jhpratt.dev>"
       },
-      "description": "Software component time v0.3.55",
+      "description": "Date and time library. Fully interoperable with the standard library. Mostly compatible with #![no_std].",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -13386,8 +13426,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "ae77ef984bc8c97dbb9feb7770bb51e9aefd51e5b7997dc35206c9906652e28fb6295bef58924be3ecf0bd2d4807a10c"
+          "alg": "SHA-256",
+          "content": "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
         }
       ]
     },
@@ -13405,7 +13445,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/time-rs/time"
         }
       ],
       "properties": [
@@ -13475,9 +13515,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (time-core)"
+        "name": "Jacob Pratt <open-source@jhpratt.dev>"
       },
-      "description": "Software component time-core v0.1.9",
+      "description": "This crate is an implementation detail and should not be relied upon directly.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -13485,8 +13525,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "9a1dd29671f25302c5d58d784bf920fdfd43a8912d75efd9bc4139eef5e231a38aa5ce08c3cacb30ee8bf5f54633421d"
+          "alg": "SHA-256",
+          "content": "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
         }
       ]
     },
@@ -13504,7 +13544,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/time-rs/time"
         }
       ],
       "properties": [
@@ -13574,9 +13614,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (time-macros)"
+        "name": "Jacob Pratt <open-source@jhpratt.dev>"
       },
-      "description": "Software component time-macros v0.2.32",
+      "description": "Procedural macros for the time crate. This crate is an implementation detail and should not be relied upon directly.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -13584,8 +13624,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "3ecacbdff19deb6a89cca90124e09200c4de7d3a50760743a7211b00d913025dc6397d959144cf3eb10abdee082fa60b"
+          "alg": "SHA-256",
+          "content": "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
         }
       ]
     },
@@ -13603,7 +13643,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/paholg/typenum"
         }
       ],
       "properties": [
@@ -13669,9 +13709,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (typenum)"
+        "name": "paholg (github.com)"
       },
-      "description": "Software component typenum v1.20.1",
+      "description": "Typenum is a Rust library for type-level numbers evaluated at compile time. It currently supports bits, unsigned integers, and signed integers. It also provides a type-level array of type-level numbers, but its implementation is incomplete.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -13679,8 +13719,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "64acb84673d5b7f8875d8381993065e413d78e69445121e634e9420f1407d7341e544bd365901b42990cb484f429813f"
+          "alg": "SHA-256",
+          "content": "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
         }
       ]
     },
@@ -13698,7 +13738,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/unicode-ident"
         }
       ],
       "properties": [
@@ -13792,18 +13832,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (unicode-ident)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component unicode-ident v1.0.27",
+      "description": "Determine whether characters have the XID_Start or XID_Continue properties according to Unicode Standard Annex #31",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "(MIT OR Apache-2.0) AND Unicode-3.0"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "d25665821991c8f5fa4b3051cc6c1c342a84e89522f368b4113065671ed7bea89f1d415a3fb62a51a6ec146eddc185af"
+          "alg": "SHA-256",
+          "content": "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
         }
       ]
     },
@@ -13821,7 +13861,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/unicode-rs/unicode-xid"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/unicode-rs/unicode-xid"
         }
       ],
       "properties": [
@@ -13875,9 +13919,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (unicode-xid)"
+        "name": "erick.tryzelaar <erick.tryzelaar@gmail.com>"
       },
-      "description": "Software component unicode-xid v0.2.6",
+      "description": "Determine whether characters have the XID_Start or XID_Continue properties according to Unicode Standard Annex #31.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -13885,8 +13929,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "09b8104e8bcece510874822a668ea6bcdcdc003fdce1397b13ba532f39bbc1b6b6aa6eae2735418c15f321b645f5a8ce"
+          "alg": "SHA-256",
+          "content": "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
         }
       ]
     },
@@ -13904,7 +13948,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/briansmith/untrusted"
         }
       ],
       "properties": [
@@ -13966,18 +14010,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (untrusted)"
+        "name": "Brian Smith <brian@briansmith.org>"
       },
-      "description": "Software component untrusted v0.7.1",
+      "description": "Safe, fast, zero-panic, zero-crashing, zero-allocation parsing of untrusted inputs in Rust.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "ISC"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "a8274cd90858442bca9f1c60eb057bb207d9901fe33d39ae6a40418c64624ab95e37295263f0a6237486d7ed4d9976ec"
+          "alg": "SHA-256",
+          "content": "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
         }
       ]
     },
@@ -13995,7 +14039,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/briansmith/untrusted"
         }
       ],
       "properties": [
@@ -14057,18 +14101,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (untrusted)"
+        "name": "Brian Smith <brian@briansmith.org>"
       },
-      "description": "Software component untrusted v0.9.0",
+      "description": "Safe, fast, zero-panic, zero-crashing, zero-allocation parsing of untrusted inputs in Rust.",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "ISC"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "0a20c5aab00c2b789a75c8b4d2e1fcdca37c2caba025a7300e513e43f1c32c8f67e93c2539cc08505735cd98c7d80d95"
+          "alg": "SHA-256",
+          "content": "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
         }
       ]
     },
@@ -14086,7 +14130,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/verus-lang/verus"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/verus-lang/verus"
         }
       ],
       "properties": [
@@ -14164,18 +14212,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (verus_builtin)"
+        "name": "verus-lang (github.com)"
       },
-      "description": "Software component verus_builtin v0.0.0-2026-09-06-0133",
+      "description": "Verus Builtins: Rust definitions for core constructs in Verus",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "7bdc9798c00c412124449616e718673a40906675dfd2d1c2ab7801a2d9ee3d0ef1c3ad556ccd582ae7cb01d1764f8be1"
+          "alg": "SHA-256",
+          "content": "856c9979b5ed3b75a2371d8667602da1839ab0cbb3720a2c1c8a182bcdb27cf7"
         }
       ]
     },
@@ -14193,7 +14241,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/verus-lang/verus"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/verus-lang/verus"
         }
       ],
       "properties": [
@@ -14287,18 +14339,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (verus_builtin_macros)"
+        "name": "verus-lang (github.com)"
       },
-      "description": "Software component verus_builtin_macros v0.0.0-2026-09-06-0133",
+      "description": "Verus Builtin Macros: Various macros used by Verus",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "51cbe591a20359c7fee300f6502bf20ca85fa5b40ccc5ef08c14d0729d2ee95a7e4b2febe5f068c5ed2fbe434af7cd96"
+          "alg": "SHA-256",
+          "content": "466bb5ed102507ccbcd002410e73716c9eb27b602980d81bbd176860ace8a89b"
         }
       ]
     },
@@ -14316,7 +14368,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/prettyplease"
         }
       ],
       "properties": [
@@ -14394,9 +14446,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (verus_prettyplease)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component verus_prettyplease v0.0.0-2026-09-06-0133",
+      "description": "A minimal `syn` syntax tree pretty-printer adapted for Verus",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -14404,8 +14456,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "9cebdebf68a25ec66933a0daa989f8e220a7666526027c627fa77644b4309d78c23256862dbab6969ebb88c71fd7b6e0"
+          "alg": "SHA-256",
+          "content": "71956c0dcf55f57fd5a5335fff16981f7e0912d2e887914518c5a64fe36c063c"
         }
       ]
     },
@@ -14423,7 +14475,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/verus-lang/verus"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/verus-lang/verus"
         }
       ],
       "properties": [
@@ -14533,18 +14589,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (verus_state_machines_macros)"
+        "name": "verus-lang (github.com)"
       },
-      "description": "Software component verus_state_machines_macros v0.0.0-2026-09-06-0133",
+      "description": "Verus State-Machine Macros: Various macros used by Verus to define and reason about atomic and sharded state machines",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "1c6bd81a845dc89f78ed74716a0ffeec6399232f5fdbc5077c104f2efffcea32fb4d28fd85a1a7ccf367c258cd8f043d"
+          "alg": "SHA-256",
+          "content": "5f78ea16629331605a440e9e0a259dd3492a78212186ba82253ad0988127407f"
         }
       ]
     },
@@ -14562,7 +14618,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/syn"
         }
       ],
       "properties": [
@@ -14640,9 +14696,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (verus_syn)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component verus_syn v0.0.0-2026-09-06-0133",
+      "description": "Parser for Rust source code extended to support Verus",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -14650,8 +14706,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "c1047c0f9db2e03a13816e263a2ad7ded3700641ee32d2e568a6796eb3cf36388ea85d5493cf9b0bd2985e4ffcbfe60f"
+          "alg": "SHA-256",
+          "content": "7d8b53574934e1f608dfccd809ce17f3733d6eb99c14ce8220326121929e1637"
         }
       ]
     },
@@ -14669,7 +14725,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/verus-lang/verus"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/verus-lang/verus"
         }
       ],
       "properties": [
@@ -14723,18 +14783,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (vstd)"
+        "name": "verus-lang (github.com)"
       },
-      "description": "Software component vstd v0.0.0-2026-09-06-0133",
+      "description": "Verus Standard Library: Useful specifications and lemmas for verifying Rust code",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "f0da137072fb54322d1fdcc50e57e9f6d1c385d695d9b2c5e43c76efafc2eebbf99d3a163916c2810128abe7900bf076"
+          "alg": "SHA-256",
+          "content": "9e5391d6f656ab9a485169f7e9fe87d3db1f0a6aa116fcb630dd0bef224170e7"
         }
       ]
     },
@@ -14752,7 +14812,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/bytecodealliance/wasi"
         }
       ],
       "properties": [
@@ -14814,18 +14874,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (wasi)"
+        "name": "The Cranelift Project Developers"
       },
-      "description": "Software component wasi v0.11.1+wasi-snapshot-preview1",
+      "description": "Experimental WASI API bindings for Rust",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "43180ed5716f5d5a495ba5cc87d73058fc5d71569fdafed0b01b394df40df9c6c0b3edd1502f00186e49ef1673d112a7"
+          "alg": "SHA-256",
+          "content": "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
         }
       ]
     },
@@ -14934,13 +14994,15 @@
       "description": "Software component windows-link v0.2.1",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "license": {
+            "name": "NOASSERTION"
+          }
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "d2d7cb63beec395527b2534306d1eec30fe581814646881fb889589fa63f477d9ce55c30da5eb573f13cd4ea1b8eb1d4"
+          "alg": "SHA-256",
+          "content": "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
         }
       ]
     },
@@ -14958,7 +15020,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/microsoft/windows-rs"
         }
       ],
       "properties": [
@@ -15044,9 +15106,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (windows-sys)"
+        "name": "Microsoft"
       },
-      "description": "Software component windows-sys v0.52.0",
+      "description": "Rust for Windows",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -15054,8 +15116,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "e7ef6fd5faef150987a38ebb6f49718b9db5096aae6180dc987599776757bf911de503b43b0e75af3ac9b3013f0e80cf"
+          "alg": "SHA-256",
+          "content": "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
         }
       ]
     },
@@ -15073,7 +15135,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/microsoft/windows-rs"
         }
       ],
       "properties": [
@@ -15159,9 +15221,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (windows-targets)"
+        "name": "Microsoft"
       },
-      "description": "Software component windows-targets v0.52.6",
+      "description": "Import libs for Windows",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -15169,8 +15231,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "dbf8c19fcf44efc90005400cf53f9b850e7afe647cf8cea942bbe490b31f7496a3cefa0f0faf7c67d7283d01606fc36f"
+          "alg": "SHA-256",
+          "content": "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973"
         }
       ]
     },
@@ -15188,7 +15250,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/microsoft/windows-rs"
         }
       ],
       "properties": [
@@ -15290,9 +15352,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (windows_aarch64_gnullvm)"
+        "name": "Microsoft"
       },
-      "description": "Software component windows_aarch64_gnullvm v0.52.6",
+      "description": "Import lib for Windows",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -15300,8 +15362,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "c30f3396a532a54855034e9eb352dd4f57f41de0658190d9778e69bebd6af63a8b3ac349a06eb6d9012aeae614fbb93e"
+          "alg": "SHA-256",
+          "content": "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3"
         }
       ]
     },
@@ -15319,7 +15381,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/microsoft/windows-rs"
         }
       ],
       "properties": [
@@ -15421,9 +15483,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (windows_aarch64_msvc)"
+        "name": "Microsoft"
       },
-      "description": "Software component windows_aarch64_msvc v0.52.6",
+      "description": "Import lib for Windows",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -15431,8 +15493,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "da254bc8051be9c482c34f60e6a3f870a53033866a8df746b77506725c61981e4cd2505fb6f59a0d4f1d05b6180413e3"
+          "alg": "SHA-256",
+          "content": "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469"
         }
       ]
     },
@@ -15450,7 +15512,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/microsoft/windows-rs"
         }
       ],
       "properties": [
@@ -15552,9 +15614,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (windows_i686_gnu)"
+        "name": "Microsoft"
       },
-      "description": "Software component windows_i686_gnu v0.52.6",
+      "description": "Import lib for Windows",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -15562,8 +15624,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "5a6e3986bb5a3388e61d07b1701c4c5082da25ddb7294d6f5cd5eb210249ab48c6e6cec9f22d4c05dff24a1a7540e562"
+          "alg": "SHA-256",
+          "content": "8e9b5ad5ab802e97eb8e295ac6720e509ee4c243f69d781394014ebfe8bbfa0b"
         }
       ]
     },
@@ -15581,7 +15643,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/microsoft/windows-rs"
         }
       ],
       "properties": [
@@ -15683,9 +15745,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (windows_i686_gnullvm)"
+        "name": "Microsoft"
       },
-      "description": "Software component windows_i686_gnullvm v0.52.6",
+      "description": "Import lib for Windows",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -15693,8 +15755,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "663ba0c0d58444e12392a7f24bbf97304c8afaae4265bd0ae1b300a876a5c5f6854800cdf8e70d4ccdc57c929d84dec8"
+          "alg": "SHA-256",
+          "content": "0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66"
         }
       ]
     },
@@ -15712,7 +15774,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/microsoft/windows-rs"
         }
       ],
       "properties": [
@@ -15814,9 +15876,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (windows_i686_msvc)"
+        "name": "Microsoft"
       },
-      "description": "Software component windows_i686_msvc v0.52.6",
+      "description": "Import lib for Windows",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -15824,8 +15886,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "6f9baf5fa419bb231c384210410bc63a8dab2a24fdbed4717a38660c53d8eced96c4b96ca439900accd2a5c1415a6b72"
+          "alg": "SHA-256",
+          "content": "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66"
         }
       ]
     },
@@ -15843,7 +15905,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/microsoft/windows-rs"
         }
       ],
       "properties": [
@@ -15961,9 +16023,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (windows_x86_64_gnu)"
+        "name": "Microsoft"
       },
-      "description": "Software component windows_x86_64_gnu v0.52.6",
+      "description": "Import lib for Windows",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -15971,8 +16033,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "16c53e29ef92299f303e8f64723fae4d8dedc45b7f4940cc687999fbaa6fbb198a9b647f3371ef6c88e2383938093b72"
+          "alg": "SHA-256",
+          "content": "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78"
         }
       ]
     },
@@ -15990,7 +16052,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/microsoft/windows-rs"
         }
       ],
       "properties": [
@@ -16108,9 +16170,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (windows_x86_64_gnullvm)"
+        "name": "Microsoft"
       },
-      "description": "Software component windows_x86_64_gnullvm v0.52.6",
+      "description": "Import lib for Windows",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -16118,8 +16180,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "4ae8a8ce6f63c2bf4bece2f736d75a4e968e35228e1e2cfe8514704d14d2c8aa9c152e5d79df0ce113f90261959390ba"
+          "alg": "SHA-256",
+          "content": "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d"
         }
       ]
     },
@@ -16137,7 +16199,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/microsoft/windows-rs"
         }
       ],
       "properties": [
@@ -16255,9 +16317,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (windows_x86_64_msvc)"
+        "name": "Microsoft"
       },
-      "description": "Software component windows_x86_64_msvc v0.52.6",
+      "description": "Import lib for Windows",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -16265,8 +16327,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "6f7ad325f3eb99aaee6813ebf81c4da85a54a0c6f2be60be95a991423d16d1a4fd56300f6c8f65fc89195de10338ce52"
+          "alg": "SHA-256",
+          "content": "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
         }
       ]
     },
@@ -16284,7 +16346,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/rusticata/x509-parser.git"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rusticata/x509-parser"
         }
       ],
       "properties": [
@@ -16354,9 +16420,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (x509-parser)"
+        "name": "Pierre Chifflier <chifflier@wzdftpd.net>"
       },
-      "description": "Software component x509-parser v0.18.1",
+      "description": "Parser for the X.509 v3 format (RFC 5280 certificates)",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -16364,8 +16430,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "9fef92ad7362178d982803e72c289733aa740ca6bc8781de8f00b36559e9ad0278a0d47103af226997e4ec5af6010a89"
+          "alg": "SHA-256",
+          "content": "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
         }
       ]
     },
@@ -16383,7 +16449,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/qnighy/yasna.rs"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/qnighy/yasna.rs"
         }
       ],
       "properties": [
@@ -16429,9 +16499,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (yasna)"
+        "name": "Masaki Hara <ackie.h.gmai@gmail.com>"
       },
-      "description": "Software component yasna v0.6.0",
+      "description": "ASN.1 library for Rust",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -16439,8 +16509,8 @@
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "2caf198b5b55d2365e9882a78f377c3f94b94a2fcb8a19c0be9305280573902eb6bd6da0f6637f2bce156236856f0b00"
+          "alg": "SHA-256",
+          "content": "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
         }
       ]
     },
@@ -16458,7 +16528,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/utils"
         }
       ],
       "properties": [
@@ -16524,18 +16594,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (zeroize)"
+        "name": "The RustCrypto Project Developers"
       },
-      "description": "Software component zeroize v1.9.2",
+      "description": "Securely clear secrets from memory with a simple trait built on stable Rust primitives which guarantee memory is zeroed using an operation will not be 'optimized away' by the compiler. Uses a portable pure Rust implementation that works everywhere, even WASM, with `asm!` optimizations on select platforms",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "3ef4785038274cb75d356c5b29dec2bed19f19df3af70abea5b5ebb210e0d54408ec89e282c8cd5aa2ed3eefd78d9e2d"
+          "alg": "SHA-256",
+          "content": "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
         }
       ]
     },
@@ -16553,7 +16623,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/RustCrypto/utils"
         }
       ],
       "properties": [
@@ -16611,18 +16681,18 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (zeroize_derive)"
+        "name": "The RustCrypto Project Developers"
       },
-      "description": "Software component zeroize_derive v1.5.0",
+      "description": "Custom derive support for zeroize",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "8ac209277761a1b81bb2b0f5665fbd4ae727318431772bff08e8a8a89736315e5dbc296f80349fae0d38137a307b6196"
+          "alg": "SHA-256",
+          "content": "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
         }
       ]
     },
@@ -16640,7 +16710,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/dagger-stack.git"
+          "url": "https://github.com/dtolnay/zmij"
         }
       ],
       "properties": [
@@ -16710,23 +16780,40 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (zmij)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component zmij v1.0.23",
+      "description": "A double-to-string conversion algorithm based on Schubfach and xjb",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "MIT"
         }
       ],
       "hashes": [
         {
-          "alg": "SHA-384",
-          "content": "491f8908ced7698b911d6fffc5f90a1906b67210840ab2d5b36f3f42786d32fddc186e90e95642c39d6a565c0c650bec"
+          "alg": "SHA-256",
+          "content": "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
         }
       ]
     }
   ],
   "dependencies": [
+    {
+      "ref": "08ca03d5de9da765",
+      "dependsOn": [
+        "2e2a7e739ac14492",
+        "3e1fc0605918704f",
+        "446fd36c83c2dfc0",
+        "47de5e119d35b5a8",
+        "722d09fb89037e76",
+        "b51644ab4f3c4833",
+        "b6052a3c45344f5b",
+        "e03a0ad083ead1ac",
+        "pkg:github/actions/checkout@v7.0.1?package-id=aafce726990c08df",
+        "pkg:github/actions/setup-go@v7.1.0?package-id=b1e739c61469012e",
+        "pkg:github/actions/upload-artifact@v7.0.2?package-id=4748fdfaf1fc2024",
+        "pkg:golang/github.com/ebitengine/purego@v0.11.2?package-id=185695a86306de1c"
+      ]
+    },
     {
       "ref": "18aeb811dd70a194",
       "dependsOn": [
@@ -16803,26 +16890,6 @@
         "pkg:cargo/regorus@0.15.0?package-id=011b70882a06e6d5",
         "pkg:cargo/serde@1.0.230?package-id=ced060a34083a3ef",
         "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f"
-      ]
-    },
-    {
-      "ref": "9bed1e73f9897cb5",
-      "dependsOn": [
-        "2e2a7e739ac14492",
-        "3e1fc0605918704f",
-        "446fd36c83c2dfc0",
-        "47de5e119d35b5a8",
-        "722d09fb89037e76",
-        "b51644ab4f3c4833",
-        "b6052a3c45344f5b",
-        "e03a0ad083ead1ac",
-        "pkg:github/actions/checkout@v7.0.1?package-id=aafce726990c08df",
-        "pkg:github/actions/upload-artifact@v7.0.2?package-id=4748fdfaf1fc2024",
-        "pkg:golang/github.com/ebitengine/purego@v0.11.2?package-id=185695a86306de1c",
-        "pkg:nuget/Ckodex.Dagger.Tests@1.0.0.0?package-id=3a2737383c757787",
-        "pkg:nuget/Ckodex.Dagger.Tests@1.0.0?package-id=c2ef1b97d644d5e1",
-        "pkg:nuget/Ckodex.Dagger@1.0.0.0?package-id=0fcc7fd54edcaddc",
-        "pkg:nuget/Ckodex.Dagger@1.0.0?package-id=f7a0b1c6190ea9c6"
       ]
     },
     {
@@ -17670,7 +17737,7 @@
     {
       "aggregate": "complete",
       "assemblies": [
-        "9bed1e73f9897cb5"
+        "08ca03d5de9da765"
       ]
     }
   ],
@@ -17680,6 +17747,6 @@
     "excludes": [
       "signature"
     ],
-    "value": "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"
+    "value": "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"
   }
 }

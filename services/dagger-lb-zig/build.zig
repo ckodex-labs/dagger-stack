@@ -8,6 +8,8 @@ pub fn build(b: *std.Build) void {
         "/opt/homebrew/opt/openssl@3"
     else if (b.graph.host.result.os.tag == .linux and std.os.linux.access("/home/linuxbrew/.linuxbrew/opt/openssl@4/lib", 0) == 0)
         "/home/linuxbrew/.linuxbrew/opt/openssl@4"
+    else if (b.graph.host.result.os.tag == .linux and std.os.linux.access("/home/linuxbrew/.linuxbrew/opt/openssl@3/lib", 0) == 0)
+        "/home/linuxbrew/.linuxbrew/opt/openssl@3"
     else
         "/usr";
     const crypto_prefix = b.option(

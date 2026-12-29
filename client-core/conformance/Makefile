@@ -12,7 +12,7 @@ STUB_SRC := ../../specs/conformance/cabi-harness/stub_libdagger.c
 OUT_DIR ?= /tmp/libdagger-conformance
 
 UNAME_S := $(shell uname -s)
-ZIG_CRYPTO_PREFIX ?= $(shell if [ -d /opt/homebrew/opt/openssl@3/lib ]; then echo "/opt/homebrew/opt/openssl@3"; elif [ -d /home/linuxbrew/.linuxbrew/opt/openssl@4/lib ]; then echo "/home/linuxbrew/.linuxbrew/opt/openssl@4"; fi)
+ZIG_CRYPTO_PREFIX ?= $(shell if [ -d /opt/homebrew/opt/openssl@3/lib ]; then echo "/opt/homebrew/opt/openssl@3"; elif [ -d /home/linuxbrew/.linuxbrew/opt/openssl@4/lib ]; then echo "/home/linuxbrew/.linuxbrew/opt/openssl@4"; elif [ -d /home/linuxbrew/.linuxbrew/opt/openssl@3/lib ]; then echo "/home/linuxbrew/.linuxbrew/opt/openssl@3"; fi)
 COMMA := ,
 ZIG_CRYPTO_LDFLAGS ?= $(if $(ZIG_CRYPTO_PREFIX),-L$(ZIG_CRYPTO_PREFIX)/lib -Wl$(COMMA)-rpath$(COMMA)$(ZIG_CRYPTO_PREFIX)/lib -lssl -lcrypto,-lssl -lcrypto)
 LINUX_NOEXECSTACK := $(if $(filter Linux,$(UNAME_S)),-Wl$(COMMA)-z$(COMMA)noexecstack,)
@@ -45,8 +45,10 @@ linux-soname-rust: $(OUT_DIR)
 	cd ../rust && CARGO_TARGET_DIR=$(CARGO_TARGET_DIR) cargo build --locked -p libdagger-ffi
 	sh ./link-linux-soname.sh --archive $(RUST_STATICLIB) --map $(MAP_FILE) --out $(OUT_DIR)/rust/libdagger.so.1 --extra-ldflags "-lpthread -lm -ldl -lgcc_s"
 	$(CC) $(CFLAGS) -o $(OUT_DIR)/gate-rust-so abi_regressions.c -L$(OUT_DIR)/rust -Wl,-rpath,$(OUT_DIR)/rust -l:libdagger.so.1 -lpthread
+	$(CC) $(CFLAGS) -o $(OUT_DIR)/gate-rust-1-2-so abi_1_2_regressions.c -L$(OUT_DIR)/rust -Wl,-rpath,$(OUT_DIR)/rust -l:libdagger.so.1 -lpthread
 	$(CC) $(HARNESS_CFLAGS) -o $(OUT_DIR)/harness-rust-so $(HARNESS_SRC) -L$(OUT_DIR)/rust -Wl,-rpath,$(OUT_DIR)/rust -l:libdagger.so.1 -lpthread
-	DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} $(OUT_DIR)/gate-rust-so $(AUTHORIZED_CASES)
+	DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} $(OUT_DIR)/gate-rust-so
+	DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} $(OUT_DIR)/gate-rust-1-2-so
 	cd ../../specs/conformance/cabi-harness && DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} $(OUT_DIR)/harness-rust-so
 
 linux-soname-zig: $(OUT_DIR)
@@ -54,8 +56,10 @@ linux-soname-zig: $(OUT_DIR)
 	cd $(ZIG_PKG_DIR) && zig build
 	sh ./link-linux-soname.sh --archive $(ZIG_STATICLIB) --map $(MAP_FILE) --out $(OUT_DIR)/zig/libdagger.so.1 --extra-ldflags "$(ZIG_CRYPTO_LDFLAGS) -lpthread -lm -ldl"
 	$(CC) $(CFLAGS) -o $(OUT_DIR)/gate-zig-so abi_regressions.c -L$(OUT_DIR)/zig -Wl,-rpath,$(OUT_DIR)/zig -l:libdagger.so.1 -lpthread
+	$(CC) $(CFLAGS) -o $(OUT_DIR)/gate-zig-1-2-so abi_1_2_regressions.c -L$(OUT_DIR)/zig -Wl,-rpath,$(OUT_DIR)/zig -l:libdagger.so.1 -lpthread
 	$(CC) $(HARNESS_CFLAGS) -o $(OUT_DIR)/harness-zig-so $(HARNESS_SRC) -L$(OUT_DIR)/zig -Wl,-rpath,$(OUT_DIR)/zig -l:libdagger.so.1 -lpthread
-	DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} $(OUT_DIR)/gate-zig-so $(AUTHORIZED_CASES)
+	DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} $(OUT_DIR)/gate-zig-so
+	DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} $(OUT_DIR)/gate-zig-1-2-so
 	cd ../../specs/conformance/cabi-harness && DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} $(OUT_DIR)/harness-zig-so
 
 # Cross-target ELF SONAME + version-script self-test (works on macOS and Linux using zig cc).

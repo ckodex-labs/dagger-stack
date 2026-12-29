@@ -6,7 +6,7 @@
           "description": "The SBOM document this assessment examined. Every observation names it as a subject.",
           "document-ids": [
             {
-              "identifier": "urn:uuid:dc8c6101-b9e3-4d51-b4a0-3f73def3b55e"
+              "identifier": "urn:uuid:408a97c6-e5cc-4481-a27f-af61a1c3d78f"
             }
           ],
           "props": [
@@ -17,7 +17,7 @@
             {
               "name": "sha256",
               "ns": "https://sbom.tools/ns/oscal",
-              "value": "5ca45d3fc7f9e658684bf0feb551b1c48c4004bd71f162dde02bf64cddcd0a5e"
+              "value": "cdaad601953a44abbf98b08a77d025979652c845485b7d51e946e3ca25e385e9"
             },
             {
               "name": "format",
@@ -37,7 +37,7 @@
             {
               "name": "component-count",
               "ns": "https://sbom.tools/ns/oscal",
-              "value": "174"
+              "value": "171"
             },
             {
               "name": "duplicate-components",
@@ -60,14 +60,14 @@
               "hashes": [
                 {
                   "algorithm": "SHA-256",
-                  "value": "5ca45d3fc7f9e658684bf0feb551b1c48c4004bd71f162dde02bf64cddcd0a5e"
+                  "value": "cdaad601953a44abbf98b08a77d025979652c845485b7d51e946e3ca25e385e9"
                 }
               ],
-              "href": "urn:uuid:dc8c6101-b9e3-4d51-b4a0-3f73def3b55e"
+              "href": "urn:uuid:408a97c6-e5cc-4481-a27f-af61a1c3d78f"
             }
           ],
           "title": "dagger-stack (CycloneDX 1.7 SBOM)",
-          "uuid": "609d11e5-2651-5946-b13c-9020f726b1c3"
+          "uuid": "dee4882f-ef73-515e-a217-69627e403cda"
         }
       ]
     },
@@ -75,7 +75,7 @@
       "href": "urn:sbom-tools:assessment-plan:validation"
     },
     "metadata": {
-      "last-modified": "2026-12-27T05:03:09Z",
+      "last-modified": "2026-12-29T06:33:23Z",
       "oscal-version": "1.2.3",
       "title": "sbom-tools validation assessment results",
       "version": "0.5.0"
@@ -94,7 +94,7 @@
               "type": "objective-id"
             },
             "title": "CISA 2026 Minimum Elements compliance roll-up",
-            "uuid": "caf41c43-7b37-560a-bd7d-6a88e9e58029"
+            "uuid": "c6a9448d-2d4e-5b3f-8d35-7d67e7aabbaf"
           }
         ],
         "props": [
@@ -142,6 +142,11 @@
             "name": "score",
             "ns": "https://sbom.tools/ns/oscal",
             "value": "100"
+          },
+          {
+            "name": "excluded-components",
+            "ns": "https://sbom.tools/ns/oscal",
+            "value": "3"
           }
         ],
         "reviewed-controls": {
@@ -152,9 +157,9 @@
             }
           ]
         },
-        "start": "2026-12-27T05:03:09Z",
+        "start": "2026-12-29T06:33:23Z",
         "title": "sbom-tools validation assessment — CISA 2026 Minimum Elements",
-        "uuid": "16f87a5e-3e8e-51da-8159-6fcd93b81a21"
+        "uuid": "ca61a5b2-2a29-594c-b9a7-4da7db214118"
       },
       {
         "description": "Validation results for NTIA Minimum Elements, derived only from the supplied SBOM.",
@@ -169,7 +174,7 @@
               "type": "objective-id"
             },
             "title": "NTIA Minimum Elements compliance roll-up",
-            "uuid": "51fcb435-5d2f-5717-a5f1-9d1d9ff4f7ef"
+            "uuid": "af197a5d-1e6b-54dc-b1fc-a3e67af72b3c"
           }
         ],
         "props": [
@@ -217,6 +222,11 @@
             "name": "score",
             "ns": "https://sbom.tools/ns/oscal",
             "value": "100"
+          },
+          {
+            "name": "excluded-components",
+            "ns": "https://sbom.tools/ns/oscal",
+            "value": "3"
           }
         ],
         "reviewed-controls": {
@@ -227,9 +237,9 @@
             }
           ]
         },
-        "start": "2026-12-27T05:03:09Z",
+        "start": "2026-12-29T06:33:23Z",
         "title": "sbom-tools validation assessment — NTIA Minimum Elements",
-        "uuid": "33ccc9ac-32c6-5790-a681-346665bef47b"
+        "uuid": "91f0595d-fc0f-5685-a194-24601b023d19"
       },
       {
         "description": "Validation results for NIST SSDF (SP 800-218), derived only from the supplied SBOM.",
@@ -244,7 +254,7 @@
               "type": "objective-id"
             },
             "title": "NIST SSDF (SP 800-218) compliance roll-up",
-            "uuid": "9c7d10d1-c45a-55fb-981f-e9540883009d"
+            "uuid": "f05d8013-8778-55a2-9b27-fef5536135a2"
           }
         ],
         "props": [
@@ -292,6 +302,11 @@
             "name": "score",
             "ns": "https://sbom.tools/ns/oscal",
             "value": "100"
+          },
+          {
+            "name": "excluded-components",
+            "ns": "https://sbom.tools/ns/oscal",
+            "value": "3"
           }
         ],
         "reviewed-controls": {
@@ -302,11 +317,11 @@
             }
           ]
         },
-        "start": "2026-12-27T05:03:09Z",
+        "start": "2026-12-29T06:33:23Z",
         "title": "sbom-tools validation assessment — NIST SSDF (SP 800-218)",
-        "uuid": "cfce2bb6-bd41-5ed4-aa16-00edb5992334"
+        "uuid": "4452f09e-6464-552d-adc7-32d116d2c57d"
       }
     ],
-    "uuid": "a868ed3c-acbe-56f0-9600-f15e5549457b"
+    "uuid": "f02c4919-d401-5d08-8c19-dcb032597992"
   }
 }

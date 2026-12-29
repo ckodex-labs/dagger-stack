@@ -3,7 +3,7 @@
     "uuid": "5ddc2f30-d6fe-503c-9a0e-3d4f853b76f5",
     "metadata": {
       "title": "dagger-stack System Security Plan",
-      "last-modified": "2026-12-27T05:03:09Z",
+      "last-modified": "2026-12-29T06:33:23Z",
       "version": "1.0.0-rc.2",
       "oscal-version": "1.2.3",
       "roles": [
@@ -210,11 +210,11 @@
             },
             {
               "name": "component-count",
-              "value": "173"
+              "value": "170"
             },
             {
               "name": "quality-score",
-              "value": "93.78"
+              "value": "92.84"
             },
             {
               "name": "quality-grade",
@@ -228,11 +228,11 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "cffb7187f14f31d69a0ece172c7bb40893fe25057339b73ae27e015fccdfd7d89107d7ff9e8ea558771645ab6c554751"
+                  "value": "5ca027e59a72b69f653f9296fda74dcee282178c58133fc71d26dc2eb88fffa8e8c09456cfb4e84e9a4c395962b1c3d5"
                 },
                 {
                   "algorithm": "SHA-256",
-                  "value": "5ca45d3fc7f9e658684bf0feb551b1c48c4004bd71f162dde02bf64cddcd0a5e"
+                  "value": "cdaad601953a44abbf98b08a77d025979652c845485b7d51e946e3ca25e385e9"
                 }
               ]
             }

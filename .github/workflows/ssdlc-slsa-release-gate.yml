@@ -26,20 +26,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify pinned Rust toolchain (1.100.1)
+      - name: Setup pinned Go 1.27 toolchain
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          cache: false
+      - name: Install and verify pinned Rust toolchain (1.100.1) and Go 1.27
         run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown
           rustup show active-toolchain
           rustc --version
           rustc --version | grep -q "1.100.1"
           cargo --version
-      - name: Verify and test offline Go CI modules and Go purego SDK
+          go version
+      - name: Install Zig and OpenSSL 3.5+ via Linuxbrew
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          for mod in rust-ci zig-ci build-fips verify-parity release-bundle parity-watch; do
-            (cd "ci/modules/$mod" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go build ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go test -v ./...)
-          done
-          unfmt="$(gofmt -l sdks/go-purego)"
-          test -z "$unfmt" || { echo "gofmt drift: $unfmt" >&2; exit 1; }
-          (cd sdks/go-purego && CGO_ENABLED=0 GOWORK=off go vet ./... && CGO_ENABLED=0 GOWORK=off DAGGER_SESSION_TOKEN=loopback-fixture go test ./...)
+          /home/linuxbrew/.linuxbrew/bin/brew install zig openssl@3
+          echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+          /home/linuxbrew/.linuxbrew/bin/zig version
+          /home/linuxbrew/.linuxbrew/opt/openssl@3/bin/openssl version
       - name: Test standalone Rust runtime, codegen, core, services, and pipeline workspaces
         env:
           DAGGER_SESSION_TOKEN: loopback-fixture
@@ -56,6 +64,32 @@ jobs:
           (cd ci/ssdlc-pipeline && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
       - name: Run pure C11 ABI stub and Rust conformance harness
         run: make -C specs/conformance/cabi-harness test test-rust
+      - name: Build and test Zig workspaces and Zig conformance harness
+        env:
+          DAGGER_SESSION_TOKEN: loopback-fixture
+          ZIG_CRYPTO_PREFIX: /home/linuxbrew/.linuxbrew/opt/openssl@3
+        run: |
+          (cd client-core/zig/libdagger-zig && zig fmt --check build.zig src/ && zig build -Dcrypto-prefix=/home/linuxbrew/.linuxbrew/opt/openssl@3 && zig build -Dcrypto-prefix=/home/linuxbrew/.linuxbrew/opt/openssl@3 test --summary all)
+          (cd sdks/zig && zig fmt --check build.zig src/ && zig build -Dcrypto-prefix=/home/linuxbrew/.linuxbrew/opt/openssl@3 test --summary all)
+          (cd services/dagger-lb-zig && zig fmt --check build.zig src/ && zig build -Dcrypto-prefix=/home/linuxbrew/.linuxbrew/opt/openssl@3 && zig build -Dcrypto-prefix=/home/linuxbrew/.linuxbrew/opt/openssl@3 test --summary all && ./zig-out/bin/dagger-lb-zig --self-check)
+          make -C specs/conformance/cabi-harness test-zig
+      - name: Run Linux C ABI regression and SONAME version-script gates
+        env:
+          DAGGER_SESSION_TOKEN: loopback-fixture
+          ZIG_CRYPTO_PREFIX: /home/linuxbrew/.linuxbrew/opt/openssl@3
+        run: make -C client-core/conformance test-rust test-zig linux-soname-rust linux-soname-zig
+      - name: Verify and test offline Go CI modules and Go purego SDK
+        run: |
+          for mod in rust-ci zig-ci build-fips verify-parity release-bundle parity-watch; do
+            (cd "ci/modules/$mod" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go build ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go test -v ./...)
+          done
+          unfmt="$(gofmt -l sdks/go-purego ci/modules)"
+          test -z "$unfmt" || { echo "gofmt drift: $unfmt" >&2; exit 1; }
+          (cd sdks/go-purego && CGO_ENABLED=0 GOWORK=off go vet ./... && CGO_ENABLED=0 GOWORK=off DAGGER_SESSION_TOKEN=loopback-fixture go test ./...)
+      - name: Run Python universal C ABI suite (Rust and Zig)
+        env:
+          DAGGER_SESSION_TOKEN: loopback-fixture
+        run: python3 sdks/python-cffi/test_universal_cabi.py
       - name: Build and test pure-BCL C# SDK offline (zero NuGet)
         env:
           DAGGER_SESSION_TOKEN: loopback-fixture

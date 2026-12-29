@@ -3336,11 +3336,12 @@ export fn dagger_execute_graphql_scoped(
         g_scope_mu.lock();
         const now_err_opt: ?u64 = tryMonotonicMs() catch null;
         const expired = if (now_err_opt) |n| n >= scope_deadline_ms else true;
-        const is_cancel_or_expired = err == error.Cancelled or scope.cancelled or expired;
+        const client_closing = client.closing_atomic.load(.acquire);
+        const is_cancel_or_expired = err == error.Cancelled or scope.cancelled or expired or client_closing;
         var receipt_ok = true;
         if (is_cancel_or_expired) {
             if (!scope.cancelled) {
-                const cause = if (expired) ls.CAUSE_DEADLINE else ls.CAUSE_SHUTDOWN;
+                const cause = if (client_closing) ls.CAUSE_SHUTDOWN else if (expired) ls.CAUSE_DEADLINE else ls.CAUSE_SHUTDOWN;
                 scope.cancel(cause, ls.LEVEL_HARD);
             }
             receipt_ok = emitScopeCancelReceiptLocked(scope, &op_digest, cancel_receipt_out_opt);

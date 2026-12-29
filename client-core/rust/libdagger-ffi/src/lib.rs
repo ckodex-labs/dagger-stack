@@ -4422,12 +4422,17 @@ pub unsafe extern "C" fn dagger_execute_graphql_scoped(
                 let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let scrubbed = scrub_client_error_with_snapshot(&c, e.to_string(), &sec_snap);
                 let obs_summary = summarize_error_for_observability(&e, &scrubbed);
+                let expired = std::time::Instant::now() >= scope_deadline;
+                let client_closing = c.shutdown_cancel.load(Ordering::Acquire);
                 let is_cancelled = matches!(e, DomainError::Cancelled)
                     || s.inner.is_cancelled()
-                    || std::time::Instant::now() >= scope_deadline;
+                    || expired
+                    || client_closing;
                 if is_cancelled {
                     if !s.inner.is_cancelled() {
-                        let cause = if std::time::Instant::now() >= scope_deadline {
+                        let cause = if client_closing {
+                            CancelCause::Shutdown(ShutdownPhase::Cancel)
+                        } else if expired {
                             CancelCause::Deadline
                         } else {
                             CancelCause::Shutdown(ShutdownPhase::Cancel)
