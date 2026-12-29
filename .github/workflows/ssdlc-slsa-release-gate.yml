@@ -94,10 +94,12 @@ jobs:
       - name: Run Python universal C ABI suite (Rust and Zig)
         env:
           DAGGER_SESSION_TOKEN: loopback-fixture
+          LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@3/lib
         run: python3 sdks/python-cffi/test_universal_cabi.py
       - name: Build and test pure-BCL C# SDK offline (zero NuGet)
         env:
           DAGGER_SESSION_TOKEN: loopback-fixture
+          LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@3/lib
         run: dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release
       - name: Build and test browser WASM kernel and JS runtime
         run: |
