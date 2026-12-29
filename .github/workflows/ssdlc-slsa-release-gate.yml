@@ -48,9 +48,14 @@ jobs:
           echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
           /home/linuxbrew/.linuxbrew/bin/zig version
           /home/linuxbrew/.linuxbrew/opt/openssl@3/bin/openssl version
+      - name: Install pinned sbom-tools 0.5.0
+        run: |
+          cargo install --locked sbom-tools --version 0.5.0
+          sbom-tools --version
       - name: Test standalone Rust runtime, codegen, core, services, and pipeline workspaces
         env:
           DAGGER_SESSION_TOKEN: loopback-fixture
+          CARGO_TARGET_DIR: /tmp/ckx-ci-cargo-target
         run: |
           (cd runtime/rust && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
           (cd client-core/codegen/dagger-cabi-gen && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
@@ -102,6 +107,8 @@ jobs:
           done
           node sdks/wasm-browser/web/test_wasm_browser.mjs
       - name: Run ckx-verify governance, CNSA 2.0, FIPS, SLSA, OSCAL, manifest, DMZ, zero-debt, SDK audit, and sanity gates
+        env:
+          CARGO_TARGET_DIR: /tmp/ckx-ci-cargo-target
         run: |
           cargo build --locked --manifest-path ci/ckx-verify/Cargo.toml
           cargo test --locked --manifest-path ci/ckx-verify/Cargo.toml
@@ -110,6 +117,7 @@ jobs:
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- audit-cnsa2
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- fips-audit
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- slsa-verify
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sbom-audit
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- oscal-check
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- validate-manifests --strict-enclave-release
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- dmz-stage --check --strict-enclave-release
