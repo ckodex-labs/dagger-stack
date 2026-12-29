@@ -39,15 +39,18 @@ jobs:
           rustc --version | grep -q "1.100.1"
           cargo --version
           go version
-      - name: Install Zig and OpenSSL 3.5+ via Linuxbrew
+      - name: Install Zig, OpenSSL 4, Lean 4 (elan), and Z3 via Linuxbrew
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          /home/linuxbrew/.linuxbrew/bin/brew install zig openssl@3
+          /home/linuxbrew/.linuxbrew/bin/brew install zig openssl@4 elan-init z3
           echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
           /home/linuxbrew/.linuxbrew/bin/zig version
-          /home/linuxbrew/.linuxbrew/opt/openssl@3/bin/openssl version
+          /home/linuxbrew/.linuxbrew/opt/openssl@4/bin/openssl version
+          /home/linuxbrew/.linuxbrew/bin/z3 --version
+          /home/linuxbrew/.linuxbrew/bin/elan toolchain install "$(tr -d '[:space:]' < specs/formal/lean/lean-toolchain)"
+          /home/linuxbrew/.linuxbrew/bin/lake --version
       - name: Install pinned sbom-tools 0.5.0
         run: |
           cargo install --locked sbom-tools --version 0.5.0
@@ -72,16 +75,16 @@ jobs:
       - name: Build and test Zig workspaces and Zig conformance harness
         env:
           DAGGER_SESSION_TOKEN: loopback-fixture
-          ZIG_CRYPTO_PREFIX: /home/linuxbrew/.linuxbrew/opt/openssl@3
+          ZIG_CRYPTO_PREFIX: /home/linuxbrew/.linuxbrew/opt/openssl@4
         run: |
-          (cd client-core/zig/libdagger-zig && zig fmt --check build.zig src/ && zig build -Dcrypto-prefix=/home/linuxbrew/.linuxbrew/opt/openssl@3 && zig build -Dcrypto-prefix=/home/linuxbrew/.linuxbrew/opt/openssl@3 test --summary all)
-          (cd sdks/zig && zig fmt --check build.zig src/ && zig build -Dcrypto-prefix=/home/linuxbrew/.linuxbrew/opt/openssl@3 test --summary all)
-          (cd services/dagger-lb-zig && zig fmt --check build.zig src/ && zig build -Dcrypto-prefix=/home/linuxbrew/.linuxbrew/opt/openssl@3 && zig build -Dcrypto-prefix=/home/linuxbrew/.linuxbrew/opt/openssl@3 test --summary all && ./zig-out/bin/dagger-lb-zig --self-check)
+          (cd client-core/zig/libdagger-zig && zig fmt --check build.zig src/ && zig build && zig build test --summary all)
+          (cd sdks/zig && zig fmt --check build.zig src/ && zig build test --summary all)
+          (cd services/dagger-lb-zig && zig fmt --check build.zig src/ && zig build && zig build test --summary all && ./zig-out/bin/dagger-lb-zig --self-check)
           make -C specs/conformance/cabi-harness test-zig
       - name: Run Linux C ABI regression and SONAME version-script gates
         env:
           DAGGER_SESSION_TOKEN: loopback-fixture
-          ZIG_CRYPTO_PREFIX: /home/linuxbrew/.linuxbrew/opt/openssl@3
+          ZIG_CRYPTO_PREFIX: /home/linuxbrew/.linuxbrew/opt/openssl@4
         run: make -C client-core/conformance test-rust test-zig linux-soname-rust linux-soname-zig
       - name: Verify and test offline Go CI modules and Go purego SDK
         run: |
@@ -94,12 +97,12 @@ jobs:
       - name: Run Python universal C ABI suite (Rust and Zig)
         env:
           DAGGER_SESSION_TOKEN: loopback-fixture
-          LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@3/lib
+          LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@4/lib
         run: python3 sdks/python-cffi/test_universal_cabi.py
       - name: Build and test pure-BCL C# SDK offline (zero NuGet)
         env:
           DAGGER_SESSION_TOKEN: loopback-fixture
-          LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@3/lib
+          LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@4/lib
         run: dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release
       - name: Build and test browser WASM kernel and JS runtime
         run: |
@@ -111,6 +114,8 @@ jobs:
       - name: Run ckx-verify governance, CNSA 2.0, FIPS, SLSA, OSCAL, manifest, DMZ, zero-debt, SDK audit, and sanity gates
         env:
           CARGO_TARGET_DIR: /tmp/ckx-ci-cargo-target
+          LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@4/lib
+          ZIG_CRYPTO_PREFIX: /home/linuxbrew/.linuxbrew/opt/openssl@4
         run: |
           cargo build --locked --manifest-path ci/ckx-verify/Cargo.toml
           cargo test --locked --manifest-path ci/ckx-verify/Cargo.toml
