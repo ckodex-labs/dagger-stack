@@ -1,0 +1,291 @@
+/// Narrow C11 FFI bindings to `csrc/cabi_shim.c` (exact 35 `blood_dagger_*` symbols).
+///
+/// All operations are `priv fn` so external callers must use the safe `linear struct`
+/// wrappers in `client.blood`. Zero unsafe capabilities are used in `sdks/blood/src/`.
+namespace dagger
+
+pub shareable extern service Sys {
+    priv fn lib_open(
+        path: [u8],
+        mut lib_id_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_lib_open"
+
+    priv fn lib_close(lib_id: u64) = "blood_dagger_lib_close"
+
+    priv fn buf_take(buf_id: u64, mut dst: [u8]) -> i32 = "blood_dagger_buf_take"
+
+    priv fn buf_drop(buf_id: u64) = "blood_dagger_buf_drop"
+
+    priv fn abi_version(lib_id: u64) -> u32 = "blood_dagger_abi_version"
+
+    priv fn init(
+        lib_id: u64,
+        crypto_profile: i32,
+        require_fips_post: u32,
+        simulate_post_failure: u32,
+        trusted_root: [u8],
+        has_trusted_root: u32,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_init"
+
+    priv fn fips_status(
+        lib_id: u64,
+        mut fips_version_out: u32,
+        mut post_verified_out: u32,
+        mut active_profile_out: i32,
+        mut mod_buf_out: u64,
+        mut mod_len_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_fips_status"
+
+    priv fn client_open(
+        lib_id: u64,
+        engine_uri: [u8],
+        spiffe_path: [u8],
+        has_spiffe: u32,
+        ca_path: [u8],
+        has_ca: u32,
+        jwks_path: [u8],
+        has_jwks: u32,
+        allow_private_network_issuer: u32,
+        mut client_id_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_client_open"
+
+    priv fn client_close(client_id: u64) = "blood_dagger_client_close"
+
+    priv fn client_poll_fd(client_id: u64) -> i32 = "blood_dagger_client_poll_fd"
+
+    priv fn client_wait_handle(client_id: u64) -> u64 = "blood_dagger_client_wait_handle"
+
+    priv fn client_drain_one(
+        client_id: u64,
+        mut has_event_out: u32,
+        mut request_id_out: u64,
+        mut event_status_out: i32,
+        mut payload_buf_out: u64,
+        mut payload_len_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_client_drain_one"
+
+    priv fn client_set_secret(
+        client_id: u64,
+        provider_uri: [u8],
+        cache_key: [u8],
+        has_cache_key: u32,
+        plaintext: [u8],
+        mut secret_id_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_client_set_secret"
+
+    priv fn handle_release(secret_id: u64) = "blood_dagger_handle_release"
+
+    priv fn qb_new(
+        lib_id: u64,
+        mut qb_id_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_qb_new"
+
+    priv fn qb_select(
+        qb_id: u64,
+        field_name: [u8],
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_qb_select"
+
+    priv fn qb_arg_str(
+        qb_id: u64,
+        arg_name: [u8],
+        arg_value: [u8],
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_qb_arg_str"
+
+    priv fn qb_build(
+        qb_id: u64,
+        mut out_buf_out: u64,
+        mut out_len_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_qb_build"
+
+    priv fn qb_free(qb_id: u64) = "blood_dagger_qb_free"
+
+    priv fn execute_graphql(
+        client_id: u64,
+        query: [u8],
+        cancel_token_id: u64,
+        mut resp_buf_out: u64,
+        mut resp_len_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_execute_graphql"
+
+    priv fn eval_async(
+        client_id: u64,
+        query: [u8],
+        cancel_token_id: u64,
+        mut payload_buf_out: u64,
+        mut payload_len_out: u64,
+        mut logs_buf_out: u64,
+        mut logs_len_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_eval_async"
+
+    priv fn eval_submit(
+        client_id: u64,
+        query: [u8],
+        cancel_token_id: u64,
+        mut request_id_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_eval_submit"
+
+    priv fn cancel_token_new(
+        lib_id: u64,
+        mut token_id_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_cancel_token_new"
+
+    priv fn cancel_token_cancel(token_id: u64) = "blood_dagger_cancel_token_cancel"
+
+    priv fn cancel_token_free(token_id: u64) = "blood_dagger_cancel_token_free"
+
+    priv fn verify_artifact(
+        client_id: u64,
+        artifact_digest_ref: [u8],
+        bundle_path: [u8],
+        trusted_root_path: [u8],
+        has_trusted_root: u32,
+        require_offline: u32,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_verify_artifact"
+
+    priv fn scope_boot(
+        lib_id: u64,
+        lease_id: [u8],
+        scope_urn: [u8],
+        capability_lock_sha384: [u8],
+        has_cap_sha: u32,
+        policy_bundle_sha384: [u8],
+        has_pol_sha: u32,
+        reset_evidence_json: [u8],
+        has_reset: u32,
+        deadline_ms: u64,
+        evidence_deadline_ms: u64,
+        heartbeat_interval_ms: u64,
+        budget_wall_ms: u64,
+        budget_output_bytes: u64,
+        budget_steps: u32,
+        budget_checkpoints: u32,
+        budget_branches: u32,
+        allowed_pool: i32,
+        last_shutdown_cause: i32,
+        allow_network: u32,
+        mut scope_id_out: u64,
+        mut receipt_buf_out: u64,
+        mut receipt_len_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_scope_boot"
+
+    priv fn scope_derive(
+        parent_scope_id: u64,
+        child_lease_id: [u8],
+        child_scope_urn: [u8],
+        deadline_ms: u64,
+        evidence_deadline_ms: u64,
+        budget_wall_ms: u64,
+        budget_output_bytes: u64,
+        budget_steps: u32,
+        budget_checkpoints: u32,
+        budget_branches: u32,
+        allowed_pool: i32,
+        allow_network: u32,
+        mut child_scope_id_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_scope_derive"
+
+    priv fn scope_cancel(
+        scope_id: u64,
+        cause: i32,
+        level: i32,
+        detail: [u8],
+        has_detail: u32,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_scope_cancel"
+
+    priv fn scope_heartbeat(
+        scope_id: u64,
+        acked: u32,
+        remote_revoked: u32,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_scope_heartbeat"
+
+    priv fn scope_status(
+        scope_id: u64,
+        mut phase_out: i32,
+        mut first_cause_out: i32,
+        mut effective_cause_out: i32,
+        mut cancel_level_out: i32,
+        mut deadline_remaining_ms_out: u64,
+        mut budget_wall_ms_remaining_out: u64,
+        mut budget_output_bytes_remaining_out: u64,
+        mut budget_steps_remaining_out: u32,
+        mut heartbeat_missed_out: u32,
+        mut open_children_out: u32,
+        mut cancelled_out: u32,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_scope_status"
+
+    priv fn scope_export_observability(
+        scope_id: u64,
+        mut json_buf_out: u64,
+        mut json_len_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_scope_export_observability"
+
+    priv fn execute_graphql_scoped(
+        client_id: u64,
+        scope_id: u64,
+        query: [u8],
+        mut resp_buf_out: u64,
+        mut resp_len_out: u64,
+        mut receipt_buf_out: u64,
+        mut receipt_len_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_execute_graphql_scoped"
+
+    priv fn scope_shutdown(
+        scope_id: u64,
+        shutdown_deadline_ms: u64,
+        settle_ms: u64,
+        cancel_ms: u64,
+        abort_ms: u64,
+        finalize_ms: u64,
+        release_ms: u64,
+        mut receipt_buf_out: u64,
+        mut receipt_len_out: u64,
+        mut err_buf_out: u64,
+        mut err_len_out: u64,
+    ) -> i32 = "blood_dagger_scope_shutdown"
+
+    priv fn scope_free(scope_id: u64) = "blood_dagger_scope_free"
+}

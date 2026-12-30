@@ -6,8 +6,8 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use dagger_cabi_gen::{
-    JsonValue, audit_upstream_schema, parse_json, parse_module_schema, render_c11_header,
-    render_csharp_sdk_module, render_go_module_bindings, render_rust_sdk_module,
+    JsonValue, audit_upstream_schema, parse_json, parse_module_schema, render_blood_sdk_module,
+    render_c11_header, render_csharp_sdk_module, render_go_module_bindings, render_rust_sdk_module,
     render_swift_sdk_module, render_upstream_core_c11_header, render_zig_bindings, to_snake_case,
 };
 
@@ -30,7 +30,7 @@ fn run() -> Result<(), (u8, String)> {
     let args: Vec<String> = env::args().collect();
     if args.len() == 1 {
         println!(
-            "dagger-cabi-gen: AOT introspection generator ready (--input/--module/--out-dir, --audit-upstream, --emit-core, --emit-rust, --emit-swift, --emit-csharp, --emit-go-module)"
+            "dagger-cabi-gen: AOT introspection generator ready (--input/--module/--out-dir, --audit-upstream, --emit-core, --emit-rust, --emit-swift, --emit-csharp, --emit-blood, --emit-go-module)"
         );
         return Ok(());
     }
@@ -43,6 +43,7 @@ fn run() -> Result<(), (u8, String)> {
     let mut emit_rust_path: Option<String> = None;
     let mut emit_swift_path: Option<String> = None;
     let mut emit_csharp_path: Option<String> = None;
+    let mut emit_blood_path: Option<String> = None;
     let mut emit_go_mod_path: Option<String> = None;
     let mut provenance_path: Option<String> = None;
 
@@ -81,6 +82,10 @@ fn run() -> Result<(), (u8, String)> {
                 emit_csharp_path = Some(args[i + 1].clone());
                 i += 2;
             }
+            "--emit-blood" if i + 1 < args.len() => {
+                emit_blood_path = Some(args[i + 1].clone());
+                i += 2;
+            }
             "--emit-go-module" if i + 1 < args.len() => {
                 emit_go_mod_path = Some(args[i + 1].clone());
                 i += 2;
@@ -99,11 +104,12 @@ fn run() -> Result<(), (u8, String)> {
         + usize::from(emit_rust_path.is_some())
         + usize::from(emit_swift_path.is_some())
         + usize::from(emit_csharp_path.is_some())
+        + usize::from(emit_blood_path.is_some())
         + usize::from(emit_go_mod_path.is_some());
     if mode_count > 1 {
         return Err((
             2,
-            "mode flags (--input, --audit-upstream, --emit-core, --emit-rust, --emit-swift, --emit-csharp, --emit-go-module) are mutually exclusive".to_string(),
+            "mode flags (--input, --audit-upstream, --emit-core, --emit-rust, --emit-swift, --emit-csharp, --emit-blood, --emit-go-module) are mutually exclusive".to_string(),
         ));
     }
 
@@ -184,6 +190,20 @@ fn run() -> Result<(), (u8, String)> {
         fs::write(Path::new(&out_d).join("Schema.cs"), cs_src)
             .map_err(|e| (1, format!("failed to write Schema.cs: {e}")))?;
         println!("generated Schema.cs in {out_d}");
+        return Ok(());
+    }
+
+    if let Some(bp) = emit_blood_path {
+        let Some(out_d) = out_dir else {
+            return Err((2, "--emit-blood requires --out-dir <dir>".to_string()));
+        };
+        let raw = fs::read_to_string(&bp).map_err(|e| (1, format!("failed to read {bp}: {e}")))?;
+        let blood_src =
+            render_blood_sdk_module(&raw).map_err(|e| (1, format!("emit-blood failed: {e}")))?;
+        fs::create_dir_all(&out_d).map_err(|e| (1, format!("failed to create {out_d}: {e}")))?;
+        fs::write(Path::new(&out_d).join("schema.blood"), blood_src)
+            .map_err(|e| (1, format!("failed to write schema.blood: {e}")))?;
+        println!("generated schema.blood in {out_d}");
         return Ok(());
     }
 

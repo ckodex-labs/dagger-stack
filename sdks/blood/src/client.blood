@@ -1,0 +1,832 @@
+/// Safe Zone Z3 Blood client wrappers over `LIBDAGGER_1.2` (`Sys`).
+///
+/// - Every native handle is a `linear struct` so leaks, double-closes, and use-after-close
+///   are rejected at compile time.
+/// - Zero unsafe capabilities and zero cryptographic logic.
+/// - Secret staging buffers are scrubbed with `std.mem.volatile_zero` before returning.
+namespace dagger
+
+/// Pure Blood effect service for GraphQL execution so callers can swap live `Client`
+/// execution with deterministic test doubles without touching FFI.
+pub service GraphQlTransport {
+    fn execute(query: str) -> str fails { DaggerError }
+}
+
+priv fn take_buf_str(buf_id: u64, len: u64) -> str needs { Sys } fails { DaggerError } {
+    if buf_id == 0u64 || len == 0u64 {
+        return ""
+    }
+    errdefer Sys.buf_drop(buf_id)
+    let tmp = std.Vec.zeroed_u8(len)
+    let rc = Sys.buf_take(buf_id, mut tmp.view_of_mut())
+    if rc != 0 {
+        fail DaggerError.abi(STATUS_INTERNAL, "failed to copy output buffer from cabi_shim")
+    }
+    std.text.from_utf8(tmp) catch {
+        std.Malformed { .. } => fail DaggerError.abi(STATUS_INTERNAL, "native output was not valid UTF-8")
+    }
+}
+
+priv fn drop_if_nonzero(buf_id: u64) needs { Sys } {
+    if buf_id != 0u64 {
+        Sys.buf_drop(buf_id)
+    }
+}
+
+priv fn fail_status(st: i32, err_buf: u64, err_len: u64) -> DaggerError needs { Sys } {
+    let msg = try {
+        take_buf_str(err_buf, err_len)?
+    } catch {
+        DaggerError { message, .. } => message
+    }
+    DaggerError.abi(st, msg)
+}
+
+priv fn fail_status_with_receipt(
+    st: i32,
+    err_buf: u64,
+    err_len: u64,
+    receipt_buf: u64,
+    receipt_len: u64,
+) -> DaggerError needs { Sys } {
+    let msg = try {
+        take_buf_str(err_buf, err_len)?
+    } catch {
+        DaggerError { message, .. } => message
+    }
+    let receipt = try {
+        take_buf_str(receipt_buf, receipt_len)?
+    } catch {
+        DaggerError { message, .. } => message
+    }
+    if receipt.len() > 0u64 {
+        DaggerError.abi_with_receipt(st, msg, receipt)
+    } else {
+        DaggerError.abi(st, msg)
+    }
+}
+
+/// Computes the default built shared library path for `backend` relative to `repo_root`.
+pub fn default_library_path(backend: BackendKind, repo_root: str) -> str {
+    let os = std.os.target()
+    match backend {
+        .RustFfi => {
+            if os is .MacOs {
+                "${repo_root}/client-core/rust/target-cabi/debug/liblibdagger_ffi.dylib"
+            } else if os is .Windows {
+                "${repo_root}/client-core/rust/target-cabi/debug/libdagger_ffi.dll"
+            } else {
+                "${repo_root}/client-core/rust/target-cabi/debug/liblibdagger_ffi.so"
+            }
+        }
+        .ZigCabi => {
+            if os is .MacOs {
+                "${repo_root}/client-core/zig/libdagger-zig/zig-out/lib/libdagger_zig.dylib"
+            } else if os is .Windows {
+                "${repo_root}/client-core/zig/libdagger-zig/zig-out/bin/dagger_zig.dll"
+            } else {
+                "${repo_root}/client-core/zig/libdagger-zig/zig-out/lib/libdagger_zig.so"
+            }
+        }
+    }
+}
+
+/// Dynamic library handle loaded via `cabi_shim.c`. Closing a `Library` defers actual
+/// `dlclose`/`FreeLibrary` until all child handles and active calls finish.
+pub linear struct Library {
+    priv id: u64
+}
+
+/// Active client session handle bound to its owning `Library` (`D-02` affinity).
+pub linear struct Client {
+    priv id: u64
+}
+
+/// Low-level C11 GraphQL query builder handle.
+pub linear struct QueryBuilder {
+    priv id: u64
+}
+
+/// Cooperative cancellation token handle bound to its owning `Library`.
+pub linear struct CancelToken {
+    priv id: u64
+}
+
+/// Opaque secret handle returned by `Client.set_secret`.
+pub linear struct SecretHandle {
+    priv id: u64
+}
+
+/// `LIBDAGGER_1.1` leased scope handle bound to its owning `Library`.
+pub linear struct Scope {
+    priv id: u64
+}
+
+pub fn Library.open(path: str) -> Library needs { Sys } fails { DaggerError } {
+    let lib_id: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let path_bytes = std.bytes.of_str(path)
+    let st = Sys.lib_open(path_bytes.view_of(), mut lib_id, mut err_buf, mut err_len)
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    Library { id: lib_id }
+}
+
+pub fn Library.open_default(backend: BackendKind, repo_root: str) -> Library needs { Sys } fails { DaggerError } {
+    Library.open(default_library_path(backend, repo_root))?
+}
+
+pub fn Library.close(move lib: Library) needs { Sys } {
+    let Library { id } = move lib
+    Sys.lib_close(id)
+}
+
+pub fn Library.abi_version(lib: Library) -> u32 needs { Sys } {
+    Sys.abi_version(lib.id)
+}
+
+pub fn Library.init(lib: Library, opts: InitOptions) needs { Sys } fails { DaggerError } {
+    let req_fips: u32 = if opts.require_fips_post { 1u32 } else { 0u32 }
+    let sim_fail: u32 = if opts.simulate_post_failure { 1u32 } else { 0u32 }
+    let root_bytes: Vec<u8> = match opts.trusted_root_path {
+        .Some(s) => std.bytes.of_str(s),
+        .None => [],
+    }
+    let has_root: u32 = if opts.trusted_root_path is .Some(_) { 1u32 } else { 0u32 }
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.init(
+        lib.id,
+        opts.crypto_profile.to_i32(),
+        req_fips,
+        sim_fail,
+        root_bytes.view_of(),
+        has_root,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+}
+
+pub fn Library.fips_status(lib: Library) -> FipsInfo needs { Sys } fails { DaggerError } {
+    let fips_ver: u32 = 0u32
+    let post_ver: u32 = 0u32
+    let profile: i32 = 0
+    let mod_buf: u64 = 0u64
+    let mod_len: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.fips_status(
+        lib.id,
+        mut fips_ver,
+        mut post_ver,
+        mut profile,
+        mut mod_buf,
+        mut mod_len,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        drop_if_nonzero(mod_buf)
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    let mod_name = take_buf_str(mod_buf, mod_len)?
+    FipsInfo {
+        fips_version: fips_ver,
+        post_verified: post_ver != 0u32,
+        active_profile: CryptoProfile.from_i32(profile),
+        module_name: mod_name,
+    }
+}
+
+pub fn Library.open_client(lib: Library, opts: ClientOptions) -> Client needs { Sys } fails { DaggerError } {
+    let uri_bytes = std.bytes.of_str(opts.engine_uri)
+    let spiffe_bytes: Vec<u8> = match opts.spiffe_socket_path { .Some(s) => std.bytes.of_str(s), .None => [] }
+    let has_spiffe: u32 = if opts.spiffe_socket_path is .Some(_) { 1u32 } else { 0u32 }
+    let ca_bytes: Vec<u8> = match opts.ca_pem_path { .Some(s) => std.bytes.of_str(s), .None => [] }
+    let has_ca: u32 = if opts.ca_pem_path is .Some(_) { 1u32 } else { 0u32 }
+    let jwks_bytes: Vec<u8> = match opts.oidc_jwks_path { .Some(s) => std.bytes.of_str(s), .None => [] }
+    let has_jwks: u32 = if opts.oidc_jwks_path is .Some(_) { 1u32 } else { 0u32 }
+    let allow_priv: u32 = if opts.allow_private_network_issuer { 1u32 } else { 0u32 }
+    let cid: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.client_open(
+        lib.id,
+        uri_bytes.view_of(),
+        spiffe_bytes.view_of(),
+        has_spiffe,
+        ca_bytes.view_of(),
+        has_ca,
+        jwks_bytes.view_of(),
+        has_jwks,
+        allow_priv,
+        mut cid,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    Client { id: cid }
+}
+
+pub fn Library.new_query_builder(lib: Library) -> QueryBuilder needs { Sys } fails { DaggerError } {
+    let qid: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.qb_new(lib.id, mut qid, mut err_buf, mut err_len)
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    QueryBuilder { id: qid }
+}
+
+pub fn Library.new_cancel_token(lib: Library) -> CancelToken needs { Sys } fails { DaggerError } {
+    let tid: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.cancel_token_new(lib.id, mut tid, mut err_buf, mut err_len)
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    CancelToken { id: tid }
+}
+
+pub fn Library.boot_scope(lib: Library, opts: ScopeBootOptions) -> (Scope, str) needs { Sys } fails { DaggerError } {
+    let lease_bytes = std.bytes.of_str(opts.lease_id)
+    let urn_bytes = std.bytes.of_str(opts.scope_urn)
+    let cap_bytes: Vec<u8> = match opts.capability_lock_sha384 { .Some(s) => std.bytes.of_str(s), .None => [] }
+    let has_cap: u32 = if opts.capability_lock_sha384 is .Some(_) { 1u32 } else { 0u32 }
+    let pol_bytes: Vec<u8> = match opts.policy_bundle_sha384 { .Some(s) => std.bytes.of_str(s), .None => [] }
+    let has_pol: u32 = if opts.policy_bundle_sha384 is .Some(_) { 1u32 } else { 0u32 }
+    let reset_bytes: Vec<u8> = match opts.reset_evidence_json { .Some(s) => std.bytes.of_str(s), .None => [] }
+    let has_reset: u32 = if opts.reset_evidence_json is .Some(_) { 1u32 } else { 0u32 }
+    let allow_net: u32 = if opts.allow_network { 1u32 } else { 0u32 }
+    let sid: u64 = 0u64
+    let receipt_buf: u64 = 0u64
+    let receipt_len: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.scope_boot(
+        lib.id,
+        lease_bytes.view_of(),
+        urn_bytes.view_of(),
+        cap_bytes.view_of(),
+        has_cap,
+        pol_bytes.view_of(),
+        has_pol,
+        reset_bytes.view_of(),
+        has_reset,
+        opts.deadline_ms,
+        opts.evidence_deadline_ms,
+        opts.heartbeat_interval_ms,
+        opts.budget_wall_ms,
+        opts.budget_output_bytes,
+        opts.budget_steps,
+        opts.budget_checkpoints,
+        opts.budget_branches,
+        opts.allowed_pool.to_i32(),
+        opts.last_shutdown_cause.to_i32(),
+        allow_net,
+        mut sid,
+        mut receipt_buf,
+        mut receipt_len,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        fail fail_status_with_receipt(st, err_buf, err_len, receipt_buf, receipt_len)
+    }
+    drop_if_nonzero(err_buf)
+    let receipt = take_buf_str(receipt_buf, receipt_len)?
+    (Scope { id: sid }, receipt)
+}
+
+pub fn Client.close(move client: Client) needs { Sys } {
+    let Client { id } = move client
+    Sys.client_close(id)
+}
+
+pub fn Client.poll_fd(client: Client) -> i32 needs { Sys } {
+    Sys.client_poll_fd(client.id)
+}
+
+pub fn Client.wait_handle(client: Client) -> u64 needs { Sys } {
+    Sys.client_wait_handle(client.id)
+}
+
+pub fn Client.drain_one(client: Client) -> Option<DaggerEvent> needs { Sys } fails { DaggerError } {
+    let has_ev: u32 = 0u32
+    let req_id: u64 = 0u64
+    let ev_status: i32 = 0
+    let payload_buf: u64 = 0u64
+    let payload_len: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.client_drain_one(
+        client.id,
+        mut has_ev,
+        mut req_id,
+        mut ev_status,
+        mut payload_buf,
+        mut payload_len,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        drop_if_nonzero(payload_buf)
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    if has_ev == 0u32 {
+        drop_if_nonzero(payload_buf)
+        return .None
+    }
+    let payload = take_buf_str(payload_buf, payload_len)?
+    .Some(DaggerEvent { request_id: req_id, status: ev_status, payload })
+}
+
+pub fn Client.drain_events(client: Client, max_events: u64 = 64u64) -> Vec<DaggerEvent> needs { Sys } fails { DaggerError } {
+    let out: Vec<DaggerEvent> = []
+    loop (i: u64 = 0u64) {
+        if i >= max_events {
+            break out
+        }
+        match client.drain_one()? {
+            .Some(ev) => {
+                out.push(move ev)
+                continue(i + 1u64)
+            }
+            .None => break out,
+        }
+    }
+}
+
+pub fn Client.set_secret(
+    client: Client,
+    provider_uri: str,
+    plaintext: std.Redacted<Vec<u8>>,
+    cache_key: Option<str> = .None,
+) -> SecretHandle needs { Sys } fails { DaggerError } {
+    let uri_bytes = std.bytes.of_str(provider_uri)
+    let ck_bytes: Vec<u8> = match cache_key { .Some(s) => std.bytes.of_str(s), .None => [] }
+    let has_ck: u32 = if cache_key is .Some(_) { 1u32 } else { 0u32 }
+    let exposed = plaintext.expose()
+    let pt_staging = exposed.view_of().to_vec()
+    let sid: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.client_set_secret(
+        client.id,
+        uri_bytes.view_of(),
+        ck_bytes.view_of(),
+        has_ck,
+        pt_staging.view_of(),
+        mut sid,
+        mut err_buf,
+        mut err_len,
+    )
+    std.mem.volatile_zero(mut pt_staging)
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    SecretHandle { id: sid }
+}
+
+pub fn SecretHandle.release(move handle: SecretHandle) needs { Sys } {
+    let SecretHandle { id } = move handle
+    Sys.handle_release(id)
+}
+
+pub fn QueryBuilder.select(qb: QueryBuilder, field_name: str) needs { Sys } fails { DaggerError } {
+    let bytes = std.bytes.of_str(field_name)
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.qb_select(qb.id, bytes.view_of(), mut err_buf, mut err_len)
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+}
+
+pub fn QueryBuilder.arg_str(qb: QueryBuilder, arg_name: str, arg_value: str) needs { Sys } fails { DaggerError } {
+    let name_bytes = std.bytes.of_str(arg_name)
+    let val_bytes = std.bytes.of_str(arg_value)
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.qb_arg_str(qb.id, name_bytes.view_of(), val_bytes.view_of(), mut err_buf, mut err_len)
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+}
+
+pub fn QueryBuilder.build(qb: QueryBuilder) -> str needs { Sys } fails { DaggerError } {
+    let out_buf: u64 = 0u64
+    let out_len: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.qb_build(qb.id, mut out_buf, mut out_len, mut err_buf, mut err_len)
+    if st != STATUS_OK {
+        drop_if_nonzero(out_buf)
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    take_buf_str(out_buf, out_len)?
+}
+
+pub fn QueryBuilder.free(move qb: QueryBuilder) needs { Sys } {
+    let QueryBuilder { id } = move qb
+    Sys.qb_free(id)
+}
+
+pub fn CancelToken.cancel(tok: CancelToken) needs { Sys } {
+    Sys.cancel_token_cancel(tok.id)
+}
+
+pub fn CancelToken.free(move tok: CancelToken) needs { Sys } {
+    let CancelToken { id } = move tok
+    Sys.cancel_token_free(id)
+}
+
+pub fn Client.execute_graphql(client: Client, query: str) -> str needs { Sys } fails { DaggerError } {
+    client.execute_graphql_raw(query, 0u64)?
+}
+
+pub fn Client.execute_graphql_with_cancel(
+    client: Client,
+    query: str,
+    cancel_token: CancelToken,
+) -> str needs { Sys } fails { DaggerError } {
+    client.execute_graphql_raw(query, cancel_token.id)?
+}
+
+priv fn Client.execute_graphql_raw(
+    client: Client,
+    query: str,
+    cancel_token_id: u64,
+) -> str needs { Sys } fails { DaggerError } {
+    let q_bytes = std.bytes.of_str(query)
+    let resp_buf: u64 = 0u64
+    let resp_len: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.execute_graphql(
+        client.id,
+        q_bytes.view_of(),
+        cancel_token_id,
+        mut resp_buf,
+        mut resp_len,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        drop_if_nonzero(resp_buf)
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    take_buf_str(resp_buf, resp_len)?
+}
+
+/// Executes a GraphQL query guarded by `CircuitBreaker` and bounded `RetryPolicy`.
+/// Retries strictly on transient `STATUS_IO`; all security, policy, cancel, and
+/// invalid-arg errors fail closed immediately without retrying.
+pub fn Client.execute_graphql_resilient(
+    client: Client,
+    query: str,
+    policy: RetryPolicy,
+    mut breaker: CircuitBreaker,
+) -> str needs { Sys, std.sys.Clock } fails { DaggerError } {
+    let max_attempts = policy.clamped_attempts()
+    loop (attempt: u32 = 0u32) {
+        let now_ns = std.sys.Clock.now()
+        if !breaker.allow_request(now_ns) {
+            fail DaggerError.circuit_open()
+        }
+        let outcome = try {
+            let resp = client.execute_graphql(query)?
+            breaker.record_success()
+            break resp
+        } catch {
+            e => e
+        }
+        let after_ns = std.sys.Clock.now()
+        if !is_retryable(outcome.code) {
+            breaker.release_probe()
+            fail outcome
+        }
+        breaker.record_failure(after_ns)
+        if attempt + 1u32 >= max_attempts {
+            fail outcome
+        }
+        continue(attempt + 1u32)
+    }
+}
+
+pub fn Client.eval_async(
+    client: Client,
+    query: str,
+    cancel_token_id: u64 = 0u64,
+) -> AsyncEvalResult needs { Sys } fails { DaggerError } {
+    let q_bytes = std.bytes.of_str(query)
+    let payload_buf: u64 = 0u64
+    let payload_len: u64 = 0u64
+    let logs_buf: u64 = 0u64
+    let logs_len: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.eval_async(
+        client.id,
+        q_bytes.view_of(),
+        cancel_token_id,
+        mut payload_buf,
+        mut payload_len,
+        mut logs_buf,
+        mut logs_len,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        drop_if_nonzero(payload_buf)
+        drop_if_nonzero(logs_buf)
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    let payload = take_buf_str(payload_buf, payload_len)?
+    let logs = take_buf_str(logs_buf, logs_len)?
+    AsyncEvalResult { payload, logs }
+}
+
+pub fn Client.eval_async_with_cancel(
+    client: Client,
+    query: str,
+    cancel_token: CancelToken,
+) -> AsyncEvalResult needs { Sys } fails { DaggerError } {
+    client.eval_async(query, cancel_token.id)?
+}
+
+pub fn Client.eval_submit(client: Client, query: str) -> u64 needs { Sys } fails { DaggerError } {
+    client.eval_submit_raw(query, 0u64)?
+}
+
+pub fn Client.eval_submit_with_cancel(
+    client: Client,
+    query: str,
+    cancel_token: CancelToken,
+) -> u64 needs { Sys } fails { DaggerError } {
+    client.eval_submit_raw(query, cancel_token.id)?
+}
+
+priv fn Client.eval_submit_raw(
+    client: Client,
+    query: str,
+    cancel_token_id: u64,
+) -> u64 needs { Sys } fails { DaggerError } {
+    let q_bytes = std.bytes.of_str(query)
+    let req_id: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.eval_submit(
+        client.id,
+        q_bytes.view_of(),
+        cancel_token_id,
+        mut req_id,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    req_id
+}
+
+pub fn Client.verify_artifact(client: Client, opts: VerifyOptions) needs { Sys } fails { DaggerError } {
+    let digest_bytes = std.bytes.of_str(opts.artifact_digest_ref)
+    let bundle_bytes = std.bytes.of_str(opts.bundle_path)
+    let root_bytes: Vec<u8> = match opts.trusted_root_path { .Some(s) => std.bytes.of_str(s), .None => [] }
+    let has_root: u32 = if opts.trusted_root_path is .Some(_) { 1u32 } else { 0u32 }
+    let offline: u32 = if opts.require_offline { 1u32 } else { 0u32 }
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.verify_artifact(
+        client.id,
+        digest_bytes.view_of(),
+        bundle_bytes.view_of(),
+        root_bytes.view_of(),
+        has_root,
+        offline,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+}
+
+pub fn Scope.derive(parent: Scope, opts: ScopeDeriveOptions) -> Scope needs { Sys } fails { DaggerError } {
+    let lease_bytes = std.bytes.of_str(opts.child_lease_id)
+    let urn_bytes = std.bytes.of_str(opts.child_scope_urn)
+    let allow_net: u32 = if opts.allow_network { 1u32 } else { 0u32 }
+    let cid: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.scope_derive(
+        parent.id,
+        lease_bytes.view_of(),
+        urn_bytes.view_of(),
+        opts.deadline_ms,
+        opts.evidence_deadline_ms,
+        opts.budget_wall_ms,
+        opts.budget_output_bytes,
+        opts.budget_steps,
+        opts.budget_checkpoints,
+        opts.budget_branches,
+        opts.allowed_pool.to_i32(),
+        allow_net,
+        mut cid,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    Scope { id: cid }
+}
+
+pub fn Scope.cancel(
+    scope: Scope,
+    cause: ScopeCancelCause,
+    level: ScopeCancelLevel,
+    detail: Option<str> = .None,
+) needs { Sys } fails { DaggerError } {
+    let detail_bytes: Vec<u8> = match detail { .Some(s) => std.bytes.of_str(s), .None => [] }
+    let has_detail: u32 = if detail is .Some(_) { 1u32 } else { 0u32 }
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.scope_cancel(
+        scope.id,
+        cause.to_i32(),
+        level.to_i32(),
+        detail_bytes.view_of(),
+        has_detail,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+}
+
+pub fn Scope.heartbeat(scope: Scope, acked: bool, remote_revoked: bool) needs { Sys } fails { DaggerError } {
+    let ack: u32 = if acked { 1u32 } else { 0u32 }
+    let rev: u32 = if remote_revoked { 1u32 } else { 0u32 }
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.scope_heartbeat(scope.id, ack, rev, mut err_buf, mut err_len)
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+}
+
+pub fn Scope.status(scope: Scope) -> ScopeStatus needs { Sys } fails { DaggerError } {
+    let phase: i32 = 0
+    let first_cause: i32 = 0
+    let eff_cause: i32 = 0
+    let level: i32 = 0
+    let deadline_rem: u64 = 0u64
+    let wall_rem: u64 = 0u64
+    let bytes_rem: u64 = 0u64
+    let steps_rem: u32 = 0u32
+    let hb_missed: u32 = 0u32
+    let open_children: u32 = 0u32
+    let cancelled: u32 = 0u32
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.scope_status(
+        scope.id,
+        mut phase,
+        mut first_cause,
+        mut eff_cause,
+        mut level,
+        mut deadline_rem,
+        mut wall_rem,
+        mut bytes_rem,
+        mut steps_rem,
+        mut hb_missed,
+        mut open_children,
+        mut cancelled,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    ScopeStatus {
+        phase: ScopePhase.from_i32(phase),
+        first_cause: ScopeCancelCause.from_i32(first_cause),
+        effective_cause: ScopeCancelCause.from_i32(eff_cause),
+        cancel_level: ScopeCancelLevel.from_i32(level),
+        deadline_remaining_ms: deadline_rem,
+        budget_wall_ms_remaining: wall_rem,
+        budget_output_bytes_remaining: bytes_rem,
+        budget_steps_remaining: steps_rem,
+        heartbeat_missed: hb_missed,
+        open_children,
+        cancelled: cancelled != 0u32,
+    }
+}
+
+pub fn Scope.export_observability(scope: Scope) -> str needs { Sys } fails { DaggerError } {
+    let json_buf: u64 = 0u64
+    let json_len: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.scope_export_observability(scope.id, mut json_buf, mut json_len, mut err_buf, mut err_len)
+    if st != STATUS_OK {
+        drop_if_nonzero(json_buf)
+        fail fail_status(st, err_buf, err_len)
+    }
+    drop_if_nonzero(err_buf)
+    take_buf_str(json_buf, json_len)?
+}
+
+pub fn Client.execute_graphql_scoped(
+    client: Client,
+    scope: Scope,
+    query: str,
+) -> ScopedQueryResult needs { Sys } fails { DaggerError } {
+    let q_bytes = std.bytes.of_str(query)
+    let resp_buf: u64 = 0u64
+    let resp_len: u64 = 0u64
+    let receipt_buf: u64 = 0u64
+    let receipt_len: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.execute_graphql_scoped(
+        client.id,
+        scope.id,
+        q_bytes.view_of(),
+        mut resp_buf,
+        mut resp_len,
+        mut receipt_buf,
+        mut receipt_len,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        drop_if_nonzero(resp_buf)
+        fail fail_status_with_receipt(st, err_buf, err_len, receipt_buf, receipt_len)
+    }
+    drop_if_nonzero(err_buf)
+    let response = take_buf_str(resp_buf, resp_len)?
+    let cancel_receipt_json = take_buf_str(receipt_buf, receipt_len)?
+    ScopedQueryResult { response, cancel_receipt_json }
+}
+
+pub fn Scope.shutdown(scope: Scope, opts: ScopeShutdownOptions) -> str needs { Sys } fails { DaggerError } {
+    let receipt_buf: u64 = 0u64
+    let receipt_len: u64 = 0u64
+    let err_buf: u64 = 0u64
+    let err_len: u64 = 0u64
+    let st = Sys.scope_shutdown(
+        scope.id,
+        opts.shutdown_deadline_ms,
+        opts.settle_ms,
+        opts.cancel_ms,
+        opts.abort_ms,
+        opts.finalize_ms,
+        opts.release_ms,
+        mut receipt_buf,
+        mut receipt_len,
+        mut err_buf,
+        mut err_len,
+    )
+    if st != STATUS_OK {
+        fail fail_status_with_receipt(st, err_buf, err_len, receipt_buf, receipt_len)
+    }
+    drop_if_nonzero(err_buf)
+    take_buf_str(receipt_buf, receipt_len)?
+}
+
+pub fn Scope.free(move scope: Scope) needs { Sys } {
+    let Scope { id } = move scope
+    Sys.scope_free(id)
+}

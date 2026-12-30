@@ -312,7 +312,7 @@ fn check_no_workstation_leaks(root: &Path) -> Result<usize, String> {
     let emp_b = ["tha", "les"].concat();
     let scan_exts = [
         "rs", "zig", "go", "py", "mjs", "js", "swift", "cs", "c", "h", "sh", "yaml", "yml", "toml",
-        "json", "md", "html", "svg",
+        "json", "md", "html", "svg", "blood",
     ];
 
     let mut files = Vec::new();

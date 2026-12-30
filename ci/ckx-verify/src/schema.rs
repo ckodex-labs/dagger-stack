@@ -652,6 +652,46 @@ pub fn verify_sdk_schema_coverage(root: &Path) -> Result<(), String> {
         }
     }
 
+    let blood_src = fs::read_to_string(root.join("sdks/blood/src/schema.blood"))
+        .map_err(|e| format!("read Blood schema.blood: {e}"))?;
+    for t in &public_objs {
+        let name = t["name"].as_str().unwrap_or("");
+        if !blood_src.contains(&format!("pub struct {name} {{")) {
+            return Err(format!("Blood SDK missing object {name}"));
+        }
+    }
+    for t in &public_enums {
+        let name = t["name"].as_str().unwrap_or("");
+        if !blood_src.contains(&format!("pub enum {name} {{")) {
+            return Err(format!("Blood SDK missing enum {name}"));
+        }
+    }
+    for t in &public_inputs {
+        let name = t["name"].as_str().unwrap_or("");
+        if !blood_src.contains(&format!("pub struct {name} {{")) {
+            return Err(format!("Blood SDK missing input {name}"));
+        }
+    }
+    for obj in &public_objs {
+        let name = obj["name"].as_str().unwrap_or("");
+        if let Some(fields) = obj.get("fields").and_then(Value::as_array) {
+            for f in fields {
+                let fname = f["name"].as_str().unwrap_or("");
+                if fname.starts_with('_') {
+                    continue;
+                }
+                let snake = camel_to_snake(fname);
+                if !blood_src.contains(&format!("pub fn {name}.{snake}("))
+                    && !blood_src.contains(&format!("pub fn {name}.{snake}_("))
+                {
+                    return Err(format!(
+                        "missing method for {name}.{fname} (expected {snake}) in Blood schema.blood"
+                    ));
+                }
+            }
+        }
+    }
+
     let canon_h = fs::read(root.join("specs/abi/dagger.h"))
         .map_err(|e| format!("read specs/abi/dagger.h: {e}"))?;
     let swift_h = fs::read(root.join("sdks/swift/Sources/CDaggerABI/include/dagger.h"))
@@ -662,9 +702,16 @@ pub fn verify_sdk_schema_coverage(root: &Path) -> Result<(), String> {
                 .to_string(),
         );
     }
+    let blood_h = fs::read(root.join("sdks/blood/csrc/include/dagger.h"))
+        .map_err(|e| format!("read Blood dagger.h: {e}"))?;
+    if canon_h != blood_h {
+        return Err(
+            "sdks/blood/csrc/include/dagger.h drifted from specs/abi/dagger.h".to_string(),
+        );
+    }
 
     println!(
-        "SDK SCHEMA COVERAGE PASSED: rust={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; zig={o}/{o} objects, {e}/{e} enums; swift={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; csharp={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; c_abi_header=EXACT",
+        "SDK SCHEMA COVERAGE PASSED: rust={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; zig={o}/{o} objects, {e}/{e} enums; swift={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; csharp={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; blood={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; c_abi_header=EXACT",
         o = public_objs.len(),
         e = public_enums.len(),
         i = public_inputs.len(),

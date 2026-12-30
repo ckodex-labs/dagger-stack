@@ -1,0 +1,433 @@
+/// Live C ABI parity tests against both Rust (`liblibdagger_ffi`) and Zig (`libdagger_zig`)
+/// using a pure-Blood loopback HTTP GraphQL server.
+namespace dagger
+
+priv fn repo_root_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("DAGGER_REPO_ROOT") ?? "../.."
+}
+
+priv fn make_http_response(body: str) -> Vec<u8> {
+    let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+    std.bytes.of_str(header)
+}
+
+priv fn loopback_reply_for(idx: u64) -> str {
+    match idx {
+        0u64 => "{\"data\":{\"cacheVolume\":{\"id\":\"cache-vol-1\"}}}",
+        1u64 => "{\"data\":{\"container\":{\"from\":{\"withMountedCache\":{\"withExec\":{\"stdout\":\"blood-gen-ok\"}}}}}}",
+        2u64 => "{\"data\":{\"directory\":{\"dockerBuild\":{\"id\":\"ctr-blood-1\"}}}}",
+        3u64 => "{\"data\":{\"version\":\"v1.0.0\"}}",
+        4u64 => "{\"data\":{\"raw_qb\":\"ok\"}}",
+        5u64 => "{\"data\":{\"blood_async\":\"ok\"}}",
+        6u64 => "{\"data\":{\"blood_submit\":\"ok\"}}",
+        _ => "{\"data\":{\"blood_scoped\":\"ok\"}}",
+    }
+}
+
+priv fn parse_content_length(headers: str) -> u64 {
+    let lines = headers.split("\r\n")
+    for line in lines {
+        let lower = std.text.ascii_lower_str(line)
+        if lower.starts_with("content-length:") {
+            let val = line[15..].trim()
+            return std.num.parse_u64(val) ?? 0u64
+        }
+    }
+    0u64
+}
+
+priv fn read_full_http_request(conn: std.os.Fd) needs { std.sys.Net } {
+    let raw = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    loop (iters: u64 = 0u64) {
+        if iters >= 64u64 || raw.len() >= 65_536u64 {
+            break
+        }
+        chunk.clear()
+        let n_res = try std.sys.Net.recv(conn, mut chunk)
+        let .Ok(n) = n_res else { break }
+        if n == 0u64 {
+            break
+        }
+        raw.push_bytes(chunk.view_of())
+        let text = raw.to_str() ?? ""
+        if (try text.find("\r\n\r\n")).ok() is .Some(sep) {
+            let head_end = sep + 4u64
+            let content_len = parse_content_length(text[0..sep])
+            if raw.len() >= head_end + content_len {
+                break
+            }
+        }
+        continue(iters + 1u64)
+    }
+}
+
+priv fn serve_loopback_requests(listener: std.os.Fd, expected: u64) needs { std.sys.Net } {
+    for idx in 0u64..expected {
+        let conn_res = try std.sys.Net.accept(listener)
+        let .Ok(conn) = conn_res else { return }
+        read_full_http_request(conn)
+        let resp = make_http_response(loopback_reply_for(idx))
+        let _ = try std.sys.Net.send(conn, resp.view_of())
+        std.sys.Net.close_quiet(move conn)
+    }
+}
+
+priv fn verify_backend_parity(backend: BackendKind) needs { Sys, std.sys.Net, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { DaggerError, std.sys.IoError } {
+    let root = repo_root_dir()
+    let lib = Library.open_default(backend, root)?
+    defer lib.close()
+
+    assert lib.abi_version() == ABI_EXPECTED_VERSION
+
+    // 1. Fail-closed FIPS POST simulation.
+    let sim_failed = try {
+        lib.init(InitOptions { simulate_post_failure: true })?
+        false
+    } catch {
+        DaggerError { code, .. } => code == STATUS_FIPS_POST_FAILED
+    }
+    assert sim_failed
+
+    // 2. Non-FIPS debug library must fail closed on require_fips_post = true.
+    let debug_rejected = try {
+        lib.init(InitOptions { crypto_profile: .Cnsa2Strict, require_fips_post: true, simulate_post_failure: false })?
+        false
+    } catch {
+        DaggerError { code, .. } => code == STATUS_FIPS_POST_FAILED
+    }
+    assert debug_rejected
+
+    lib.init(InitOptions { crypto_profile: .Cnsa2Strict, require_fips_post: false, simulate_post_failure: false })?
+    let info = lib.fips_status()?
+    assert !info.post_verified
+    assert info.fips_version == 0u32
+    assert info.module_name.contains("non-FIPS debug build")
+
+    // 3. Reject plaintext tcp:// engine URI.
+    let tcp_rejected = try {
+        let bad_cli = lib.open_client(ClientOptions { engine_uri: "tcp://10.0.0.5:1234" })?
+        bad_cli.close()
+        false
+    } catch {
+        DaggerError { code, .. } => code == STATUS_CRYPTO_POLICY_VIOLATION
+    }
+    assert tcp_rejected
+
+    // 4. Loopback HTTP GraphQL server (8 requests).
+    let listen_addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0u16 }
+    let listener = std.sys.Net.listen(listen_addr, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let uri = "http://127.0.0.1:${port}/query"
+
+    scope {
+        let srv = fork {
+            serve_loopback_requests(listener, 8u64)
+        }
+        defer srv.join_ok()
+
+        let client = lib.open_client(ClientOptions { engine_uri: uri })?
+        defer client.close()
+
+        // Secret validation: bare name rejected, oversized rejected, vault:// accepted.
+        let bare_rejected = try {
+            let h = client.set_secret("DEPLOY_TOKEN", std.Redacted.new(std.bytes.of_str("tok")))?
+            h.release()
+            false
+        } catch {
+            DaggerError { code, .. } => code == STATUS_SECRET_URI_INVALID
+        }
+        assert bare_rejected
+
+        let oversized_rejected = try {
+            let big = std.Vec.zeroed_u8(SECRET_MAX_BYTES + 1u64)
+            let h = client.set_secret("env://DEPLOY_TOKEN", std.Redacted.new(move big))?
+            h.release()
+            false
+        } catch {
+            DaggerError { code, .. } => code == STATUS_SECRET_TOO_LARGE
+        }
+        assert oversized_rejected
+
+        let secret = client.set_secret(
+            "vault://secret/ci/artifacts.token",
+            std.Redacted.new(std.bytes.of_str("fixture-secret-01")),
+            .Some("ci-token-v1"),
+        )?
+        secret.release()
+
+        // Generated 100%-schema fluent API (requests 0..3).
+        let cache_id = query()
+            .cache_volume("cargo-registry-locked", QueryCacheVolumeOpts {})
+            .id(client)?
+        assert cache_id == "cache-vol-1"
+
+        let stdout = query()
+            .container(QueryContainerOpts {})
+            .from_("registry.internal.corp/toolchains/rust-hardened@sha256:0000000000000000000000000000000000000000000000000000000000000000", ContainerFromOpts {})
+            .with_mounted_cache("/root/.cargo/registry", cache_id, ContainerWithMountedCacheOpts {
+                sharing: .Some(.LOCKED),
+            })
+            .with_exec(["cargo", "test", "--offline"], ContainerWithExecOpts {
+                disable_dagger_in_dagger: .Some(true),
+                insecure_root_capabilities: .Some(false),
+            })
+            .stdout(client)?
+        assert stdout == "blood-gen-ok"
+
+        let built_id = query()
+            .directory()
+            .docker_build(DirectoryDockerBuildOpts {
+                build_args: .Some([BuildArg { name: "ENV", value: "airgap" }]),
+            })
+            .id(client)?
+        assert built_id == "ctr-blood-1"
+
+        let ver = query().version(client)?
+        assert ver == "v1.0.0"
+
+        // Low-level C11 QueryBuilder (request 4).
+        let qb = lib.new_query_builder()?
+        defer qb.free()
+        qb.select("version")?
+        let built_q = qb.build()?
+        assert built_q.contains("version")
+        let qb_resp = client.execute_graphql(built_q)?
+        assert qb_resp.contains("raw_qb")
+
+        // Synchronous LIBDAGGER_1.0 eval_async + poll_fd + drain_events (request 5).
+        let ev_res = client.eval_async("{blood_async}")?
+        assert ev_res.payload.contains("blood_async")
+        assert ev_res.logs.len() > 0u64
+        assert client.poll_fd() >= 0
+        let drained = client.drain_events()?
+        assert drained.len() == 1u64
+        assert drained[0].payload.contains("blood_async")
+
+        // LIBDAGGER_1.2: wait_handle == 0 on POSIX + non-blocking eval_submit (request 6).
+        if !(std.os.target() is .Windows) {
+            assert client.wait_handle() == 0u64
+        }
+        let submit_id = client.eval_submit("{blood_submit}")?
+        assert submit_id > 0u64
+        let submit_deadline = std.sys.Clock.now() + 5_000_000_000u64
+        let submit_ev = loop () {
+            let batch = client.drain_events()?
+            if batch.len() > 0u64 {
+                break batch
+            }
+            if std.sys.Clock.now() >= submit_deadline {
+                break batch
+            }
+            continue()
+        }
+        assert submit_ev.len() == 1u64
+        assert submit_ev[0].request_id == submit_id
+        assert submit_ev[0].status == STATUS_OK
+        assert submit_ev[0].payload.contains("blood_submit")
+
+        // Pre-cancelled CancelToken on eval_submit delivers STATUS_CANCELLED event.
+        let cancel_sub_tok = lib.new_cancel_token()?
+        defer cancel_sub_tok.free()
+        cancel_sub_tok.cancel()
+        let cancel_sub_id = client.eval_submit_with_cancel("{blood_submit_cancel}", cancel_sub_tok)?
+        assert cancel_sub_id > submit_id
+        let cancel_deadline = std.sys.Clock.now() + 5_000_000_000u64
+        let cancel_ev = loop () {
+            let batch = client.drain_events()?
+            if batch.len() > 0u64 {
+                break batch
+            }
+            if std.sys.Clock.now() >= cancel_deadline {
+                break batch
+            }
+            continue()
+        }
+        assert cancel_ev.len() == 1u64
+        assert cancel_ev[0].request_id == cancel_sub_id
+        assert cancel_ev[0].status == STATUS_CANCELLED
+
+        // Pre-cancelled CancelToken on execute_graphql fails closed without I/O.
+        let cancel_tok = lib.new_cancel_token()?
+        defer cancel_tok.free()
+        cancel_tok.cancel()
+        let cancelled_ok = try {
+            let _ = client.execute_graphql_with_cancel("{version}", cancel_tok)?
+            false
+        } catch {
+            DaggerError { code, .. } => code == STATUS_CANCELLED
+        }
+        assert cancelled_ok
+
+        // LIBDAGGER_1.1: I9 quarantine boot returns init_failed receipt JSON.
+        let q_boot = try {
+            let (bad_s, _) = lib.boot_scope(ScopeBootOptions {
+                lease_id: "blood-q",
+                scope_urn: "urn:ckx:scope:blood",
+                last_shutdown_cause: .Quarantine,
+            })?
+            bad_s.free()
+            false
+        } catch {
+            DaggerError { code, receipt_json, .. } => {
+                assert code == STATUS_SCOPE_QUARANTINED
+                match receipt_json {
+                    .Some(r) => r.contains("init_failed"),
+                    .None => false,
+                }
+            }
+        }
+        assert q_boot
+
+        // Root scope lifecycle + child derive + scoped query (request 7) + shutdown.
+        let (root_scope, boot_receipt) = lib.boot_scope(ScopeBootOptions {
+            lease_id: "blood-root",
+            scope_urn: "urn:ckx:scope:blood-root",
+        })?
+        defer root_scope.free()
+        assert boot_receipt.len() > 0u64
+        let child_scope = root_scope.derive(ScopeDeriveOptions {
+            child_lease_id: "blood-child",
+            child_scope_urn: "urn:ckx:scope:blood-child",
+        })?
+        defer child_scope.free()
+        root_scope.heartbeat(true, false)?
+        let st = root_scope.status()?
+        assert !st.cancelled
+        assert st.open_children >= 1u32
+        let obs = root_scope.export_observability()?
+        assert obs.len() > 0u64
+        let scoped_res = client.execute_graphql_scoped(root_scope, "{blood_scoped}")?
+        assert scoped_res.response.contains("blood_scoped")
+        let _ = child_scope.shutdown(ScopeShutdownOptions {})?
+        let _ = root_scope.shutdown(ScopeShutdownOptions {})?
+    }
+}
+
+priv fn verify_deferred_dlclose(backend: BackendKind) needs { Sys, std.sys.Env } fails { DaggerError } {
+    let root = repo_root_dir()
+    let lib = Library.open_default(backend, root)?
+    let init_res = try lib.init(InitOptions { crypto_profile: .Cnsa2Strict, require_fips_post: false })
+    if init_res is .Err(e) {
+        lib.close()
+        fail e
+    }
+    let client_res = try lib.open_client(ClientOptions { engine_uri: "http://127.0.0.1:1/query" })
+    let .Ok(client) = client_res else {
+        lib.close()
+        fail DaggerError.abi(STATUS_INTERNAL, "open_client failed in deferred_dlclose")
+    }
+    defer client.close()
+    let tok_res = try lib.new_cancel_token()
+    let .Ok(tok) = tok_res else {
+        lib.close()
+        fail DaggerError.abi(STATUS_INTERNAL, "new_cancel_token failed in deferred_dlclose")
+    }
+    defer tok.free()
+    // Close Library while Client and CancelToken remain open.
+    lib.close()
+    tok.cancel()
+    let post_close_cancelled = try {
+        let _ = client.execute_graphql_with_cancel("{version}", tok)?
+        false
+    } catch {
+        DaggerError { code, .. } => code == STATUS_CANCELLED
+    }
+    assert post_close_cancelled
+}
+
+test "universal C ABI parity on Rust and Zig backends" {
+    provide { Sys, std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        verify_backend_parity(.RustFfi)?
+        verify_backend_parity(.ZigCabi)?
+        verify_deferred_dlclose(.RustFfi)?
+        verify_deferred_dlclose(.ZigCabi)?
+    }
+}
+
+test "D-02 cross-library handle affinity rejects mixed Rust and Zig handles" {
+    provide { Sys, std.sys.SystemEnv } {
+        let root = repo_root_dir()
+        let rust_lib = Library.open_default(.RustFfi, root)?
+        defer rust_lib.close()
+        let zig_lib = Library.open_default(.ZigCabi, root)?
+        defer zig_lib.close()
+        rust_lib.init(InitOptions { crypto_profile: .Cnsa2Strict, require_fips_post: false })?
+        zig_lib.init(InitOptions { crypto_profile: .Cnsa2Strict, require_fips_post: false })?
+
+        let rust_cli = rust_lib.open_client(ClientOptions { engine_uri: "http://127.0.0.1:1/query" })?
+        defer rust_cli.close()
+        let zig_tok = zig_lib.new_cancel_token()?
+        defer zig_tok.free()
+        let (zig_scope, _) = zig_lib.boot_scope(ScopeBootOptions {
+            lease_id: "zig-foreign",
+            scope_urn: "urn:ckx:scope:zig-foreign",
+        })?
+        defer zig_scope.free()
+
+        let exec_aff = try {
+            let _ = rust_cli.execute_graphql_with_cancel("{version}", zig_tok)?
+            false
+        } catch {
+            DaggerError { code, .. } => code == STATUS_INVALID_ARG
+        }
+        assert exec_aff
+
+        let async_aff = try {
+            let _ = rust_cli.eval_async_with_cancel("{version}", zig_tok)?
+            false
+        } catch {
+            DaggerError { code, .. } => code == STATUS_INVALID_ARG
+        }
+        assert async_aff
+
+        let submit_aff = try {
+            let _ = rust_cli.eval_submit_with_cancel("{version}", zig_tok)?
+            false
+        } catch {
+            DaggerError { code, .. } => code == STATUS_INVALID_ARG
+        }
+        assert submit_aff
+
+        let scope_aff = try {
+            let _ = rust_cli.execute_graphql_scoped(zig_scope, "{version}")?
+            false
+        } catch {
+            DaggerError { code, .. } => code == STATUS_INVALID_ARG
+        }
+        assert scope_aff
+    }
+}
+
+test "execute_graphql_resilient fails closed immediately on security error without retrying" {
+    provide { Sys, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let root = repo_root_dir()
+        let lib = Library.open_default(.RustFfi, root)?
+        defer lib.close()
+        lib.init(InitOptions { crypto_profile: .Cnsa2Strict, require_fips_post: false })?
+        let client = lib.open_client(ClientOptions { engine_uri: "http://127.0.0.1:1/query" })?
+        defer client.close()
+        let cb = CircuitBreaker.new(2u32, 5_000_000_000u64)
+        let pol = RetryPolicy { max_attempts: 4u32, base_delay_ms: 1u64, max_delay_ms: 5u64, jitter_percent: 0u8 }
+
+        // STATUS_IO triggers retry and increments breaker failures to Open.
+        let io_err = try {
+            let _ = client.execute_graphql_resilient("{version}", pol, mut cb)?
+            0
+        } catch {
+            DaggerError { code, .. } => code
+        }
+        assert io_err == STATUS_IO
+        assert cb.state_at(0u64) is .Open
+
+        // Subsequent call while Open fails immediately with circuit_open.
+        let open_err = try {
+            let _ = client.execute_graphql_resilient("{version}", pol, mut cb)?
+            ""
+        } catch {
+            DaggerError { message, .. } => message
+        }
+        assert open_err.contains("circuit breaker is open")
+    }
+}

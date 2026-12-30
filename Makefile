@@ -32,7 +32,7 @@ AIRGAP_STANDALONE ?= 0
 RUST_CORE_WORKSPACES := runtime/rust client-core/rust client-core/codegen/dagger-cabi-gen sdks/rust/dagger-client services/ckodex-gate services/dagger-lb-rs services/ckx-cas-proxy services/ckx-agent-sandbox services/ckx-dagger ci/ssdlc-pipeline ci/ckx-verify sdks/wasm-browser/kernel
 RUST_WORKSPACES := $(RUST_CORE_WORKSPACES)
 
-.PHONY: verify lint test-all test-fips scrutiny-bundle publish-audit airgap-bundle test-python-sdk test-csharp-sdk build-windows parity-check parity-live parity-live-python parity-live-csharp parity-sync release-dogfood release-gates freeze-manifest sbom-audit sdk-audit sdk-bench sdk-package dogfood-ci module-package rust-qualify clean clean-all
+.PHONY: verify lint test-all test-fips scrutiny-bundle publish-audit airgap-bundle test-python-sdk test-csharp-sdk test-blood-sdk build-windows parity-check parity-live parity-live-python parity-live-csharp parity-sync release-dogfood release-gates freeze-manifest sbom-audit sdk-audit sdk-bench sdk-package dogfood-ci module-package rust-qualify clean clean-all
 
 verify:
 	cd ci/ckx-verify && cargo build $(CARGO_OFFLINE_FLAG) --locked
@@ -109,6 +109,15 @@ test-all: verify lint
 	cd services/ckx-dagger && DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} cargo test $(CARGO_OFFLINE_FLAG) --locked && DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} cargo run $(CARGO_OFFLINE_FLAG) --locked -- --self-check
 	cd services/dagger-lb-zig && zig build && zig build test && ./zig-out/bin/dagger-lb-zig --self-check
 	$(MAKE) -C specs/conformance/cabi-harness test-rust test-zig
+	@if command -v blood >/dev/null 2>&1 || [ -x "$$HOME/.blood/bin/blood" ]; then \
+		$(MAKE) test-blood-sdk; \
+	fi
+
+# Blood SDK checks and live Rust/Zig C ABI parity suite
+test-blood-sdk:
+	@BLOOD_BIN="$$(command -v blood 2>/dev/null || echo "$$HOME/.blood/bin/blood")"; \
+	test -x "$$BLOOD_BIN" || { echo "ERROR: blood toolchain not found on PATH or at $$HOME/.blood/bin/blood" >&2; exit 1; }; \
+	cd sdks/blood && "$$BLOOD_BIN" check && "$$BLOOD_BIN" lint && DAGGER_REPO_ROOT="$(CURDIR)" DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} "$$BLOOD_BIN" test
 
 # Optional Python user SDK checks (not required by the zero-Python core platform)
 test-python-sdk:
