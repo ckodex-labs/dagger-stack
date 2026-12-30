@@ -705,9 +705,7 @@ pub fn verify_sdk_schema_coverage(root: &Path) -> Result<(), String> {
     let blood_h = fs::read(root.join("sdks/blood/csrc/include/dagger.h"))
         .map_err(|e| format!("read Blood dagger.h: {e}"))?;
     if canon_h != blood_h {
-        return Err(
-            "sdks/blood/csrc/include/dagger.h drifted from specs/abi/dagger.h".to_string(),
-        );
+        return Err("sdks/blood/csrc/include/dagger.h drifted from specs/abi/dagger.h".to_string());
     }
 
     println!(

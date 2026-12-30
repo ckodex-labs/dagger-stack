@@ -2606,7 +2606,9 @@ fn blood_encode_expr(expr: &str, ty: &TypeRef) -> String {
     match unwrap_non_null(ty) {
         TypeRef::List(inner) => {
             let inner_expr = blood_encode_expr("item", inner);
-            format!("{{ let _xs: Vec<GraphQLLiteral> = []; for item in {expr} {{ _xs.push({inner_expr}) }}; GraphQLLiteral.List(_xs) }}")
+            format!(
+                "{{ let _xs: Vec<GraphQLLiteral> = []; for item in {expr} {{ _xs.push({inner_expr}) }}; GraphQLLiteral.List(_xs) }}"
+            )
         }
         TypeRef::Named { kind, .. } => match kind.as_str() {
             "ENUM" | "INPUT_OBJECT" => format!("{expr}.to_graphql()"),
