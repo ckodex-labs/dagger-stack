@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Zone Z3: Primary L7 session-affine Dagger 1.0 load balancer (`dagger-lb-rs`).
 //!
-//! Terminates TLS 1.3 directly using `rustls` + `aws-lc-rs` (FIPS CMVP #5314)
+//! Terminates TLS 1.3 directly using `rustls` + `aws-lc-rs` (AWS-LC FIPS 4.3.0; NIST CMVP #5596 static, OE applicability under audit)
 //! to guarantee `TLS_AES_256_GCM_SHA384` + `MLKEM1024`/`SecP384r1MLKEM1024`,
 //! enforces SPIFFE/OIDC branch isolation (`ProtectedRw` vs `IsolatedPrRo`),
 //! pins active session UUIDs across multi-connection CLI sessions, and places

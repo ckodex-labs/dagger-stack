@@ -4,7 +4,7 @@
     "metadata": {
       "title": "ckodex-dagger-platform Plan of Action and Milestones (POA&M)",
       "last-modified": "2026-12-31T06:41:29Z",
-      "version": "1.0.1-rc.1",
+      "version": "1.0.1-rc.2",
       "oscal-version": "1.2.3"
     },
     "import-ssp": {
@@ -13,7 +13,7 @@
     "observations": [
       {
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001",
-        "title": "AWS-LC FIPS #5314 Verified + Transitional X.509 Derogation Recorded",
+        "title": "AWS-LC FIPS 4.3.0 Verified (CMVP #5596 OE Applicability Under Audit) + Transitional X.509 Derogation Recorded",
         "description": "Live FIPS 140-3 POST verified on Rust crates via --features fips; open items track native ML-DSA-87 X.509 OIDs, ML-DSA-87 CMVP inclusion, and OpenSSL FIPS provider activation for Zig containers.",
         "methods": [
           "EXAMINE",
@@ -34,7 +34,7 @@
       {
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1003",
         "title": "POAM-2026-05 Closed: GA v1.0.0 Bare-Metal Linux Tiers 1-4 Qualification Verified",
-        "description": "Executed Tiers 1-4 on Ubuntu 24.04.5 LTS (kernel 7.0.0-44-generic, x86_64) against official Dagger v1.0.0 GA (registry.dagger.io/engine:v1.0.0) with ckx-oci 0.2.0 via ckx-dagger-shim and AWS-LC FIPS 4.3.0 (CMVP #5314): runtime/rust 19/19, default Dagger-in-Dagger mount denied, --insecure-root-capabilities denied, NoNewPrivs=1 Seccomp=2 CapEff=0 CapBnd=0 PR_GET_MDWE=1 RWX_MMAP=BLOCKED, 64/64 MLKEM1024 mTLS, 64/64 sandbox steps, 8/8 breakout 403s, 16/16 revoke 403s, 209/209 Rust FIPS workspace tests, 3/3 ssdlc-pipeline FIPS tests, live 8-SDK parity, and 101/101 ML-DSA-87 receipts verified.",
+        "description": "Executed Tiers 1-4 on Ubuntu 24.04.5 LTS (kernel 7.0.0-44-generic, x86_64) against official Dagger v1.0.0 GA (registry.dagger.io/engine:v1.0.0) with ckx-oci 0.2.0 via ckx-dagger-shim and AWS-LC FIPS 4.3.0 (historical v1.0.0 record printed CMVP #5314 prior to the awslcfips4 / CMVP #5596 correction tracked by POAM-2026-06): runtime/rust 19/19, default Dagger-in-Dagger mount denied, --insecure-root-capabilities denied, NoNewPrivs=1 Seccomp=2 CapEff=0 CapBnd=0 PR_GET_MDWE=1 RWX_MMAP=BLOCKED, 64/64 MLKEM1024 mTLS, 64/64 sandbox steps, 8/8 breakout 403s, 16/16 revoke 403s, 209/209 Rust FIPS workspace tests, 3/3 ssdlc-pipeline FIPS tests, live 8-SDK parity, and 101/101 ML-DSA-87 receipts verified.",
         "methods": [
           "EXAMINE",
           "TEST"
@@ -93,12 +93,12 @@
             "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d4002",
             "lifecycle": "planned",
             "title": "Migrate ML-DSA-87 Signer to CMVP-Validated Module",
-            "description": "Track CMVP #5314 successor certificate listing for ML-DSA-87.",
+            "description": "Track CMVP #5596 (AWS-LC FIPS 4.3.0) successor certificate listing for ML-DSA-87.",
             "tasks": [
               {
                 "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d5003",
                 "type": "milestone",
-                "title": "Track CMVP #5314 successor certificate listing",
+                "title": "Track CMVP #5596 successor certificate listing",
                 "timing": {
                   "within-date-range": {
                     "start": "2026-12-23T00:00:00Z",
@@ -169,7 +169,7 @@
       {
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2005",
         "title": "POAM-2026-05: GA v1.0.0 Bare-Metal Linux Re-Qualification",
-        "description": "Closed 2026-12-31 after executing Tiers 1-4 bare-metal Linux stress verification on Ubuntu 24.04.5 LTS (kernel 7.0.0-44-generic, x86_64) against official Dagger v1.0.0 GA with ckx-oci 0.2.0 via ckx-dagger-shim and AWS-LC FIPS 4.3.0 (CMVP #5314). Evidence pinned at compliance/assessment/bare-metal-v1.0.0-qualification.json.",
+        "description": "Closed 2026-12-31 after executing Tiers 1-4 bare-metal Linux stress verification on Ubuntu 24.04.5 LTS (kernel 7.0.0-44-generic, x86_64) against official Dagger v1.0.0 GA with ckx-oci 0.2.0 via ckx-dagger-shim and AWS-LC FIPS 4.3.0 (historical v1.0.0 record printed CMVP #5314 prior to the awslcfips4 / CMVP #5596 correction tracked by POAM-2026-06). Evidence pinned at compliance/assessment/bare-metal-v1.0.0-qualification.json.",
         "statement": "Closed 2026-12-31: GA v1.0.0 bare-metal Linux Tiers 1-4 passed (101/101 ML-DSA-87 receipts, 64/64 MLKEM1024 mTLS, 64/64 sandbox steps, 8/8 breakout 403s, 16/16 revoke 403s, live v1.0.0 parity across Rust, Zig, Go, Python, C#, and Blood).",
         "status": "closed",
         "remediations": [
@@ -187,6 +187,34 @@
                   "within-date-range": {
                     "start": "2026-12-26T00:00:00Z",
                     "end": "2027-01-31T00:00:00Z"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2006",
+        "title": "POAM-2026-06: AWS-LC FIPS 4.3.0 / NIST CMVP #5596 Operating Environment & Build-Flag Applicability Audit",
+        "description": "aws-lc-fips-sys 0.14.6 compiles awslcfips4 4.3.0 (NIST CMVP #5596 static, #5595 dynamic), not AWS-LC 3 (#5314). Exact CMVP #5596 Security Policy Operating Environment, static build-flag applicability, and algorithm-boundary confirmation (including non-approved status of ML-KEM and ML-DSA in 4.3.0 fips.c) must be established before claiming CMVP FIPS validation.",
+        "statement": "Open assurance item; runtime binaries emit 5596-UNVERIFIED-OE rather than claiming unconditional CMVP validation until OE applicability is verified.",
+        "status": "open",
+        "remediations": [
+          {
+            "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d4006",
+            "lifecycle": "planned",
+            "title": "Audit CMVP #5596 Security Policy OE and Build Flags",
+            "description": "Compare actual static Linux enclave compiler flags, OS kernel, and approved algorithm boundary against the published NIST CMVP #5596 Security Policy.",
+            "tasks": [
+              {
+                "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d5007",
+                "type": "milestone",
+                "title": "Verify CMVP #5596 Security Policy OE and build-flag equivalence",
+                "timing": {
+                  "within-date-range": {
+                    "start": "2026-12-31T00:00:00Z",
+                    "end": "2027-03-31T00:00:00Z"
                   }
                 }
               }
@@ -253,6 +281,21 @@
         "related-risks": [
           {
             "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2004"
+          }
+        ]
+      },
+      {
+        "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d3006",
+        "title": "POAM-2026-06: AWS-LC FIPS 4.3.0 / NIST CMVP #5596 OE & Build-Flag Applicability Audit",
+        "description": "Audit exact CMVP #5596 Security Policy Operating Environment, static Linux build flags, and algorithm boundary for aws-lc-fips-sys 0.14.6 (awslcfips4 4.3.0).",
+        "related-observations": [
+          {
+            "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001"
+          }
+        ],
+        "related-risks": [
+          {
+            "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2006"
           }
         ]
       }

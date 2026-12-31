@@ -17,6 +17,7 @@ pub mod sanity_gates;
 pub mod sbom_audit;
 pub mod schema;
 pub mod sdk_assurance;
+pub mod signing;
 pub mod slsa;
 pub mod zero_debt;
 
@@ -79,14 +80,7 @@ pub const ZIG_PACKAGES: &[&str] = &[
     "services/dagger-lb-zig",
 ];
 
-pub const CI_MODULES: &[&str] = &[
-    "rust-ci",
-    "zig-ci",
-    "build-fips",
-    "verify-parity",
-    "release-bundle",
-    "parity-watch",
-];
+pub const RUST_CI_PIPELINES: &[&str] = &["ssdlc-pipeline", "ckx-verify"];
 
 pub fn cargo_offline_enabled() -> bool {
     matches!(std::env::var("AIRGAP_OFFLINE").as_deref(), Ok("1" | "true"))

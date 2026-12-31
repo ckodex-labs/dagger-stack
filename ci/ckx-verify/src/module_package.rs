@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 //! Air-Gap Module & Static Module Packager (`module-package`).
 //!
-//! Packages all 6 Dagger 1.0 Go CI modules (`ci/modules/*`) and 4 static native/SDK/WASM
-//! modules into deterministic `.tar.gz` archives, validates an offline CycloneDX `1.7` + CBOM
-//! catalog via `sbom-tools` into OSCAL `1.2.3`, signs `MODULE_CATALOG_MANIFEST.json` with
-//! `ML-DSA-87`, packs an air-gapped OCI Image Layout `1.0.0` (`oci-layout/`), and generates
-//! downstream/sibling consumption templates.
+//! Packages the 2 active Dagger 1.0 Rust CI pipeline crates (`ci/ssdlc-pipeline`, `ci/ckx-verify`)
+//! and 4 static native/SDK/WASM modules into deterministic `.tar.gz` archives (ADR-0013),
+//! validates an offline CycloneDX `1.7` + CBOM catalog via `sbom-tools` into OSCAL `1.2.3`,
+//! signs `MODULE_CATALOG_MANIFEST.json` with `ML-DSA-87`, packs an air-gapped OCI Image Layout
+//! `1.0.0` (`oci-layout/`), and generates downstream/sibling consumption templates.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -15,13 +15,13 @@ use libdagger_adapters::oras::{
     CYCLONEDX_ARTIFACT_TYPE, MLDSA87_RECEIPT_ARTIFACT_TYPE, OCI_IMAGE_MANIFEST_MEDIA_TYPE,
     OSCAL_ARTIFACT_TYPE, OciDescriptor, OciLayerInput, OciLayoutStore,
 };
-use libdagger_adapters::{MlDsa87Signer, OFFLINE_BUNDLE_CONTEXT, SignedOfflineBundle};
 use serde_json::{Value, json};
 
 use crate::sdk_assurance::write_deterministic_tar_gz;
+use crate::signing::{SigningOptions, VerifyOptions};
 use crate::{
-    CI_MODULES, SKIP_DIRS, parse_sha384sums, read_release_version, rel_posix, sha256_hex,
-    sha384_hex, walk_files,
+    RUST_CI_PIPELINES, SKIP_DIRS, git_commit_and_clean, parse_sha384sums, read_release_version,
+    rel_posix, sha256_hex, sha384_hex, walk_files,
 };
 
 const CATALOG_SCHEMA: &str = "ckodex.dagger.module-catalog.v1";
@@ -60,28 +60,19 @@ fn write_downstream_kit(out_dir: &Path, version: &str) -> Result<Vec<(String, Ve
     fs::create_dir_all(&ds_dir).map_err(|e| format!("mkdir downstream: {e}"))?;
 
     let dagger_toml = format!(
-        "# Downstream Dagger 1.0 air-gap module configuration (ckodex-dagger-platform {version})\n\
-# Unpack ckodex-module-*-{version}.tar.gz under ./vendor/ckodex-modules/ or push oci-layout/ to registry.internal.corp.\n\
+        "# Downstream Dagger 1.0 air-gap Rust CI pipeline configuration (ckodex-dagger-platform {version})\n\
+# Unpack ckodex-pipeline-*-{version}.tar.gz under ./vendor/ckodex-pipelines/ or push oci-layout/ to registry.internal.corp.\n\
 \n\
 ignore = [\"target/\", \".zig-cache/\", \"zig-out/\", \".git/\", \"artifacts/\"]\n\
 \n\
-[modules.rust-ci]\n\
-source = \"./vendor/ckodex-modules/rust-ci\"\n\
+[pipelines.ssdlc-pipeline]\n\
+source = \"./vendor/ckodex-pipelines/ssdlc-pipeline\"\n\
+sdk = \"rust\"\n\
+main = true\n\
 \n\
-[modules.zig-ci]\n\
-source = \"./vendor/ckodex-modules/zig-ci\"\n\
-\n\
-[modules.build-fips]\n\
-source = \"./vendor/ckodex-modules/build-fips\"\n\
-\n\
-[modules.verify-parity]\n\
-source = \"./vendor/ckodex-modules/verify-parity\"\n\
-\n\
-[modules.release-bundle]\n\
-source = \"./vendor/ckodex-modules/release-bundle\"\n\
-\n\
-[modules.parity-watch]\n\
-source = \"./vendor/ckodex-modules/parity-watch\"\n"
+[pipelines.ckx-verify]\n\
+source = \"./vendor/ckodex-pipelines/ckx-verify\"\n\
+sdk = \"rust\"\n"
     );
     let cargo_toml = format!(
         "# Sibling Rust project air-gap configuration (.cargo/config.toml snippet)\n\
@@ -142,12 +133,28 @@ fi\n";
     Ok(files)
 }
 
-/// Builds deterministic air-gap archives for all 6 Dagger 1.0 CI modules + 4 static modules,
+/// Builds deterministic air-gap archives for the 2 Rust active CI pipelines + 4 static modules,
 /// validates CycloneDX `1.7` + CBOM -> OSCAL `1.2.3`, signs with `ML-DSA-87`, and packs
 /// an offline OCI Image Layout `1.0.0`.
 pub fn build_module_package(root: &Path, out_dir: &Path, source_only: bool) -> Result<(), String> {
+    build_module_package_with_options(root, out_dir, source_only, &SigningOptions::default())
+}
+
+pub fn build_module_package_with_options(
+    root: &Path,
+    out_dir: &Path,
+    source_only: bool,
+    opts: &SigningOptions,
+) -> Result<(), String> {
     let version = read_release_version(root)?;
     let epoch = crate::resolve_source_date_epoch(root);
+    let (git_commit, git_tree_clean) = git_commit_and_clean(root)?;
+    if opts.require_clean_tree && !git_tree_clean {
+        return Err(
+            "refusing to build module catalog with dirty git working tree (--require-clean-tree)"
+                .to_string(),
+        );
+    }
     if out_dir.exists() {
         fs::remove_dir_all(out_dir).map_err(|e| format!("clean '{}': {e}", out_dir.display()))?;
     }
@@ -160,37 +167,32 @@ pub fn build_module_package(root: &Path, out_dir: &Path, source_only: bool) -> R
     let mut static_layers: Vec<OciLayerInput> = Vec::new();
     let mut sbom_entries: Vec<(String, String, String, String)> = Vec::new();
 
-    // 1. Package 6 Dagger 1.0 Go CI modules
-    for mod_name in CI_MODULES {
+    // 1. Package 2 active Dagger 1.0 Rust CI pipelines (ADR-0013; zero Go CI modules)
+    for pipe_name in RUST_CI_PIPELINES {
         let mut entries = Vec::new();
-        collect_module_entries(
-            root,
-            &format!("ci/modules/{mod_name}"),
-            mod_name,
-            &mut entries,
-        )?;
+        collect_module_entries(root, &format!("ci/{pipe_name}"), pipe_name, &mut entries)?;
         push_if_exists(
             root,
             "ci/dagger.toml",
-            &format!("{mod_name}/provenance/dagger.toml"),
+            &format!("{pipe_name}/provenance/dagger.toml"),
             &mut entries,
         );
         push_if_exists(
             root,
             "ci/dagger.lock",
-            &format!("{mod_name}/provenance/dagger.lock"),
+            &format!("{pipe_name}/provenance/dagger.lock"),
             &mut entries,
         );
         entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-        let archive_name = format!("ckodex-module-{mod_name}-{version}.tar.gz");
+        let archive_name = format!("ckodex-pipeline-{pipe_name}-{version}.tar.gz");
         let archive_bytes =
             write_deterministic_tar_gz(&entries, epoch, &out_dir.join(&archive_name))?;
         let s256 = sha256_hex(&archive_bytes);
         let s384 = sha384_hex(&archive_bytes);
         sums.push((s384.clone(), archive_name.clone()));
         sbom_entries.push((
-            mod_name.to_string(),
+            pipe_name.to_string(),
             archive_name.clone(),
             s256.clone(),
             s384.clone(),
@@ -205,13 +207,13 @@ pub fn build_module_package(root: &Path, out_dir: &Path, source_only: bool) -> R
                 ),
                 (
                     "org.ckodex.module.kind".to_string(),
-                    "dagger-go-ci".to_string(),
+                    "dagger-rust-ci".to_string(),
                 ),
             ]),
         });
         dagger_records.push(json!({
-            "name": mod_name,
-            "kind": "dagger-go-ci",
+            "name": pipe_name,
+            "kind": "dagger-rust-ci",
             "archive": archive_name,
             "file_count": entries.len(),
             "size_bytes": archive_bytes.len(),
@@ -425,17 +427,30 @@ pub fn build_module_package(root: &Path, out_dir: &Path, source_only: bool) -> R
     }
 
     // 5. Write & ML-DSA-87 sign MODULE_CATALOG_MANIFEST.json
-    let manifest = json!({
+    let mut manifest = json!({
         "schema": CATALOG_SCHEMA,
         "release_version": version,
         "source_date_epoch": epoch,
+        "git_commit": git_commit,
+        "git_tree_clean": git_tree_clean,
         "source_only": source_only,
+        "active_ci_sdk": "rust",
+        "signature_mode": match opts.signer {
+            crate::signing::ReleaseSigner::Ephemeral => "local-ephemeral",
+            crate::signing::ReleaseSigner::TransparencyExternal { .. } => "durable-transparency-mldsa87",
+        },
         "cyclonedx_version": "1.7",
         "oscal_version": "1.2.3",
         "dagger_modules": dagger_records,
         "static_modules": static_records,
         "downstream_files": ds_files.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(),
     });
+    if let crate::signing::ReleaseSigner::TransparencyExternal { pub_key_path, .. } = &opts.signer {
+        let pk_raw = crate::signing::load_mldsa87_pubkey(pub_key_path)?;
+        manifest["signer_pubkey_sha384"] = Value::String(sha384_hex(&pk_raw));
+        manifest["signer_key_id"] =
+            Value::String(crate::signing::transparency_key_id(pub_key_path)?);
+    }
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| format!("serialize manifest: {e}"))?;
     fs::write(
@@ -443,51 +458,25 @@ pub fn build_module_package(root: &Path, out_dir: &Path, source_only: bool) -> R
         &manifest_bytes,
     )
     .map_err(|e| format!("write manifest: {e}"))?;
-    let manifest_sha256 = sha256_hex(&manifest_bytes);
     let manifest_sha384 = sha384_hex(&manifest_bytes);
-    sums.push((
-        manifest_sha384.clone(),
-        "MODULE_CATALOG_MANIFEST.json".to_string(),
-    ));
+    sums.push((manifest_sha384, "MODULE_CATALOG_MANIFEST.json".to_string()));
 
-    let signer =
-        MlDsa87Signer::generate_random().map_err(|e| format!("ML-DSA-87 keygen failed: {e}"))?;
-    let artifact_ref =
-        format!("registry.internal.corp/modules/ckodex-catalog@sha256:{manifest_sha256}");
-    let msg = format!("{artifact_ref}|{manifest_sha384}");
-    let sig = signer
-        .sign_with_context(msg.as_bytes(), OFFLINE_BUNDLE_CONTEXT)
-        .map_err(|e| format!("ML-DSA-87 sign failed: {e}"))?;
-    let sig_bundle = SignedOfflineBundle {
-        artifact_digest_ref: artifact_ref,
-        algorithm: "ML-DSA-87".to_string(),
-        payload_sha384: manifest_sha384,
-        verifying_key_hex: signer.verifying_key_hex(),
-        signature_hex: hex::encode(sig),
-    };
-    let sig_bytes =
-        serde_json::to_vec_pretty(&sig_bundle).map_err(|e| format!("serialize sig: {e}"))?;
+    let sig_arts = crate::signing::sign_manifest_bundle(
+        "spiffe://ckodex.internal/ci/signer/module-catalog",
+        "registry.internal.corp/modules/ckodex-catalog",
+        &manifest_bytes,
+        &opts.signer,
+    )?;
+    let sig_bytes = serde_json::to_vec_pretty(&sig_arts.sig_bundle)
+        .map_err(|e| format!("serialize sig: {e}"))?;
     fs::write(out_dir.join("MODULE_CATALOG_MANIFEST.sig.json"), &sig_bytes)
         .map_err(|e| format!("write sig: {e}"))?;
     sums.push((
         sha384_hex(&sig_bytes),
         "MODULE_CATALOG_MANIFEST.sig.json".to_string(),
     ));
-
-    let pk_raw =
-        hex::decode(signer.verifying_key_hex()).map_err(|e| format!("decode signer vk: {e}"))?;
-    let root_doc = json!({
-        "offlineOnly": true,
-        "tufRequired": false,
-        "tlogs": [{ "baseUrl": "https://rekor.internal.corp", "hashAlgorithm": "SHA2_384" }],
-        "trustedSigners": [{
-            "id": "spiffe://ckodex.internal/ci/signer/module-catalog",
-            "algorithm": "ML-DSA-87",
-            "verifyingKeySha384": sha384_hex(&pk_raw)
-        }]
-    });
-    let root_bytes =
-        serde_json::to_vec_pretty(&root_doc).map_err(|e| format!("serialize trusted-root: {e}"))?;
+    let root_bytes = serde_json::to_vec_pretty(&sig_arts.trusted_root)
+        .map_err(|e| format!("serialize trusted-root: {e}"))?;
     fs::write(out_dir.join("trusted-root.json"), &root_bytes)
         .map_err(|e| format!("write trusted-root: {e}"))?;
     sums.push((sha384_hex(&root_bytes), "trusted-root.json".to_string()));
@@ -620,12 +609,22 @@ pub fn build_module_package(root: &Path, out_dir: &Path, source_only: bool) -> R
 /// Verifies every archive digest, `ML-DSA-87` signature, `sbom-tools` gate, `OciLayoutStore`,
 /// and `SHA384SUMS` parity inside a packaged module catalog directory.
 pub fn verify_module_package(dir: &Path) -> Result<(), String> {
+    verify_module_package_with_options(dir, &VerifyOptions::default())
+}
+
+pub fn verify_module_package_with_options(dir: &Path, opts: &VerifyOptions) -> Result<(), String> {
     let manifest_bytes = fs::read(dir.join("MODULE_CATALOG_MANIFEST.json"))
         .map_err(|e| format!("read MODULE_CATALOG_MANIFEST.json: {e}"))?;
     let manifest: Value = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| format!("parse MODULE_CATALOG_MANIFEST.json: {e}"))?;
     if manifest["schema"].as_str() != Some(CATALOG_SCHEMA) {
         return Err("unexpected MODULE_CATALOG_MANIFEST.json schema".to_string());
+    }
+    if opts.require_clean_tree && manifest["git_tree_clean"].as_bool() != Some(true) {
+        return Err(
+            "MODULE_CATALOG_MANIFEST.json git_tree_clean is not true (--require-clean-tree)"
+                .to_string(),
+        );
     }
 
     let mut expected_sums: BTreeMap<String, String> = BTreeMap::new();
@@ -664,8 +663,13 @@ pub fn verify_module_package(dir: &Path) -> Result<(), String> {
         "registry.internal.corp/modules/ckodex-catalog@sha256:{}",
         sha256_hex(&manifest_bytes)
     );
-    libdagger_adapters::verify_offline_bundle_and_root(&expected_ref, &sig_bytes, &root_bytes)
-        .map_err(|e| format!("module catalog ML-DSA-87 verification failed: {e}"))?;
+    crate::signing::verify_manifest_signature(
+        &expected_ref,
+        &sig_bytes,
+        &root_bytes,
+        opts.trusted_pub_key.as_deref(),
+    )
+    .map_err(|e| format!("module catalog {e}"))?;
     expected_sums.insert(
         "MODULE_CATALOG_MANIFEST.sig.json".to_string(),
         sha384_hex(&sig_bytes),

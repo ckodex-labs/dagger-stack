@@ -1,13 +1,5 @@
 {
-  "ci_modules": [
-    "rust-ci",
-    "zig-ci",
-    "build-fips",
-    "verify-parity",
-    "release-bundle",
-    "parity-watch"
-  ],
-  "ci_modules_zero_external_deps": true,
+  "active_ci_sdk": "rust",
   "go_version": "1.27.5",
   "gofips140": "v1.26.0",
   "schema": "ckodex.dmz.vendor-go-manifest.v1",

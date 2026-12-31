@@ -33,7 +33,7 @@ use libdagger_domain::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const CLI_VERSION: &str = "ckx-dagger 1.0.1-rc.1 (Dagger v1.0.1 / CNSA 2.0)";
+const CLI_VERSION: &str = "ckx-dagger 1.0.1-rc.2 (Dagger v1.0.1 / CNSA 2.0)";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -2113,9 +2113,11 @@ fn cmd_check(args: &[String]) -> CliOutcome {
         };
         list.push(z0_check);
 
-        // 2. Verify all registered CI modules in ci/dagger.toml against UPSTREAM_PROVENANCE.json
+        // 2. Verify registered Rust SDK-only CI pipelines and pinned toolchains in ci/dagger.toml (ADR-0013)
         let prov_path = root.join("specs/upstream/UPSTREAM_PROVENANCE.json");
         let dagger_toml_path = root.join("ci/dagger.toml");
+        let dagger_toml_txt =
+            read_to_string_bounded(&dagger_toml_path, MAX_CLI_JSON_BYTES).unwrap_or_default();
         let (schema_sha, engine_ver) = match read_to_string_bounded(&prov_path, MAX_CLI_JSON_BYTES)
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -2127,72 +2129,98 @@ fn cmd_check(args: &[String]) -> CliOutcome {
                     .to_string(),
                 v.get("upstream_tag")
                     .and_then(Value::as_str)
-                    .unwrap_or("v1.0.0")
+                    .unwrap_or("v1.0.1")
                     .to_string(),
             ),
-            None => (String::new(), "v1.0.0".to_string()),
+            None => (String::new(), "v1.0.1".to_string()),
         };
 
-        let module_names: Vec<String> =
-            read_to_string_bounded(&dagger_toml_path, MAX_CLI_JSON_BYTES)
-                .map(|txt| {
-                    txt.lines()
-                        .filter_map(|line| {
-                            let t = line.trim();
-                            let rest = t.strip_prefix("[modules.")?.strip_suffix(']')?;
-                            if rest.contains('.') || rest.is_empty() {
-                                None
-                            } else {
-                                Some(rest.to_string())
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+        let pipeline_names: Vec<String> = dagger_toml_txt
+            .lines()
+            .filter_map(|line| {
+                let t = line.trim();
+                let rest = t.strip_prefix("[pipelines.")?.strip_suffix(']')?;
+                if rest.contains('.') || rest.is_empty() {
+                    None
+                } else {
+                    Some(rest.to_string())
+                }
+            })
+            .collect();
 
-        for name in module_names {
+        for name in pipeline_names {
             if !is_safe_name(&name) {
                 list.push(DaggerCheckOutcome {
-                    name: "module-provenance".to_string(),
+                    name: "pipeline-provenance".to_string(),
                     module: name.clone(),
                     passed: false,
                     required: true,
                     duration_ms: 1,
-                    error: Some(format!("unsafe module name '{name}'")),
-                    receipt_sha384: sha384_hex(format!("mod|{name}|unsafe").as_bytes()),
+                    error: Some(format!("unsafe pipeline name '{name}'")),
+                    receipt_sha384: sha384_hex(format!("pipe|{name}|unsafe").as_bytes()),
                 });
                 continue;
             }
-            let mod_dir = root.join("ci/modules").join(&name);
+            let pipe_dir = root.join("ci").join(&name);
             let mut errs = Vec::new();
-            let toml_ok =
-                read_to_string_bounded(&mod_dir.join("dagger-module.toml"), MAX_CLI_JSON_BYTES)
-                    .is_ok_and(|t| t.contains(&format!("engineVersion = \"{engine_ver}\"")));
-            if !toml_ok {
-                errs.push(format!(
-                    "dagger-module.toml missing engineVersion={engine_ver}"
-                ));
+            if !dagger_toml_txt.contains(&format!("engineVersion = \"{engine_ver}\"")) {
+                errs.push(format!("ci/dagger.toml missing engineVersion={engine_ver}"));
             }
-            for req_file in ["main.go", "go.mod"] {
-                if !mod_dir.join(req_file).is_file() {
+            for req_file in ["Cargo.toml", "Cargo.lock"] {
+                if !pipe_dir.join(req_file).is_file() {
                     errs.push(format!("missing {req_file}"));
                 }
             }
-            let gen_ok = !schema_sha.is_empty()
-                && read_to_string_bounded(&mod_dir.join("dagger.gen.go"), MAX_CLI_JSON_BYTES)
-                    .is_ok_and(|g| g.contains(&format!("schema_sha384={schema_sha}")));
-            if !gen_ok {
-                errs.push("dagger.gen.go missing provenance schema_sha384 stamp".to_string());
-            }
             let passed = errs.is_empty();
             list.push(DaggerCheckOutcome {
-                name: "module-provenance".to_string(),
+                name: "pipeline-provenance".to_string(),
                 module: name.clone(),
                 passed,
                 required: true,
                 duration_ms: 1,
                 error: if passed { None } else { Some(errs.join("; ")) },
-                receipt_sha384: sha384_hex(format!("mod|{name}|{passed}|{schema_sha}").as_bytes()),
+                receipt_sha384: sha384_hex(format!("pipe|{name}|{passed}|{schema_sha}").as_bytes()),
+            });
+        }
+
+        let toolchain_names: Vec<String> = dagger_toml_txt
+            .lines()
+            .filter_map(|line| {
+                let t = line.trim();
+                let rest = t.strip_prefix("[toolchains.")?.strip_suffix(']')?;
+                if rest.contains('.') || rest.is_empty() {
+                    None
+                } else {
+                    Some(rest.to_string())
+                }
+            })
+            .collect();
+        for name in toolchain_names {
+            let section_hdr = format!("[toolchains.{name}]");
+            let pinned = dagger_toml_txt
+                .split_once(&section_hdr)
+                .map(|(_, after)| {
+                    after
+                        .lines()
+                        .skip(1)
+                        .take_while(|l| !l.trim_start().starts_with('['))
+                        .any(|l| l.contains("toolchainImage") && l.contains("@sha256:"))
+                })
+                .unwrap_or(false);
+            list.push(DaggerCheckOutcome {
+                name: "toolchain-digest-pin".to_string(),
+                module: name.clone(),
+                passed: pinned,
+                required: true,
+                duration_ms: 1,
+                error: if pinned {
+                    None
+                } else {
+                    Some(format!(
+                        "toolchain '{name}' missing immutable @sha256: digest pin"
+                    ))
+                },
+                receipt_sha384: sha384_hex(format!("tc|{name}|{pinned}").as_bytes()),
             });
         }
         list

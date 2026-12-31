@@ -10,7 +10,7 @@
         "deploy/spire-vault/spire-workload-entries.yaml"
       ],
       "repository": "registry.internal.corp/ckodex/ckodex-gate",
-      "tag": "1.0.1-rc.1"
+      "tag": "1.0.1-rc.2"
     },
     "ckx-agent-sandbox": {
       "digest": "sha256:ae08d6d5dde898795a62018b328684024b4014afe2f17e7dc4e078ff0cc057a5",
@@ -20,7 +20,7 @@
         "deploy/spire-vault/spire-workload-entries.yaml"
       ],
       "repository": "registry.internal.corp/ckodex/ckx-agent-sandbox",
-      "tag": "1.0.1-rc.1"
+      "tag": "1.0.1-rc.2"
     },
     "ckx-cas-proxy": {
       "digest": "sha256:d781af0b42dc4c446047d8fd9fc5655a05473cadfdd16e7cb81e9503f88c3e84",
@@ -30,7 +30,7 @@
         "deploy/spire-vault/spire-workload-entries.yaml"
       ],
       "repository": "registry.internal.corp/ckodex/ckx-cas-proxy",
-      "tag": "1.0.1-rc.1"
+      "tag": "1.0.1-rc.2"
     },
     "ckx-dagger": {
       "digest": "sha256:94b1480b661316cf46adf0b0db17e1eae86ec39a6be94357d3207277653e2593",
@@ -39,7 +39,7 @@
         "deploy/spire-vault/spire-workload-entries.yaml"
       ],
       "repository": "registry.internal.corp/ckodex/ckx-dagger",
-      "tag": "1.0.1-rc.1"
+      "tag": "1.0.1-rc.2"
     },
     "dagger-lb-rs": {
       "digest": "sha256:ea541a92c9de57aadd173599c26b1ca49e9ffceee559502fbc5082a642f85f30",
@@ -49,15 +49,14 @@
         "deploy/spire-vault/spire-workload-entries.yaml"
       ],
       "repository": "registry.internal.corp/ckodex/dagger-lb-rs",
-      "tag": "1.0.1-rc.1"
+      "tag": "1.0.1-rc.2"
     },
     "dmz-watchdog": {
       "digest": "sha256:1ec682d02b96accd54e7c4accc41cde97a4e10ed43dbb1b8a042aaba4be9d36e",
       "promotion_status": "PROMOTED",
       "references": [
         "ci/dagger.toml",
-        "ci/dagger.lock",
-        "ci/modules/parity-watch/main.go"
+        "ci/dagger.lock"
       ],
       "repository": "registry.internal.corp/toolchains/dmz-watchdog",
       "tag": "1.0.0"
@@ -81,7 +80,6 @@
       "references": [
         "ci/dagger.toml",
         "ci/dagger.lock",
-        "ci/modules/build-fips/main.go",
         "deploy/Dockerfile.ckx-services",
         "deploy/spire-vault/spire-workload-entries.yaml"
       ],
@@ -94,7 +92,6 @@
       "references": [
         "ci/dagger.toml",
         "ci/dagger.lock",
-        "ci/modules/rust-ci/main.go",
         "deploy/spire-vault/spire-workload-entries.yaml"
       ],
       "repository": "registry.internal.corp/toolchains/rust-hardened",
@@ -116,7 +113,6 @@
       "references": [
         "ci/dagger.toml",
         "ci/dagger.lock",
-        "ci/modules/release-bundle/main.go",
         "deploy/spire-vault/spire-workload-entries.yaml"
       ],
       "repository": "registry.internal.corp/toolchains/supply-chain",
@@ -128,7 +124,6 @@
       "references": [
         "ci/dagger.toml",
         "ci/dagger.lock",
-        "ci/modules/verify-parity/main.go",
         "deploy/spire-vault/spire-workload-entries.yaml",
         "ci/Dockerfile.verify-toolchain",
         ".github/workflows/ssdlc-slsa-release-gate.yml",
@@ -142,8 +137,7 @@
       "promotion_status": "PROMOTED",
       "references": [
         "ci/dagger.toml",
-        "ci/dagger.lock",
-        "ci/modules/zig-ci/main.go"
+        "ci/dagger.lock"
       ],
       "repository": "registry.internal.corp/toolchains/zig-hardened",
       "tag": "0.17.1"

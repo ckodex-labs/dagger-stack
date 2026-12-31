@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use crate::cnsa2_audit::{DENY_BANNED_CRATES, INACTIVE_OPTIONAL_LOCKFILE_CRATES};
 use crate::{
-    CI_MODULES, RUST_WORKSPACES, ZIG_PACKAGES, copy_dir_recursive,
-    is_synthetic_digest as dom_synth, is_valid_sha256_digest, run_cmd_checked, sha384_file,
+    RUST_WORKSPACES, ZIG_PACKAGES, copy_dir_recursive, is_synthetic_digest as dom_synth,
+    is_valid_sha256_digest, run_cmd_checked, sha384_file,
 };
 
 fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -162,24 +162,11 @@ pub fn build_go_manifest(root: &Path) -> Result<Value, String> {
             .collect();
         entries.sort();
     }
-    let mut zero_ext = true;
-    for m in CI_MODULES {
-        let gomod = root.join("ci/modules").join(m).join("go.mod");
-        if !gomod.exists() {
-            zero_ext = false;
-            continue;
-        }
-        let txt = fs::read_to_string(&gomod).map_err(|e| format!("read go.mod: {e}"))?;
-        if txt.contains("require ") {
-            zero_ext = false;
-        }
-    }
     Ok(json!({
         "schema": "ckodex.dmz.vendor-go-manifest.v1",
         "go_version": "1.27.5",
         "gofips140": "v1.26.0",
-        "ci_modules": CI_MODULES,
-        "ci_modules_zero_external_deps": zero_ext,
+        "active_ci_sdk": "rust",
         "sdks_go_purego_checksums": entries,
     }))
 }

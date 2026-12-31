@@ -4,7 +4,7 @@
     "metadata": {
       "title": "CKODEX Dagger Stack FedRAMP High + CNSA 2.0 + SLSA L3 Profile",
       "last-modified": "2026-12-31T06:41:29Z",
-      "version": "1.0.1-rc.1",
+      "version": "1.0.1-rc.2",
       "oscal-version": "1.2.3"
     },
     "imports": [
@@ -48,7 +48,7 @@
         {
           "param-id": "sc-13_odp.01",
           "values": [
-            "CNSA 2.0 Sovereign Strict (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384) and FIPS 140-3 CMVP #5314"
+            "CNSA 2.0 Sovereign Strict (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384) and AWS-LC FIPS 4.3.0 (NIST CMVP #5596 static, OE applicability under audit via POAM-2026-06)"
           ]
         },
         {

@@ -5,7 +5,7 @@
 //! - Real CNSA 2.0 TLS 1.3 (`rustls` + `aws-lc-rs`) transport with `MLKEM1024` / `SecP384r1MLKEM1024`
 //! - Real Unix domain socket (`unix://`) and HTTP/1.1 loopback (`http://127.0.0.1`) transports
 //!   with RFC 9112 chunked transfer decoding
-//! - Deterministic FIPS 140-3 POST attestation adapter (`AWS-LC FIPS`, CMVP #5314)
+//! - Deterministic FIPS 140-3 POST attestation adapter (`AWS-LC FIPS 4`, 4.3.0; NIST CMVP #5596 static, OE applicability under audit via POAM-2026-06)
 //! - FIPS 204 `ML-DSA-87` execution receipts & offline SLSA L3 bundle verification
 
 pub mod http;
@@ -82,7 +82,7 @@ impl StrictRuntimeFipsVerifier {
         let fips_ver = aws_lc_rs::fips_version().ok_or(DomainError::FipsPostFailed)?;
         Ok(FipsPostAttestation {
             module_name: format!("AWS-LC FIPS {}", aws_lc_rs::awslc_version()),
-            cmvp_certificate: "5314".to_string(),
+            cmvp_certificate: "5596-UNVERIFIED-OE".to_string(),
             fips_version: fips_ver,
             post_verified: true,
         })

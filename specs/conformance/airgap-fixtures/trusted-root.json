@@ -4,7 +4,7 @@
   "offlineOnly": true,
   "tufRequired": false,
   "derogation": {
-    "failedRequirement": "CNSA 2.0 native ML-DSA-87 X.509 certificate verification in AWS-LC FIPS #5314",
+    "failedRequirement": "CNSA 2.0 native ML-DSA-87 X.509 certificate verification in AWS-LC FIPS 4.3.0 (NIST CMVP #5596 static, OE applicability under audit via POAM-2026-06)",
     "authority": "CKODEX Security Architecture Board",
     "compensatingControls": [
       "ECDSA-P384-SHA384 / RSA-4096 transitional X.509 roots in offline FIPS 140-3 Level 3 HSM",

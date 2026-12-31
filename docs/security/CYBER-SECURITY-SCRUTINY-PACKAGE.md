@@ -1,13 +1,13 @@
 # Cyber Security Scrutiny & Red-Team Readiness Package
 
-> **Version Banner:** `1.0.1-rc.1 (Pre-GA)`. Offline, CI, and bare-metal Linux GA `v1.0.0` verified release candidate aligned with Dagger `v1.0.1` (`POAM-2026-05` closed 2026-12-31; `POAM-2026-01..04` remain open).
+> **Version Banner:** `1.0.1-rc.2 (Pre-GA)`. Offline, CI, and bare-metal Linux `v1.0.0` / `v1.0.1` verified release candidate aligned with Dagger `v1.0.1` (`POAM-2026-05` closed 2026-12-31; `POAM-2026-01..04` and `POAM-2026-06` remain open).
 
 **Platform:** `ckodex-dagger-platform` (`dagger-stack`)
-**Version:** `1.0.1-rc.1` (Pre-GA)
+**Version:** `1.0.1-rc.2` (Pre-GA)
 **Assurance Profile:** CNSA 2.0 Sovereign Strict / FedRAMP High / NIST SP 800-53 Rev. 5 / SLSA Level 3 (target; `SLSA_SOURCE_LEVEL_2_BOOTSTRAP` currently enforced)
 **ABI Version:** `LIBDAGGER_1.2` (`0x00010200`, 34 C11 exports)
 **Date:** 2026-12-31
-**Status:** Offline, CI & Bare-Metal Linux `v1.0.0` GA Verified (Pre-GA) — Ready for Independent External Assessment (`POAM-2026-01..04` open; `POAM-2026-05` closed)
+**Status:** Offline, CI & Bare-Metal Linux `v1.0.0` / `v1.0.1` Verified (Pre-GA) — Ready for Independent External Assessment (`POAM-2026-01..04` and `POAM-2026-06` open; `POAM-2026-05` closed)
 
 This document provides an external cyber security assessor, penetration tester, or red team with the complete system boundary, Cryptographic Bill of Materials (CBOM), derogation register, closed findings ledger, adversarial test traceability matrix, and reproducible offline verification runbook.
 
@@ -18,9 +18,9 @@ This document provides an external cyber security assessor, penetration tester, 
 ```text
 Z0 Normative Contracts (specs/)        — C11 ABI, Protobufs, Lean 4 + Z3 proofs, OPA/Rego gates
 Z1 Runtime Substrate (ckx-zygote)      — runtime/rust/ckx-oci-contract + ckx-zygote (Linux shim: ckx-dagger-shim) + AF_UNIX
-Z2 FIPS Client Core (libdagger-rs/zig) — AWS-LC FIPS #5314, TLS 1.3 MLKEM1024, ML-DSA-87 receipts
+Z2 FIPS Client Core (libdagger-rs/zig) — AWS-LC FIPS 4.3.0 (CMVP #5596 OE under audit), TLS 1.3 MLKEM1024, ML-DSA-87 receipts
 Z3 Polyglot SDKs & L7 Services         — Rust, Zig, Go, Swift, Python, WASM, C# (.NET), Blood + L7 proxies
-Z4 Enclave Infrastructure & CI         — Kata CLH microVMs, SPIRE/Vault, 6 offline Go CI modules
+Z4 Enclave Infrastructure & CI         — Kata CLH microVMs, SPIRE/Vault, Rust SDK-only active CI (ADR-0013)
 ```
 
 | STRIDE Threat | Target Boundary | Enforced Mitigation | Verification Gate |
@@ -44,7 +44,7 @@ Z4 Enclave Infrastructure & CI         — Kata CLH microVMs, SPIRE/Vault, 6 off
 
 | Function | Algorithm / Standard | Profile | Implementation & Custody |
 | :--- | :--- | :--- | :--- |
-| **TLS Protocol** | `TLS 1.3` only (`min_version = TLSv1.3`) | Strict & Transitional | `rustls` + `aws-lc-rs` (FIPS 140-3 CMVP #5314), Zig `cnsa2_crypto.zig` |
+| **TLS Protocol** | `TLS 1.3` only (`min_version = TLSv1.3`) | Strict & Transitional | `rustls` + `aws-lc-rs` (AWS-LC FIPS 4.3.0; CMVP #5596 OE under audit), Zig `cnsa2_crypto.zig` |
 | **TLS AEAD Suite** | `TLS_AES_256_GCM_SHA384` (256-bit) | Strict & Transitional | Pinned; `AES-128-GCM` & `ChaCha20-Poly1305` banned |
 | **Key Exchange (KEM)** | `ML-KEM-1024` (FIPS 203) | Strict | `aws-lc-rs` / Go `crypto/mlkem` |
 | **Hybrid KEX (Interop)** | `SecP384r1MLKEM1024` (zero 256-bit ECC) | TransitionalX509 | Explicit profile only; classical-only KEX banned |
@@ -63,11 +63,12 @@ Enforced by `deny.toml` and `ckx-verify audit-cnsa2` across all Rust workspaces,
 
 | ID | Failed Requirement | Scope | Authority | Compensating Controls | Expiry | Re-evaluation Trigger |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `POAM-2026-01` (`DER-2026-01`) | Native `ML-DSA-87` X.509 certificate verification in `AWS-LC FIPS #5314` / external IdPs | `TransitionalX509` X.509 & OIDC auth only (`trusted-root.json`) | CKODEX Security Architecture Board | `ECDSA-P384-SHA384` / `RSA >= 3072` roots in offline FIPS 140-3 L3 HSM; `ML-DSA-87` dual-signed receipts; `TLS 1.3 + MLKEM1024 / SecP384r1MLKEM1024` KEX | `2027-12-31T00:00:00Z` | Next `AWS-LC FIPS` / OpenSSL 3.5+ native ML-DSA-87 X.509 OID GA release |
-| `POAM-2026-02` | `ML-DSA-87` inside CMVP #5314 boundary | Receipt & DSSE SLSA v1.0 signing adapter (`ml-dsa 0.1.3`) | CKODEX Security Architecture Board | Zeroized 32-byte seed, domain-separated context strings, FIPS 204 conformance | `2027-09-30T00:00:00Z` | CMVP-validated `ML-DSA-87` in AWS-LC FIPS successor certificate |
+| `POAM-2026-01` (`DER-2026-01`) | Native `ML-DSA-87` X.509 certificate verification in `AWS-LC FIPS 4.3.0` (`CMVP #5596`) / external IdPs | `TransitionalX509` X.509 & OIDC auth only (`trusted-root.json`) | CKODEX Security Architecture Board | `ECDSA-P384-SHA384` / `RSA >= 3072` roots in offline FIPS 140-3 L3 HSM; `ML-DSA-87` dual-signed receipts; `TLS 1.3 + MLKEM1024 / SecP384r1MLKEM1024` KEX | `2027-12-31T00:00:00Z` | Next `AWS-LC FIPS` / OpenSSL 3.5+ native ML-DSA-87 X.509 OID GA release |
+| `POAM-2026-02` | `ML-DSA-87` inside `AWS-LC FIPS 4.3.0` (`CMVP #5596`) boundary | Receipt & DSSE SLSA v1.0 signing adapter (`ml-dsa 0.1.3`) | CKODEX Security Architecture Board | Zeroized 32-byte seed, domain-separated context strings, FIPS 204 conformance | `2027-09-30T00:00:00Z` | CMVP-validated `ML-DSA-87` in AWS-LC FIPS successor certificate |
 | `POAM-2026-03` | OpenSSL FIPS provider in Zig container images | `libdagger-zig` / `dagger-lb-zig` `-Dfips=true` runtime | CKODEX Security Architecture Board | Primary TLS termination runs on `dagger-lb-rs` (`--features fips`); Zig fails closed if provider absent | `2027-03-31T00:00:00Z` | Enclave image ships verified `openssl.cnf` FIPS provider |
 | `POAM-2026-04` | Live enclave registry-side `ML-DSA-87` image signature enforcement (`CM-14`) | Operator enclave registry admission hook | CKODEX Security Architecture Board | Offline build/manifest attestation verification via `ckx-verify` and `OciLayoutStore` | `2027-06-30T00:00:00Z` | Registry-side `ML-DSA-87` admission gate deployed and verified |
-| `POAM-2026-05` | Bare-metal Linux GA `v1.0.0` runtime re-qualification | Kata CLH + `ckx-dagger-shim` bare-metal proof | CKODEX Security Architecture Board | Closed 2026-12-31: Tiers 1-4 passed on Ubuntu 24.04.5 LTS (`kernel 7.0.0-44-generic`) against `engine:v1.0.0` (`compliance/assessment/bare-metal-v1.0.0-qualification.json`) | Closed (2026-12-31) | Live bare-metal Linux run against Dagger `v1.0.0` GA completed |
+| `POAM-2026-05` | Bare-metal Linux GA `v1.0.0` runtime re-qualification | Kata CLH + `ckx-dagger-shim` bare-metal proof | CKODEX Security Architecture Board | Closed 2026-12-31: Tiers 1-4 passed on Ubuntu 24.04.5 LTS (`kernel 7.0.0-44-generic`) against `engine:v1.0.0` (`compliance/assessment/bare-metal-v1.0.0-qualification.json`, preserved verbatim) | Closed (2026-12-31) | Live bare-metal Linux run against Dagger `v1.0.0` GA completed |
+| `POAM-2026-06` | `AWS-LC FIPS 4.3.0` (`awslcfips4`) / NIST CMVP `#5596` Security Policy OE & build-flag applicability | Static Linux build flags & algorithm boundary (`aws-lc-fips-sys 0.14.6`) | CKODEX Security Architecture Board | Runtime emits `5596-UNVERIFIED-OE` instead of unconditional CMVP validation; `ML-KEM`/`ML-DSA` tracked outside `4.3.0` `fips.c` | `2027-03-31T00:00:00Z` | Exact `#5596` Security Policy OE and static build-flag equivalence verified |
 
 ---
 
@@ -103,7 +104,8 @@ Every SDK consumes the identical `LIBDAGGER_1.2` C11 ABI (`specs/abi/dagger.h`) 
 | **Formal & Policy Proofs** | Lean 4 (`66/66` theorems), Z3 (`12/12` SMT checks), OPA/Rego (`27/27` policy tests), `buf lint` | `SA-11`, `SC-13`, `CM-7` |
 | **SDK Resilience & Sandbox Containment (`CKX-SBX-001`)** | `ckx-verify sdk-audit` (`57` checks across all 8 SDKs); `RetryPolicy` (`DAGGER_ERR_IO=12` only) + `CircuitBreaker`; `CKX-SBX-001` process containment regression verified on both Rust `1.100.1` and `1.101.0` | `SC-39`, `SI-16`, `CM-7` |
 | **Toolchain Qualification (`CKX-TSC-001` / `ADR-0011`)** | Side-by-side Rust `1.100.1` vs `1.101.0` across 12/12 workspaces (`+0` clippy warning delta), `git-fetch-with-cli = false`, dual-path `trim-paths = "object"` scan, standalone Go stdlib custodian verdict (`QUALIFIED_CANDIDATE`) | `CM-2`, `CM-14`, `SA-11` |
-| **Bare-Metal Linux Runtime Proof (GA `v1.0.0`)** | `POAM-2026-05` closed 2026-12-31: Ubuntu 24.04.5 LTS (`kernel 7.0.0-44-generic`, `x86_64`) live `registry.dagger.io/engine:v1.0.0` with `ckx-oci 0.2.0` via `ckx-dagger-shim` and `AWS-LC FIPS 4.3.0` (CMVP #5314): `runtime/rust` `19/19`, default Dagger-in-Dagger mount denied, `--insecure-root-capabilities` denied, `NoNewPrivs=1`, `Seccomp=2`, `CapEff=0`, `CapBnd=0`, `PR_GET_MDWE=1`, `RWX_MMAP=BLOCKED`, `209/209` Rust FIPS workspace tests, `64/64` `MLKEM1024` mTLS, `64/64` sandbox steps + `8/8` breakout `403`s + `16/16` revoke `403`s, live `v1.0.0` parity (`Rust 18/18`, `Zig 18/18`, `Go 2/2`, `Python 2/2`, `C# 2/2`, `Blood 9/9`), `3/3` `ssdlc-pipeline` FIPS tests, `7` dogfood stage receipts, `101/101` `ML-DSA-87` receipts verified | `AC-6(4)`, `SC-39`, `AU-12` |
+| **Bare-Metal Linux Runtime Proof (GA `v1.0.0`)** | `POAM-2026-05` closed 2026-12-31: Ubuntu 24.04.5 LTS (`kernel 7.0.0-44-generic`, `x86_64`) live `registry.dagger.io/engine:v1.0.0` with `ckx-oci 0.2.0` via `ckx-dagger-shim` and `AWS-LC FIPS 4.3.0` (historical v1.0.0 record printed CMVP #5314 prior to the `awslcfips4` / `#5596` correction tracked by `POAM-2026-06`): `runtime/rust` `19/19`, default Dagger-in-Dagger mount denied, `--insecure-root-capabilities` denied, `NoNewPrivs=1`, `Seccomp=2`, `CapEff=0`, `CapBnd=0`, `PR_GET_MDWE=1`, `RWX_MMAP=BLOCKED`, `209/209` Rust FIPS workspace tests, `64/64` `MLKEM1024` mTLS, `64/64` sandbox steps + `8/8` breakout `403`s + `16/16` revoke `403`s, live `v1.0.0` parity (`Rust 18/18`, `Zig 18/18`, `Go 2/2`, `Python 2/2`, `C# 2/2`, `Blood 9/9`), `3/3` `ssdlc-pipeline` FIPS tests, `7` dogfood stage receipts, `101/101` `ML-DSA-87` receipts verified | `AC-6(4)`, `SC-39`, `AU-12` |
+| **Bare-Metal Linux Runtime Proof (`v1.0.1`)** | Verified 2026-12-31 (`compliance/assessment/bare-metal-v1.0.1-qualification.json`): Ubuntu 24.04.5 LTS (`kernel 7.0.0-44-generic`, `x86_64`) live `registry.dagger.io/engine:v1.0.1` (`ac669653`) with `ckx-oci 0.2.0` via `ckx-dagger-shim` and `AWS-LC FIPS 4.3.0` (`5596-UNVERIFIED-OE`): `runtime/rust` `19/19`, default DinD mount denied, `--insecure-root-capabilities` denied, `NoNewPrivs=1`, `Seccomp=2`, `CapEff=0`, `CapBnd=0`, `PR_GET_MDWE=1`, `RWX_MMAP=BLOCKED`, `2/2` `ML-DSA-87` receipts, `p50=1299.0ms` vs `1384.3ms` for `crun`, `234/234` Rust FIPS workspace tests (7 non-git workspaces, 1 ignored), `libdagger-zig` `38/38` + `-Dfips=true`, 5 service `--self-check`s, live `v1.0.1` parity (`Rust 18/18`, `Zig 18/18`, `Go 2/2`, `Python 2/2`, `C# 2/2`, `Blood 9/9`) | `AC-6(4)`, `SC-39`, `AU-12` |
 
 ---
 
@@ -115,7 +117,7 @@ All core checks execute 100% **offline** with zero external network access:
 # 1. Full normative, formal, crypto, FIPS audit, SLSA L3, OSCAL 1.2.3, zero-debt, lint & 8-SDK suite
 make test-all
 
-# 2. Live FIPS 140-3 (AWS-LC FIPS v3 CMVP #5314) tests across Rust crates/services, C# --require-live-fips, + isolated Zig -Dfips=true
+# 2. Live FIPS 140-3 (AWS-LC FIPS 4.3.0; NIST CMVP #5596 static, OE under audit via POAM-2026-06) tests across Rust crates/services, C# --require-live-fips, + isolated Zig -Dfips=true
 make test-fips
 
 # 3. Build & verify self-contained air-gap assessor evidence bundle (SHA384SUMS)
@@ -155,12 +157,13 @@ cargo run --offline --locked --manifest-path ci/ckx-verify/Cargo.toml -- dmz-sta
 - `compliance/ssp/ckodex-dagger-ssp-oscal.json` (System Security Plan, 22/22 controls mapped)
 - `compliance/assessment/ckodex-assessment-plan-oscal.json` (Assessment Plan)
 - `compliance/assessment/ckodex-assessment-results-oscal.json` (Assessment Results, truthful `not-satisfied` derogations)
-- `compliance/assessment/ckodex-poam-oscal.json` (POA&M, `POAM-2026-01..04` open, `POAM-2026-05` closed)
-- `compliance/assessment/bare-metal-v1.0.0-qualification.json` (2026-12-31 bare-metal Linux GA `v1.0.0` Tiers 1-4 qualification evidence)
+- `compliance/assessment/ckodex-poam-oscal.json` (POA&M, `POAM-2026-01..04` and `POAM-2026-06` open, `POAM-2026-05` closed)
+- `compliance/assessment/bare-metal-v1.0.0-qualification.json` (2026-12-31 bare-metal Linux GA `v1.0.0` Tiers 1-4 qualification evidence, preserved verbatim)
+- `compliance/assessment/bare-metal-v1.0.1-qualification.json` (2026-12-31 bare-metal Linux `v1.0.1` Tiers 1-4 qualification evidence)
 
 Expected terminal signals:
 - `SDK SCHEMA COVERAGE PASSED` (`rust`, `zig`, `swift`, `csharp`, `blood` 100%, `c_abi_header=EXACT`)
-- `FIPS 140-3 AUDIT PASSED` (`rust_crates=9, cmvp=5314, release_fail_closed=true`)
+- `FIPS 140-3 AUDIT PASSED` (`rust_crates=9, module=AWS-LC-FIPS-4.3.0, cmvp_ref=5596 (UNDER_AUDIT_POAM_2026_06), release_fail_closed=true`)
 - `SLSA VERIFICATION AUDIT PASSED` (`dsse_v1=enabled, slsa_v1=enabled, cbom=1.7`)
 - `SBOM-TOOLS AUDIT PASSED` (`cyclonedx=1.7, oscal=1.2.3, standards=cnsa2,pqc,cisa-2026,ntia,ssdf`)
 - `OSCAL 1.2.3 CHECK PASSED` (`documents=7/7, offline_catalog=verified, components=5/5, controls=22/22, dangling_refs=0`)

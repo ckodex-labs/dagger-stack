@@ -32,34 +32,36 @@ fn check_sc01_rust_allow_bypass(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn check_sc02_dagger_gen_go_dropped_inputs(root: &Path) -> Result<(), String> {
-    for mod_name in crate::CI_MODULES {
-        for gen_rel in ["dagger.gen.go", "internal/dagger/dagger.gen.go"] {
-            let p = root.join("ci/modules").join(mod_name).join(gen_rel);
-            let rel = rel_posix(root, &p);
-            if !p.is_file() {
-                return Err(format!("SC-02: missing {rel}"));
-            }
-            let txt = fs::read_to_string(&p).map_err(|e| format!("SC-02: read '{rel}': {e}"))?;
-            for (idx, line) in txt.lines().enumerate() {
-                let t = line.trim();
-                if t.starts_with("//") {
-                    continue;
-                }
-                if t == "_ = src" {
-                    return Err(format!(
-                        "SC-02: {rel} silently drops `src` at line {}",
-                        idx + 1
-                    ));
-                }
-                if line.contains("withMountedCache(") && line.contains("cache:%s") {
-                    return Err(format!(
-                        "SC-02: {rel} passes raw cache key string at line {}",
-                        idx + 1
-                    ));
-                }
-            }
-        }
+fn check_sc02_rust_only_active_ci_and_packaging_guards(root: &Path) -> Result<(), String> {
+    if root.join("ci/modules").exists() {
+        return Err(
+            "SC-02: legacy ci/modules directory must not exist (ADR-0013 Rust-only active CI)"
+                .to_string(),
+        );
+    }
+    let dt_path = root.join("ci/dagger.toml");
+    let dt =
+        fs::read_to_string(&dt_path).map_err(|e| format!("SC-02: read ci/dagger.toml: {e}"))?;
+    if dt.contains("[sdks.go]") {
+        return Err("SC-02: ci/dagger.toml must not reintroduce [sdks.go]".to_string());
+    }
+    if !dt.contains("[pipelines.ssdlc-pipeline]") {
+        return Err("SC-02: ci/dagger.toml must declare [pipelines.ssdlc-pipeline]".to_string());
+    }
+    if !root.join("sdks/go-purego/go.mod").is_file() {
+        return Err(
+            "SC-02: sdks/go-purego/go.mod must remain intact for polyglot SDK compatibility"
+                .to_string(),
+        );
+    }
+    let ec_path = root.join("sdks/csharp/.editorconfig");
+    let ec = fs::read_to_string(&ec_path)
+        .map_err(|e| format!("SC-02: read sdks/csharp/.editorconfig: {e}"))?;
+    if !ec.contains("[**/Generated/Schema.cs]") {
+        return Err(
+            "SC-02: sdks/csharp/.editorconfig must use [**/Generated/Schema.cs] for symlinked temp paths"
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -207,6 +209,8 @@ fn check_sc10_ci_runs_real_tests(root: &Path) -> Result<(), String> {
         .iter()
         .any(|c| c.contains("node sdks/wasm-browser") && c.contains("test_wasm_browser.mjs"));
     let has_go_test = run_cmds.iter().any(|c| c.contains("go test"));
+    let has_fips = run_cmds.iter().any(|c| c.contains("--features fips"));
+    let has_fresh_sdk = run_cmds.iter().any(|c| c.contains("sdk-package"));
     let has_blood_test = run_cmds
         .iter()
         .any(|c| c.contains("make test-blood-sdk") || c.contains("blood test"));
@@ -220,7 +224,13 @@ fn check_sc10_ci_runs_real_tests(root: &Path) -> Result<(), String> {
         return Err("SC-10: workflow steps must execute WASM browser runtime tests".to_string());
     }
     if !has_go_test {
-        return Err("SC-10: workflow steps must execute Go CI module tests".to_string());
+        return Err("SC-10: workflow steps must execute sdks/go-purego go test".to_string());
+    }
+    if !has_fips {
+        return Err("SC-10: workflow steps must execute Linux --features fips tests".to_string());
+    }
+    if !has_fresh_sdk {
+        return Err("SC-10: workflow steps must package and verify SDK tarballs".to_string());
     }
     if !has_blood_test {
         return Err(
@@ -297,7 +307,7 @@ fn check_sc12_positive_controls(root: &Path) -> Result<(), String> {
 /// Runs all promoted anti-trap sanity gates (SC-01..SC-12).
 pub fn run(root: &Path) -> Result<(), String> {
     check_sc01_rust_allow_bypass(root)?;
-    check_sc02_dagger_gen_go_dropped_inputs(root)?;
+    check_sc02_rust_only_active_ci_and_packaging_guards(root)?;
     check_sc04_no_sibling_deps(root)?;
     check_sc05_sdk_assurance_per_sdk(root)?;
     check_sc06_version_parity(root)?;

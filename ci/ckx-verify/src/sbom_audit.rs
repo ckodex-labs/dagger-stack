@@ -337,10 +337,10 @@ pub fn build_platform_cyclonedx_1_7(root: &Path) -> Result<Value, String> {
     let (fips_s256, fips_s384) = hash_required_file(root, "third_party/aws-lc-fips/MANIFEST.json")?;
     components.push(json!({
         "type": "library",
-        "bom-ref": "pkg:aws/aws-lc-fips@v3",
-        "name": "AWS-LC-FIPS-v3",
-        "version": "3.0.0",
-        "purl": "pkg:generic/aws-lc-fips@3.0.0",
+        "bom-ref": "pkg:aws/aws-lc-fips@4.3.0",
+        "name": "AWS-LC-FIPS-4",
+        "version": "4.3.0",
+        "purl": "pkg:generic/aws-lc-fips@4.3.0",
         "supplier": { "name": "Amazon Web Services" },
         "licenses": [{ "expression": "ISC AND (Apache-2.0 OR ISC) AND OpenSSL" }],
         "hashes": [
@@ -349,7 +349,8 @@ pub fn build_platform_cyclonedx_1_7(root: &Path) -> Result<Value, String> {
         ],
         "externalReferences": [{ "type": "vcs", "url": "https://github.com/aws/aws-lc" }],
         "properties": [
-            { "name": "cdx:ckodex:cmvp-certificate", "value": "5314" },
+            { "name": "cdx:ckodex:fips-module", "value": "AWS-LC FIPS 4.3.0" },
+            { "name": "cdx:ckodex:cmvp-certificate", "value": "5596-UNVERIFIED-OE" },
             { "name": "cdx:ckodex:standard", "value": "FIPS-140-3" }
         ]
     }));
@@ -358,7 +359,7 @@ pub fn build_platform_cyclonedx_1_7(root: &Path) -> Result<Value, String> {
         .iter()
         .map(|(n, _, _, _)| format!("pkg:ckodex/{n}@{version}"))
         .collect();
-    root_deps.push("pkg:aws/aws-lc-fips@v3".to_string());
+    root_deps.push("pkg:aws/aws-lc-fips@4.3.0".to_string());
 
     let lib_adapters = format!("pkg:ckodex/libdagger-adapters@{version}");
     let lib_domain = format!("pkg:ckodex/libdagger-domain@{version}");

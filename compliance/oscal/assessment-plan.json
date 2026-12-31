@@ -3,8 +3,8 @@
     "uuid": "d5df840e-a584-5d81-8f04-3628bb2eb833",
     "metadata": {
       "title": "dagger-stack Assessment Plan",
-      "last-modified": "2026-12-31T06:41:47Z",
-      "version": "1.0.1-rc.1",
+      "last-modified": "2026-12-31T23:11:35Z",
+      "version": "1.0.1-rc.2",
       "oscal-version": "1.2.3",
       "roles": [
         {
@@ -152,11 +152,11 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "62965db2212f2be491a7ee64ccf4223e15090fec92d77f227841e1f4f80e4125c56340a2e904f9d3a82dc794139ae4cc"
+                  "value": "c69f40052e832c1b45abfb0f6f24f6bfc1e6293d676aaf1cd59c4d6dc16624674cfd5bbb95dc28401b400358137abcd8"
                 },
                 {
                   "algorithm": "SHA-256",
-                  "value": "fbb137967498c8fbceb3648d561e50e5aff777a1a266c00a319f8767a331ea68"
+                  "value": "88c4ab090201112d596b88c639209ccef4e0e8405f3d4faf131c19d207b2be8f"
                 }
               ]
             }

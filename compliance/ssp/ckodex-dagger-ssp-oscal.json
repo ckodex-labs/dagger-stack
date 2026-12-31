@@ -4,7 +4,7 @@
     "metadata": {
       "title": "ckodex-dagger-platform System Security Plan (FedRAMP High / CNSA 2.0)",
       "last-modified": "2026-12-31T06:41:29Z",
-      "version": "1.0.1-rc.1",
+      "version": "1.0.1-rc.2",
       "oscal-version": "1.2.3",
       "roles": [
         {
@@ -125,7 +125,7 @@
           "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d002",
           "type": "software",
           "title": "Zone Z2 FIPS Client Core (libdagger-rs & libdagger-zig)",
-          "description": "AWS-LC FIPS v3 (#5314) C11 ABI core, CNSA 2.0 TLS 1.3, ML-DSA-87 receipts, DSSE SLSA L3 verifier.",
+          "description": "AWS-LC FIPS 4.3.0 (CMVP #5596 static, OE applicability under audit via POAM-2026-06) C11 ABI core, CNSA 2.0 TLS 1.3, ML-DSA-87 receipts, DSSE SLSA L3 verifier.",
           "status": {
             "state": "operational"
           }
@@ -386,7 +386,7 @@
               "implementation-status": {
                 "state": "partial"
               },
-              "description": "Live AWS-LC FIPS v3 (CMVP #5314) verified via --features fips and ckx-verify fips-audit; ML-DSA-87 CMVP inclusion and Zig/OpenSSL FIPS container provider tracked under POAM-2026-02 and POAM-2026-03.",
+              "description": "Live AWS-LC FIPS 4.3.0 (CMVP #5596 static, OE applicability under audit via POAM-2026-06) verified via --features fips and ckx-verify fips-audit; ML-DSA-87 CMVP inclusion and Zig/OpenSSL FIPS container provider tracked under POAM-2026-02 and POAM-2026-03.",
               "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c1001"
             }
           ]

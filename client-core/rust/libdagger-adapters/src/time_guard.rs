@@ -2,7 +2,7 @@
 //! CNSA 2.0 Sovereign Strict cryptographic adapter for `libdagger_domain::time_guard`.
 //!
 //! Uses FIPS 204 `ML-DSA-87` (domain-separated contexts `<= 255` B, SHA-384 pinned
-//! `trusted-root.json`) and FIPS 140-3 CMVP #5314 `aws_lc_rs::hmac` (`HMAC-SHA384`,
+//! `trusted-root.json`) and AWS-LC FIPS 4.3.0 (NIST CMVP #5596 static, OE applicability under audit) `aws_lc_rs::hmac` (`HMAC-SHA384`,
 //! constant-time verification).
 
 use aws_lc_rs::hmac::{HMAC_SHA384, Key, sign as hmac_sign, verify as hmac_verify};

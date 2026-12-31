@@ -3262,6 +3262,7 @@ pub fn render_csharp_sdk_module(json_str: &str) -> Result<String, CodegenError> 
 // Zero direct network or cryptography code exists here: executes strictly through `DaggerClient`.
 
 #nullable enable
+#pragma warning disable CA1707, CA1716, CA1720
 
 using System;
 using System.Collections.Generic;

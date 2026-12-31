@@ -1144,17 +1144,9 @@ pub fn parity_sync(
         "engine_config_top_keys": up_keys,
     });
 
-    let old_mod_tomls: Vec<(std::path::PathBuf, String)> = crate::CI_MODULES
-        .iter()
-        .map(|mod_name| {
-            let p = root
-                .join("ci/modules")
-                .join(mod_name)
-                .join("dagger-module.toml");
-            let raw = fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
-            Ok((p, raw))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let dagger_toml_path = root.join("ci/dagger.toml");
+    let old_dagger_toml = fs::read_to_string(&dagger_toml_path)
+        .map_err(|e| format!("read {}: {e}", dagger_toml_path.display()))?;
     let engine_ver_re =
         Regex::new(r#"(?m)^engineVersion\s*=\s*"[^"]*""#).map_err(|e| format!("regex: {e}"))?;
 
@@ -1163,37 +1155,9 @@ pub fn parity_sync(
         let prov_out = serde_json::to_string_pretty(&new_prov).map_err(|e| e.to_string())? + "\n";
         fs::write(&prov_path, &prov_out).map_err(|e| format!("write new provenance: {e}"))?;
         let new_ev_line = format!("engineVersion = \"{tag}\"");
-        for (p, raw) in &old_mod_tomls {
-            let updated = engine_ver_re.replace(raw, new_ev_line.as_str());
-            fs::write(p, updated.as_ref()).map_err(|e| format!("update {}: {e}", p.display()))?;
-        }
-        // Regenerate all 6 Go CI module bindings with the new provenance stamp before formal checks.
-        for mod_name in crate::CI_MODULES {
-            let out_dir = format!("ci/modules/{mod_name}");
-            let mut gen_args = vec!["run"];
-            if crate::cargo_offline_enabled() {
-                gen_args.push("--offline");
-            }
-            gen_args.extend([
-                "--locked",
-                "--quiet",
-                "--manifest-path",
-                "client-core/codegen/dagger-cabi-gen/Cargo.toml",
-                "--",
-                "--emit-go-module",
-                &new_schema_rel,
-                "--module",
-                mod_name,
-                "--out-dir",
-                &out_dir,
-                "--provenance",
-                "specs/upstream/UPSTREAM_PROVENANCE.json",
-            ]);
-            run_cmd_checked("cargo", &gen_args, root, &[])?;
-            let gen_a = format!("{out_dir}/dagger.gen.go");
-            let gen_b = format!("{out_dir}/internal/dagger/dagger.gen.go");
-            run_cmd_checked("gofmt", &["-w", &gen_a, &gen_b], root, &[])?;
-        }
+        let updated_toml = engine_ver_re.replace_all(&old_dagger_toml, new_ev_line.as_str());
+        fs::write(&dagger_toml_path, updated_toml.as_ref())
+            .map_err(|e| format!("update {}: {e}", dagger_toml_path.display()))?;
         run_cmd_checked(
             "make",
             &[
@@ -1238,9 +1202,7 @@ pub fn parity_sync(
     if let Err(err) = apply_res {
         let _ = fs::write(&prov_path, &prov_raw);
         let _ = fs::write(&manifest_path, &old_manifest_raw);
-        for (p, raw) in &old_mod_tomls {
-            let _ = fs::write(p, raw);
-        }
+        let _ = fs::write(&dagger_toml_path, &old_dagger_toml);
         if !existed && new_schema_rel != old_schema_rel {
             let _ = fs::remove_file(&new_schema_path);
         }

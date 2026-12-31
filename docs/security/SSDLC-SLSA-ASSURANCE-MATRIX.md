@@ -1,7 +1,7 @@
 # SSDLC, SLSA, NIST SSDF & OWASP 2025 Assurance Matrix
 
-**Platform:** `ckodex-dagger-platform` (`v1.0.1-rc.1`)  
-**Assurance Profile:** CNSA 2.0 Sovereign Strict / FIPS 140-3 CMVP #5314 / OSCAL `1.2.3` / CycloneDX `1.7`  
+**Platform:** `ckodex-dagger-platform` (`v1.0.1-rc.2`)  
+**Assurance Profile:** CNSA 2.0 Sovereign Strict / AWS-LC FIPS 4.3.0 (CMVP #5596 OE under audit) / OSCAL `1.2.3` / CycloneDX `1.7`  
 **Primary Gate:** `make publish-audit` & `make release-gates`
 
 This document maps the repository's concrete controls, files, and offline verification gates across the full SSDLC and SLSA spectrum. Open residual risks remain truthfully open until remediated.
@@ -40,7 +40,7 @@ This document maps the repository's concrete controls, files, and offline verifi
 
 - **OSCAL `1.2.3`:** Complete 7-document offline suite (`catalog`, `component-definition`, `profile`, `ssp`, `assessment-plan`, `assessment-results`, `plan-of-action-and-milestones`) verified by `ckx-verify oscal-check`.
 - **CycloneDX `1.7` + CBOM:** Generated deterministically and validated offline by `sbom-tools` (`cnsa2,pqc,cisa-2026,ntia,ssdf`).
-- **CNSA 2.0 + FIPS 140-3:** Zero active 256-bit ECC, zero TLS 1.2, `ML-KEM-1024`, `ML-DSA-87`, `AES-256-GCM`, `SHA-384`, `HMAC-SHA384`. Note: `aws-lc-fips-sys 0.14.6` compiles AWS-LC `4.3.0`; NIST CMVP #5314 validates AWS-LC FIPS `v3.1` on static Linux operating environments (not macOS development builds).
+- **CNSA 2.0 + FIPS 140-3:** Zero active 256-bit ECC, zero TLS 1.2, `ML-KEM-1024`, `ML-DSA-87`, `AES-256-GCM`, `SHA-384`, `HMAC-SHA384`. Note: `aws-lc-fips-sys 0.14.6` compiles `awslcfips4` `4.3.0` (NIST CMVP `#5596` static / `#5595` dynamic, NOT `#5314` AWS-LC 3). Exact Security Policy Operating Environment and static build-flag applicability remain under audit via `POAM-2026-06`; runtime builds emit `5596-UNVERIFIED-OE` rather than asserting validated CMVP compliance on unverified builds. `ML-KEM` and `ML-DSA` are not listed in `4.3.0`'s `fips.c` `kApprovedAlgorithms`.
 - **Time-Tampering & Replay Protection:** `libdagger-domain::time_guard` (`UtcTimestamp`, `ClockGuard`, bounded canonical `RCv1` `ReplayCache`) and `libdagger-adapters::time_guard` (`Cnsa2TimestampVerifier` with `ML-DSA-87` + constant-time `HMAC-SHA384`, authenticated snapshot round-tripping), wired live into `ckodex-gate --self-check` and `make dogfood-ci` (`TIME-TAMPER-*` drills).
 - **Datetime Hygiene:** `jiff 1.1` mandatory across Rust workspaces; `cargo-deny` runs with zero advisory exceptions (`ignore = []`) and permanently bans `chrono`, `chrono-tz`, `time-tz`, and `temporal`.
 - **Zero-Secret & Zero-Leak Hygiene:** `gitleaks` hook and `publish-audit` scan enforcing zero committed secrets and zero personal workstation paths.
@@ -55,3 +55,4 @@ This document maps the repository's concrete controls, files, and offline verifi
 | **`POAM-2026-03`** | Configured OpenSSL FIPS provider rollout in Zig enclave container images | `2027-03-31` | Open |
 | **`POAM-2026-04`** | Live enclave registry-side `ML-DSA-87` image signature enforcement (`CM-14`) | `2027-06-30` | Open |
 | **`POAM-2026-05`** | Bare-metal Linux runtime re-qualification against official Dagger `v1.0.0` GA ([evidence](../../compliance/assessment/bare-metal-v1.0.0-qualification.json)) | 2026-12-31 | Closed |
+| **`POAM-2026-06`** | AWS-LC FIPS `4.3.0` / NIST CMVP `#5596` Security Policy OE, static build-flag, and algorithm-boundary applicability audit | `2027-03-31` | Open |

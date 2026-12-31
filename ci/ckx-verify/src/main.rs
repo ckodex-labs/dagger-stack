@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use ckx_verify::{
     cnsa2_audit, default_repo_root, dmz_stage, evidence_bundle, fips_audit, formal, json_check,
     manifests, module_catalog, module_package, oscal, publish_audit, sanity_gates, sbom_audit,
-    schema, sdk_assurance, slsa, zero_debt,
+    schema, sdk_assurance, signing, slsa, zero_debt,
 };
 use serde_json::Value;
 
@@ -72,6 +72,52 @@ fn read_json(path: &Path) -> Result<Value, String> {
     serde_json::from_str(&raw).map_err(|e| format!("parse '{}': {e}", path.display()))
 }
 
+fn parse_signing_options(p: &ParsedArgs) -> Result<signing::SigningOptions, String> {
+    let require_clean_tree = p.has("--require-clean-tree");
+    let vault = p.val("--sign-transparency-vault");
+    let kc = p.val("--sign-transparency-keychain");
+    let seed = p.val("--sign-transparency-seed-file");
+    let pub_key = p.val("--sign-pub-key");
+    let count =
+        usize::from(vault.is_some()) + usize::from(kc.is_some()) + usize::from(seed.is_some());
+    if count > 1 {
+        return Err("specify at most one of --sign-transparency-vault, --sign-transparency-keychain, or --sign-transparency-seed-file".to_string());
+    }
+    let signer = if count == 1 {
+        let Some(pk) = pub_key else {
+            return Err("durable transparency signing requires --sign-pub-key <file>".to_string());
+        };
+        let source = if let Some(name) = vault {
+            signing::TransparencyKeySource::Vault(name.to_string())
+        } else if let Some(svc) = kc {
+            signing::TransparencyKeySource::KeychainSeed(svc.to_string())
+        } else if let Some(sf) = seed {
+            signing::TransparencyKeySource::SeedFile(PathBuf::from(sf))
+        } else {
+            unreachable!()
+        };
+        signing::ReleaseSigner::TransparencyExternal {
+            source,
+            pub_key_path: PathBuf::from(pk),
+        }
+    } else if pub_key.is_some() {
+        return Err("--sign-pub-key requires a --sign-transparency-* source".to_string());
+    } else {
+        signing::ReleaseSigner::Ephemeral
+    };
+    Ok(signing::SigningOptions {
+        require_clean_tree,
+        signer,
+    })
+}
+
+fn parse_verify_options(p: &ParsedArgs) -> signing::VerifyOptions {
+    signing::VerifyOptions {
+        require_clean_tree: p.has("--require-clean-tree"),
+        trusted_pub_key: p.val("--trusted-pub-key").map(PathBuf::from),
+    }
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else {
@@ -117,17 +163,29 @@ fn run() -> Result<(), String> {
         "module-package" => {
             let p = ParsedArgs::parse(
                 rest,
-                &["--source-only"],
-                &["--repo-root", "--out", "--verify"],
+                &["--source-only", "--require-clean-tree"],
+                &[
+                    "--repo-root",
+                    "--out",
+                    "--verify",
+                    "--sign-pub-key",
+                    "--sign-transparency-vault",
+                    "--sign-transparency-keychain",
+                    "--sign-transparency-seed-file",
+                    "--trusted-pub-key",
+                ],
             )?;
             if let Some(out_d) = p.val("--out") {
-                module_package::build_module_package(
+                let opts = parse_signing_options(&p)?;
+                module_package::build_module_package_with_options(
                     &p.repo_root(),
                     &PathBuf::from(out_d),
                     p.has("--source-only"),
+                    &opts,
                 )
             } else if let Some(ver_d) = p.val("--verify") {
-                module_package::verify_module_package(&PathBuf::from(ver_d))
+                let opts = parse_verify_options(&p);
+                module_package::verify_module_package_with_options(&PathBuf::from(ver_d), &opts)
             } else {
                 Err(
                     "module-package requires --out <dir> [--source-only] or --verify <dir>"
@@ -136,11 +194,30 @@ fn run() -> Result<(), String> {
             }
         }
         "evidence-bundle" => {
-            let p = ParsedArgs::parse(rest, &[], &["--repo-root", "--out", "--verify"])?;
+            let p = ParsedArgs::parse(
+                rest,
+                &["--require-clean-tree"],
+                &[
+                    "--repo-root",
+                    "--out",
+                    "--verify",
+                    "--sign-pub-key",
+                    "--sign-transparency-vault",
+                    "--sign-transparency-keychain",
+                    "--sign-transparency-seed-file",
+                    "--trusted-pub-key",
+                ],
+            )?;
             if let Some(out_d) = p.val("--out") {
-                evidence_bundle::build_bundle(&p.repo_root(), &PathBuf::from(out_d))
+                let opts = parse_signing_options(&p)?;
+                evidence_bundle::build_bundle_with_options(
+                    &p.repo_root(),
+                    &PathBuf::from(out_d),
+                    &opts,
+                )
             } else if let Some(ver_d) = p.val("--verify") {
-                evidence_bundle::verify_bundle(&PathBuf::from(ver_d))
+                let opts = parse_verify_options(&p);
+                evidence_bundle::verify_bundle_with_options(&PathBuf::from(ver_d), &opts)
             } else {
                 Err("evidence-bundle requires --out <dir> or --verify <dir>".to_string())
             }
@@ -164,11 +241,30 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         "sdk-package" => {
-            let p = ParsedArgs::parse(rest, &[], &["--repo-root", "--out", "--verify"])?;
+            let p = ParsedArgs::parse(
+                rest,
+                &["--require-clean-tree"],
+                &[
+                    "--repo-root",
+                    "--out",
+                    "--verify",
+                    "--sign-pub-key",
+                    "--sign-transparency-vault",
+                    "--sign-transparency-keychain",
+                    "--sign-transparency-seed-file",
+                    "--trusted-pub-key",
+                ],
+            )?;
             if let Some(out_d) = p.val("--out") {
-                sdk_assurance::package_sdks(&p.repo_root(), &PathBuf::from(out_d))
+                let opts = parse_signing_options(&p)?;
+                sdk_assurance::package_sdks_with_options(
+                    &p.repo_root(),
+                    &PathBuf::from(out_d),
+                    &opts,
+                )
             } else if let Some(ver_d) = p.val("--verify") {
-                sdk_assurance::verify_package(&PathBuf::from(ver_d))
+                let opts = parse_verify_options(&p);
+                sdk_assurance::verify_package_with_options(&PathBuf::from(ver_d), &opts)
             } else {
                 Err("sdk-package requires --out <dir> or --verify <dir>".to_string())
             }

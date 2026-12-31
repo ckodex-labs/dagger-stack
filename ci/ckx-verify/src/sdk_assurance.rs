@@ -5,9 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use libdagger_adapters::{MlDsa87Signer, OFFLINE_BUNDLE_CONTEXT, SignedOfflineBundle};
 use serde_json::{Value, json};
 
+use crate::signing::{SigningOptions, VerifyOptions};
 use crate::{
     SKIP_DIRS, git_commit_and_clean, parse_sha384sums, read_release_version, rel_posix, sha256_hex,
     sha384_hex, strip_rust_cfg_test_blocks, strip_zig_test_blocks, walk_files,
@@ -551,12 +551,26 @@ fn compute_sdk_bundle_root(entries: &[(&str, &str)]) -> String {
     sha384_hex(canonical.as_bytes())
 }
 
-/// Package all 7 SDKs + C ABI headers into deterministic `.tar.gz` archives with
+/// Package all 8 SDKs + C ABI headers into deterministic `.tar.gz` archives with
 /// `SDK_RELEASE_MANIFEST.json`, `ML-DSA-87` signature, `trusted-root.json`, and `SHA384SUMS`.
 pub fn package_sdks(root: &Path, out_dir: &Path) -> Result<(), String> {
+    package_sdks_with_options(root, out_dir, &SigningOptions::default())
+}
+
+pub fn package_sdks_with_options(
+    root: &Path,
+    out_dir: &Path,
+    opts: &SigningOptions,
+) -> Result<(), String> {
     let version = read_release_version(root)?;
     let epoch = source_date_epoch(root);
     let (git_commit, git_tree_clean) = git_commit_and_clean(root)?;
+    if opts.require_clean_tree && !git_tree_clean {
+        return Err(
+            "refusing to build SDK package with dirty git working tree (--require-clean-tree)"
+                .to_string(),
+        );
+    }
 
     if out_dir.exists() {
         fs::remove_dir_all(out_dir).map_err(|e| format!("clean '{}': {e}", out_dir.display()))?;
@@ -647,6 +661,19 @@ pub fn package_sdks(root: &Path, out_dir: &Path) -> Result<(), String> {
                     &rel,
                 )?;
                 let rewritten = stage_dir.join("build.zig.zon");
+                fs::write(&rewritten, txt)
+                    .map_err(|e| format!("write '{}': {e}", rewritten.display()))?;
+                src_for_tar = rewritten;
+            } else if spec.name == "zig" && rel == "build.zig" {
+                let raw =
+                    fs::read_to_string(&f).map_err(|e| format!("read '{}': {e}", f.display()))?;
+                let txt = replace_required(
+                    &raw,
+                    "../../specs/conformance/airgap-fixtures/",
+                    "fixtures/",
+                    &rel,
+                )?;
+                let rewritten = stage_dir.join("build.zig");
                 fs::write(&rewritten, txt)
                     .map_err(|e| format!("write '{}': {e}", rewritten.display()))?;
                 src_for_tar = rewritten;
@@ -786,12 +813,16 @@ pub fn package_sdks(root: &Path, out_dir: &Path) -> Result<(), String> {
         .collect();
     let bundle_root_sha384 = compute_sdk_bundle_root(&root_refs);
 
-    let manifest = json!({
+    let mut manifest = json!({
         "schema": MANIFEST_SCHEMA,
         "release_version": version,
         "source_date_epoch": epoch,
         "git_commit": git_commit,
         "git_tree_clean": git_tree_clean,
+        "signature_mode": match opts.signer {
+            crate::signing::ReleaseSigner::Ephemeral => "local-ephemeral",
+            crate::signing::ReleaseSigner::TransparencyExternal { .. } => "durable-transparency-mldsa87",
+        },
         "cnsa2_posture": {
             "profile": "CNSA-2.0-STRICT",
             "signature_algorithm": "ML-DSA-87",
@@ -807,49 +838,31 @@ pub fn package_sdks(root: &Path, out_dir: &Path) -> Result<(), String> {
         "bundle_root_sha384": bundle_root_sha384,
         "sdks": sdk_records,
     });
+    if let crate::signing::ReleaseSigner::TransparencyExternal { pub_key_path, .. } = &opts.signer {
+        let pk_raw = crate::signing::load_mldsa87_pubkey(pub_key_path)?;
+        manifest["signer_pubkey_sha384"] = Value::String(sha384_hex(&pk_raw));
+        manifest["signer_key_id"] =
+            Value::String(crate::signing::transparency_key_id(pub_key_path)?);
+    }
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| format!("serialize manifest: {e}"))?;
     let manifest_path = out_dir.join("SDK_RELEASE_MANIFEST.json");
     fs::write(&manifest_path, &manifest_bytes)
         .map_err(|e| format!("write '{}': {e}", manifest_path.display()))?;
 
-    let signer =
-        MlDsa87Signer::generate_random().map_err(|e| format!("ML-DSA-87 keygen failed: {e}"))?;
-    let manifest_sha256 = sha256_hex(&manifest_bytes);
+    let sig_arts = crate::signing::sign_manifest_bundle(
+        "spiffe://ckodex.internal/ci/signer/sdk-release",
+        "registry.internal.corp/sdks/release-bundle",
+        &manifest_bytes,
+        &opts.signer,
+    )?;
     let manifest_sha384 = sha384_hex(&manifest_bytes);
-    let artifact_ref =
-        format!("registry.internal.corp/sdks/release-bundle@sha256:{manifest_sha256}");
-    let sign_msg = format!("{artifact_ref}|{manifest_sha384}");
-    let sig_bytes = signer
-        .sign_with_context(sign_msg.as_bytes(), OFFLINE_BUNDLE_CONTEXT)
-        .map_err(|e| format!("sign SDK release manifest: {e}"))?;
-    let sig_bundle = SignedOfflineBundle {
-        artifact_digest_ref: artifact_ref,
-        algorithm: "ML-DSA-87".to_string(),
-        payload_sha384: manifest_sha384.clone(),
-        verifying_key_hex: signer.verifying_key_hex(),
-        signature_hex: hex::encode(sig_bytes),
-    };
-    let sig_json =
-        serde_json::to_vec_pretty(&sig_bundle).map_err(|e| format!("serialize sig: {e}"))?;
+    let sig_json = serde_json::to_vec_pretty(&sig_arts.sig_bundle)
+        .map_err(|e| format!("serialize sig: {e}"))?;
     fs::write(out_dir.join("SDK_RELEASE_MANIFEST.sig.json"), &sig_json)
         .map_err(|e| format!("write SDK_RELEASE_MANIFEST.sig.json: {e}"))?;
-
-    let pk_raw =
-        hex::decode(signer.verifying_key_hex()).map_err(|e| format!("decode signer vk: {e}"))?;
-    let pk_sha384 = sha384_hex(&pk_raw);
-    let root_doc = json!({
-        "offlineOnly": true,
-        "tufRequired": false,
-        "tlogs": [{ "baseUrl": "https://rekor.internal.corp", "hashAlgorithm": "SHA2_384" }],
-        "trustedSigners": [{
-            "id": "spiffe://ckodex.internal/ci/signer/sdk-release",
-            "algorithm": "ML-DSA-87",
-            "verifyingKeySha384": pk_sha384
-        }]
-    });
-    let root_bytes =
-        serde_json::to_vec_pretty(&root_doc).map_err(|e| format!("serialize trusted-root: {e}"))?;
+    let root_bytes = serde_json::to_vec_pretty(&sig_arts.trusted_root)
+        .map_err(|e| format!("serialize trusted-root: {e}"))?;
     fs::write(out_dir.join("trusted-root.json"), &root_bytes)
         .map_err(|e| format!("write trusted-root.json: {e}"))?;
 
@@ -880,6 +893,10 @@ pub fn package_sdks(root: &Path, out_dir: &Path) -> Result<(), String> {
 /// Independently verify every archive digest, `SHA384SUMS`, manifest root digest,
 /// and `ML-DSA-87` signature against `trusted-root.json`.
 pub fn verify_package(pkg_dir: &Path) -> Result<(), String> {
+    verify_package_with_options(pkg_dir, &VerifyOptions::default())
+}
+
+pub fn verify_package_with_options(pkg_dir: &Path, opts: &VerifyOptions) -> Result<(), String> {
     let manifest_bytes = fs::read(pkg_dir.join("SDK_RELEASE_MANIFEST.json"))
         .map_err(|e| format!("read SDK_RELEASE_MANIFEST.json: {e}"))?;
     let manifest: Value = serde_json::from_slice(&manifest_bytes)
@@ -887,6 +904,12 @@ pub fn verify_package(pkg_dir: &Path) -> Result<(), String> {
 
     if manifest["schema"].as_str() != Some(MANIFEST_SCHEMA) {
         return Err("unexpected SDK_RELEASE_MANIFEST.json schema".to_string());
+    }
+    if opts.require_clean_tree && manifest["git_tree_clean"].as_bool() != Some(true) {
+        return Err(
+            "SDK_RELEASE_MANIFEST.json git_tree_clean is not true (--require-clean-tree)"
+                .to_string(),
+        );
     }
     let git_commit = manifest["git_commit"].as_str().unwrap_or("");
     if git_commit.len() != 40
@@ -959,7 +982,10 @@ pub fn verify_package(pkg_dir: &Path) -> Result<(), String> {
             }
         }
         for member in &members {
-            if !(member.ends_with("/Cargo.toml") || member.ends_with("/build.zig.zon")) {
+            if !(member.ends_with("/Cargo.toml")
+                || member.ends_with("/build.zig.zon")
+                || member == "zig/build.zig")
+            {
                 continue;
             }
             let cat_out = Command::new("tar")
@@ -974,6 +1000,13 @@ pub fn verify_package(pkg_dir: &Path) -> Result<(), String> {
                 ));
             }
             let text = String::from_utf8_lossy(&cat_out.stdout);
+            if member == "zig/build.zig"
+                && (text.contains("../../specs/") || text.contains("b.path(\".."))
+            {
+                return Err(format!(
+                    "archive '{archive}' manifest '{member}' contains escaping parent path"
+                ));
+            }
             for line in text.lines() {
                 if let Some(pos) = line.find("path = \"../") {
                     let after = &line[pos + "path = \"".len()..];
@@ -1015,8 +1048,13 @@ pub fn verify_package(pkg_dir: &Path) -> Result<(), String> {
     let manifest_sha384 = sha384_hex(&manifest_bytes);
     let expected_ref =
         format!("registry.internal.corp/sdks/release-bundle@sha256:{manifest_sha256}");
-    libdagger_adapters::verify_offline_bundle_and_root(&expected_ref, &sig_bytes, &root_bytes)
-        .map_err(|e| format!("SDK manifest ML-DSA-87 signature verification failed: {e}"))?;
+    crate::signing::verify_manifest_signature(
+        &expected_ref,
+        &sig_bytes,
+        &root_bytes,
+        opts.trusted_pub_key.as_deref(),
+    )
+    .map_err(|e| format!("SDK manifest {e}"))?;
 
     expected_sums.insert("SDK_RELEASE_MANIFEST.json".to_string(), manifest_sha384);
     expected_sums.insert(

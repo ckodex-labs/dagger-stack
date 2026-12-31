@@ -152,23 +152,23 @@ func main() {
 		}
 	}
 
-	// 3. ci/modules/rust-ci/main.go hermetic env controls & lockstep preservation.
-	rustCiPath := filepath.Join(root, "ci/modules/rust-ci/main.go")
+	// 3. ci/ssdlc-pipeline/src/lib.rs hermetic env controls & lockstep preservation (ADR-0013).
+	rustCiPath := filepath.Join(root, "ci/ssdlc-pipeline/src/lib.rs")
 	rustCi, err := os.ReadFile(rustCiPath)
 	if err != nil {
-		add("RUSTCI-001", "FAIL", fmt.Sprintf("read rust-ci/main.go: %v", err))
+		add("RUSTCI-001", "FAIL", fmt.Sprintf("read ci/ssdlc-pipeline/src/lib.rs: %v", err))
 	} else {
 		text := string(rustCi)
 		required := []string{
-			`WithEnvVariable("CARGO_NET_OFFLINE", "true")`,
-			`WithEnvVariable("CARGO_NET_GIT_FETCH_WITH_CLI", "false")`,
-			`WithEnvVariable("GIT_CONFIG_NOSYSTEM", "1")`,
-			`WithEnvVariable("GIT_CONFIG_GLOBAL", "/dev/null")`,
-			`WithEnvVariable("GIT_TERMINAL_PROMPT", "0")`,
-			`WithEnvVariable("GIT_ASKPASS", "/bin/false")`,
-			`WithEnvVariable("SSH_AUTH_SOCK", "")`,
-			`WithEnvVariable("CARGO_PROFILE_RELEASE_TRIM_PATHS", "object")`,
-			`func (m *RustCi) QualifyToolchain(`,
+			`("CARGO_NET_OFFLINE", "true")`,
+			`("CARGO_NET_GIT_FETCH_WITH_CLI", "false")`,
+			`("GIT_CONFIG_NOSYSTEM", "1")`,
+			`("GIT_CONFIG_GLOBAL", "/dev/null")`,
+			`("GIT_TERMINAL_PROMPT", "0")`,
+			`("GIT_ASKPASS", "/bin/false")`,
+			`("SSH_AUTH_SOCK", "")`,
+			`("CARGO_PROFILE_RELEASE_TRIM_PATHS", "object")`,
+			`fn qualify_toolchain_spec(`,
 			`rust-hardened:1.100-bookworm@sha256:8c98557c192e5af26f32fc971516ebec17d9cf3e8ccfe7db3683ca34db8e1756`,
 		}
 		var missing []string
@@ -178,7 +178,7 @@ func main() {
 			}
 		}
 		if len(missing) == 0 {
-			add("RUSTCI-001", "PASS", "all hermetic Git/Cargo env vars, QualifyToolchain, and lockstepped toolchainImage default present")
+			add("RUSTCI-001", "PASS", "all hermetic Git/Cargo env vars, qualify_toolchain_spec, and lockstepped toolchainImage default present in ci/ssdlc-pipeline")
 		} else {
 			add("RUSTCI-001", "FAIL", fmt.Sprintf("missing rust-ci controls: %s", strings.Join(missing, ", ")))
 		}

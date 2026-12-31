@@ -1,6 +1,6 @@
 # ckodex-dagger-platform
 
-> **Maturity Status:** `v1.0.1-rc.1`, **Pre-GA Release Candidate** (not yet GA-authorized).
+> **Maturity Status:** `v1.0.1-rc.2`, **Pre-GA Release Candidate** (not yet GA-authorized).
 > Production Rust baseline is pinned to **`1.100.1`** (`rust-toolchain.toml`), Go to **`1.27`**, and upstream Dagger to official **`v1.0.1`** (`161` types / `1058` fields).
 
 Trust-zone partitioned monorepo for air-gapped, high-compliance Dagger `v1.0.1` execution (`libdagger` C ABI in Rust & Zig, self-contained `ckx-oci-contract` + `ckx-zygote`, L7 session-affine `dagger-lb-rs` / `dagger-lb-zig`, and Kata/Cloud Hypervisor GitOps).
@@ -18,7 +18,7 @@ flowchart LR
     Z1["Z1: runtime/rust/\nckx-oci-contract\nckx-zygote"]
     Z2["Z2: client-core/\nlibdagger-domain/adapters/ffi\nlibdagger-zig · dagger-cabi-gen"]
     Z3["Z3: sdks/ & services/\n8 Polyglot SDKs · ckodex-gate\ndagger-lb-{rs,zig} · cas-proxy · sandbox"]
-    Z4["Z4: ci/, deploy/, compliance/\nckx-verify · 6 Go CI Modules\nKata/SPIRE GitOps · OSCAL 1.2.3"]
+    Z4["Z4: ci/, deploy/, compliance/\nckx-verify · Rust CI (ADR-0013)\nKata/SPIRE GitOps · OSCAL 1.2.3"]
 
     Z1 --> Z0
     Z2 --> Z0
@@ -36,7 +36,7 @@ flowchart LR
 | **Z1** | `runtime/rust/` | Standalone `ckx-oci-contract` + `ckx-zygote` UDS hardening compiler & FSM | `Z0` |
 | **Z2** | `client-core/` | `libdagger-domain`, `libdagger-adapters` (FIPS, SPIFFE, OIDC, `ML-DSA-87`), `libdagger-ffi`, `libdagger-zig`, `dagger-cabi-gen` | `Z0` |
 | **Z3** | `sdks/`, `services/` | 8 polyglot SDKs + `dagger-lb-{rs,zig}`, `ckodex-gate`, `cas-proxy`, `agent-sandbox`, `ckx-dagger` | `Z0`, `Z2` |
-| **Z4** | `ci/`, `deploy/`, `compliance/`, `docs/` | `ckx-verify` (`SC-01..SC-12`), 6 Go CI modules, containers (`1.0.1-rc.1`), OSCAL `1.2.3`, ADRs | `Z0`–`Z3` |
+| **Z4** | `ci/`, `deploy/`, `compliance/`, `docs/` | `ckx-verify` (`SC-01..SC-12`), Rust SDK-only CI (`ci/ssdlc-pipeline`, `ADR-0013`), containers (`1.0.1-rc.2`), OSCAL `1.2.3`, ADRs | `Z0`–`Z3` |
 
 ## Cryptographic Posture (CNSA 2.0 + FIPS 140-3)
 
@@ -44,7 +44,7 @@ flowchart LR
 - **Key Exchange:** `MLKEM1024` (FIPS 203) or transitional hybrid `SecP384r1MLKEM1024`.
 - **Signatures & Receipts:** `ML-DSA-87` (FIPS 204, zeroized seed, domain-separated context) + RFC 9162 SHA-384 Merkle flight recorders. Transitional X.509/OIDC derogation (`DER-2026-01`, expiry `2027-12-31`) permits `ECDSA-P384-SHA384` (`ES384`) or `RSA >= 3072` (`RS384`/`RS512`/`PS384`/`PS512`) paired with `MLKEM1024`/`SecP384r1MLKEM1024`.
 - **Active Ban & Lockfile Note:** Zero active `Ed25519`, `ECDSA-P256`/`secp256r1`, `X25519`/`Curve25519`, `X25519MLKEM768`, `ring`, `x-wing`, or `libseccomp-sys` edges across `cargo tree --locked --edges all --target all`. Cargo retains `rustls-webpki`'s unactivated optional `ring` entry in `Cargo.lock` with zero compiled edges (see [SECURITY.md](SECURITY.md)).
-- **Release Signing Public Key:** [keys/ckodex-release.pub](keys/ckodex-release.pub) & [keys/ckodex-release-allowed-signers](keys/ckodex-release-allowed-signers) (`ecdsa-sha2-nistp384`, fingerprint `SHA256:9UJjg6JAPTjkbvrGIGvOsXkgLbtxG0FgDa2a2SJX4dE`).
+- **Release Signing Public Keys:** [keys/ckodex-release.pub](keys/ckodex-release.pub) and [keys/ckodex-release-allowed-signers](keys/ckodex-release-allowed-signers) (`ecdsa-sha2-nistp384`, fingerprint `SHA256:9UJjg6JAPTjkbvrGIGvOsXkgLbtxG0FgDa2a2SJX4dE`) for `SHA384SUMS.sig`, and [keys/ckodex-release-mldsa87.pub](keys/ckodex-release-mldsa87.pub) (`ML-DSA-87`, 2592 raw bytes) for signed release manifests.
 - **SLSA Source Level Honesty:** Target is `SLSA_SOURCE_LEVEL_3`; current GitHub single-maintainer bootstrap posture is honestly reported as **`SLSA_SOURCE_LEVEL_2_BOOTSTRAP`** (`two_party_review_enforced_on_github: false`). Local CLI attestations are labeled `LOCAL_DEV_ATTESTATION` (`ephemeral_local_key: true`).
 
 ## Quickstart (Clean-Room Friendly)
@@ -66,13 +66,13 @@ make lint
 # 4. Complete Z0-Z4 test suite (runtime/rust, client-core, all 8 SDKs, all services, C11 harness)
 make test-all
 
-# 5. Live FIPS 140-3 (AWS-LC FIPS v3 CMVP #5314) tests
+# 5. Live FIPS 140-3 (AWS-LC FIPS 4.3.0; CMVP #5596 static, OE applicability under audit via POAM-2026-06) tests
 make test-fips
 
 # 6. Deterministic self-contained SDK tarballs (LICENSE, NOTICE, bundled local deps)
 make sdk-package
 
-# 7. Live upstream Dagger v1.0.0 parity tests (requires Docker)
+# 7. Live upstream Dagger v1.0.1 parity tests (requires Docker)
 make parity-live
 
 # 8. Strict disconnected air-gap vendor staging & zero-cache proof

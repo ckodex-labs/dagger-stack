@@ -37,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ckx-cas-proxy
-          image: registry.internal.corp/ckodex/ckx-cas-proxy:1.0.1-rc.1@sha256:d781af0b42dc4c446047d8fd9fc5655a05473cadfdd16e7cb81e9503f88c3e84
+          image: registry.internal.corp/ckodex/ckx-cas-proxy:1.0.1-rc.2@sha256:d781af0b42dc4c446047d8fd9fc5655a05473cadfdd16e7cb81e9503f88c3e84
           args:
             - "--listen"
             - "0.0.0.0:8444"
@@ -98,7 +98,7 @@ spec:
               mountPath: /run/spire/svid
               readOnly: true
         - name: ckodex-gate
-          image: registry.internal.corp/ckodex/ckodex-gate:1.0.1-rc.1@sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646
+          image: registry.internal.corp/ckodex/ckodex-gate:1.0.1-rc.2@sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646
           args:
             - "--listen"
             - "127.0.0.1:9090"
