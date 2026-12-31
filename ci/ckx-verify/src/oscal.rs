@@ -396,8 +396,10 @@ pub fn run(root: &Path) -> Result<(), String> {
         "POAM-2026-02",
         "POAM-2026-03",
         "POAM-2026-04",
-        "POAM-2026-05",
     ];
+    const CLOSED_QUALIFICATION_ID: &str = "POAM-2026-05";
+    const CLOSED_QUALIFICATION_HREF: &str =
+        "../../compliance/assessment/bare-metal-v1.0.0-qualification.json";
     let ar_dir = root
         .join("compliance/assessment/ckodex-assessment-results-oscal.json")
         .parent()
@@ -407,6 +409,7 @@ pub fn run(root: &Path) -> Result<(), String> {
         .canonicalize()
         .map_err(|e| format!("canonicalize repo root: {e}"))?;
     let mut ar_verified_resources = BTreeSet::new();
+    let mut ar_has_pinned_qualification = false;
     for res_entry in ar["back-matter"]["resources"]
         .as_array()
         .into_iter()
@@ -479,11 +482,20 @@ pub fn run(root: &Path) -> Result<(), String> {
                     "assessment-results evidence SHA-384 mismatch for '{rel_href}' (rlinks[{idx}]): expected {expected_sha384}, got {actual_sha384}"
                 ));
             }
+            if rel_href == CLOSED_QUALIFICATION_HREF {
+                ar_has_pinned_qualification = true;
+            }
         }
+    }
+    if !ar_has_pinned_qualification {
+        return Err(format!(
+            "assessment-results back-matter missing SHA-384-pinned '{CLOSED_QUALIFICATION_HREF}' for closed {CLOSED_QUALIFICATION_ID}"
+        ));
     }
 
     let mut has_not_satisfied_sc13 = false;
     let mut ar_open_risk_titles: Vec<String> = Vec::new();
+    let mut ar_closed_poam05 = false;
     let mut all_ar_obs_uuids: BTreeSet<&str> = BTreeSet::new();
     let mut all_ar_risk_uuids: BTreeSet<&str> = BTreeSet::new();
     let mut ar_findings_by_target: std::collections::BTreeMap<
@@ -587,6 +599,10 @@ pub fn run(root: &Path) -> Result<(), String> {
                 if !title.is_empty() {
                     ar_open_risk_titles.push(title.to_string());
                 }
+            } else if r["status"].as_str() == Some("closed")
+                && title_matches_id(r["title"].as_str().unwrap_or(""), CLOSED_QUALIFICATION_ID)
+            {
+                ar_closed_poam05 = true;
             }
         }
         for f in res["findings"].as_array().into_iter().flatten() {
@@ -727,6 +743,11 @@ pub fn run(root: &Path) -> Result<(), String> {
             ));
         }
     }
+    if !ar_closed_poam05 {
+        return Err(format!(
+            "assessment-results must record '{CLOSED_QUALIFICATION_ID}' with status='closed'"
+        ));
+    }
 
     // 4. POA&M: enforce OSCAL 1.2.3 model (no poam-items[].milestones), open risks & remediations
     let mut p_obs: BTreeSet<&str> = BTreeSet::new();
@@ -750,6 +771,7 @@ pub fn run(root: &Path) -> Result<(), String> {
     let mut p_open_risk_titles: Vec<String> = Vec::new();
     let mut p_open_risk_titles_by_uuid: std::collections::BTreeMap<&str, &str> =
         std::collections::BTreeMap::new();
+    let mut p_closed_poam05 = false;
     let mut p_risks: BTreeSet<&str> = BTreeSet::new();
     let poam_risks = poam["risks"]
         .as_array()
@@ -772,6 +794,10 @@ pub fn run(root: &Path) -> Result<(), String> {
             if !t.is_empty() {
                 p_open_risk_titles.push(t.to_string());
             }
+        } else if r["status"].as_str() == Some("closed")
+            && title_matches_id(r["title"].as_str().unwrap_or(""), CLOSED_QUALIFICATION_ID)
+        {
+            p_closed_poam05 = true;
         }
     }
     for r in poam_risks {
@@ -809,6 +835,11 @@ pub fn run(root: &Path) -> Result<(), String> {
         {
             return Err(format!("POA&M missing open risk entry for '{req_id}'"));
         }
+    }
+    if !p_closed_poam05 {
+        return Err(format!(
+            "POA&M must record '{CLOSED_QUALIFICATION_ID}' with status='closed'"
+        ));
     }
     let risk_id_re = Regex::new(r"\b(?:POAM|DER)-\d{4}-\d{2}\b").map_err(|e| e.to_string())?;
     for title in &ar_open_risk_titles {
@@ -1841,6 +1872,57 @@ mod tests {
         let err = run(&base).unwrap_err();
         assert!(
             err.contains("related-observations entry missing valid string observation-uuid"),
+            "{err}"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn oscal_enforces_closed_poam_2026_05_and_pinned_bare_metal_evidence() {
+        let base = crate::unique_temp_dir("ckx-oscal-poam05-closed");
+        let _ = fs::remove_dir_all(&base);
+        copy_compliance(&base);
+        run(&base).unwrap();
+
+        // Reopening POAM-2026-05 in POA&M must fail
+        let poam_p = base.join("compliance/assessment/ckodex-poam-oscal.json");
+        let orig_poam = fs::read_to_string(&poam_p).unwrap();
+        let mut p_open: Value = serde_json::from_str(&orig_poam).unwrap();
+        for r in p_open["plan-of-action-and-milestones"]["risks"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if r["title"].as_str().unwrap_or("").contains("POAM-2026-05") {
+                r["status"] = serde_json::json!("open");
+            }
+        }
+        fs::write(&poam_p, serde_json::to_vec(&p_open).unwrap()).unwrap();
+        let err = run(&base).unwrap_err();
+        assert!(err.contains("POAM-2026-05"), "{err}");
+        fs::write(&poam_p, &orig_poam).unwrap();
+
+        // Dropping bare-metal-v1.0.0-qualification.json from back-matter must fail
+        let ar_p = base.join("compliance/assessment/ckodex-assessment-results-oscal.json");
+        let orig_ar = fs::read_to_string(&ar_p).unwrap();
+        let mut ar_no_qual: Value = serde_json::from_str(&orig_ar).unwrap();
+        ar_no_qual["assessment-results"]["back-matter"]["resources"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|res| {
+                !res["rlinks"].as_array().is_some_and(|rs| {
+                    rs.iter().any(|r| {
+                        r["href"]
+                            .as_str()
+                            .unwrap_or("")
+                            .contains("bare-metal-v1.0.0-qualification.json")
+                    })
+                })
+            });
+        fs::write(&ar_p, serde_json::to_vec(&ar_no_qual).unwrap()).unwrap();
+        let err = run(&base).unwrap_err();
+        assert!(
+            err.contains("bare-metal-v1.0.0-qualification.json"),
             "{err}"
         );
 

@@ -3,7 +3,7 @@
     "uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6bf001",
     "metadata": {
       "title": "ckodex-dagger-platform Security Assessment Plan (FedRAMP High / CNSA 2.0 / SLSA L3)",
-      "last-modified": "2026-12-26T22:00:00-05:00",
+      "last-modified": "2026-12-31T05:53:00Z",
       "version": "1.0.0-rc.2",
       "oscal-version": "1.2.3"
     },
@@ -33,7 +33,7 @@
         {
           "uuid": "ae5d3d97-5c7f-4f64-94ea-3fb0be6ba004",
           "title": "Bare-Metal Linux MicroVM & Runtime Isolation Stress Suite",
-          "description": "Execute Tiers 1-4 on linux-dev verifying live engine:v1.0.0 with ckx-dagger-shim, CapEff=0, NoNewPrivs=1, Seccomp=2, Dagger-in-Dagger blocking, and breakout quarantine (historical 2026-12-22 RC1 baseline executed on v1.0.0-beta.32; v1.0.0 GA bare-metal Linux re-qualification tracked under POAM-2026-05).",
+          "description": "Executed Tiers 1-4 on Ubuntu 24.04.5 LTS (kernel 7.0.0-44-generic, x86_64) verifying live engine:v1.0.0 with ckx-dagger-shim, CapEff=0, CapBnd=0, NoNewPrivs=1, Seccomp=2, PR_GET_MDWE=1, RWX_MMAP=BLOCKED, Dagger-in-Dagger blocking, breakout quarantine, and ML-DSA-87 receipts (POAM-2026-05 closed 2026-12-31).",
           "props": [{ "name": "method", "value": "TEST" }]
         }
       ]

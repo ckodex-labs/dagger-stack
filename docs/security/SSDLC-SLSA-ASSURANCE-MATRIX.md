@@ -54,4 +54,4 @@ This document maps the repository's concrete controls, files, and offline verifi
 | **`POAM-2026-02`** | Migration of `ML-DSA-87` signer backend to CMVP-validated AWS-LC FIPS provider once GA | `2027-09-30` | Open |
 | **`POAM-2026-03`** | Configured OpenSSL FIPS provider rollout in Zig enclave container images | `2027-03-31` | Open |
 | **`POAM-2026-04`** | Live enclave registry-side `ML-DSA-87` image signature enforcement (`CM-14`) | `2027-06-30` | Open |
-| **`POAM-2026-05`** | Bare-metal Linux runtime re-qualification against official Dagger `v1.0.0` GA (historical RC1 proof ran on `v1.0.0-beta.32`) | Pre-GA | Open |
+| **`POAM-2026-05`** | Bare-metal Linux runtime re-qualification against official Dagger `v1.0.0` GA ([evidence](../../compliance/assessment/bare-metal-v1.0.0-qualification.json)) | 2026-12-31 | Closed |

@@ -1,0 +1,104 @@
+{
+  "schema": "ckodex.qualification.bare-metal-linux.v1",
+  "poam_id": "POAM-2026-05",
+  "status": "closed",
+  "collected_at": "2026-12-31T05:53:00Z",
+  "source_commit": "61cb7f68c8e0ca4edff68b85ff20d0ef324c5498",
+  "release_version": "1.0.0-rc.2",
+  "environment": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64",
+    "rust_toolchain": "1.100.1",
+    "zig_toolchain": "0.16.0 (libdagger-zig; dagger-lb-zig verified on 0.17.1 in CI)",
+    "openssl": "4.1.1",
+    "blood_toolchain": "0.0.27",
+    "dagger_cli_version": "v1.0.0",
+    "dagger_cli_commit": "fdc58037",
+    "dagger_cli_archive_sha256": "c904337c5b2bb118dfbb56531a36e927bc32310211a13550c2c23bcb2de7db9d",
+    "dagger_engine_image": "registry.dagger.io/engine:v1.0.0",
+    "dagger_engine_index_digest": "sha256:9d95178c4495e08fa68a55cab610ff35a855cca13a19c3a77f3628c2ceb96da9",
+    "dagger_engine_amd64_digest": "sha256:f8f7e1094cb4e02098da818c889883cca8e2f7b5b03f52d9d2a9e08ca9cdbb91",
+    "oci_runtime": "ckx-oci 0.2.0 via ckx-dagger-shim",
+    "fips_module": "AWS-LC FIPS 4.3.0",
+    "fips_cmvp_certificate": "5314",
+    "fips_version": 4,
+    "fips_post_verified": true
+  },
+  "tiers": {
+    "tier_1_runtime_containment": {
+      "status": "pass",
+      "runtime_rust_tests": "19/19",
+      "custody_isolation": "pass",
+      "dagger_in_dagger_default_mount_denied": true,
+      "dagger_in_dagger_denial_reason": "forbidden host mount source '/usr/local/bin/dagger'",
+      "functional_pipeline_disable_dind": "pass",
+      "in_container_probe_ckx_oci": {
+        "NoNewPrivs": 1,
+        "Seccomp": 2,
+        "CapEff": "0000000000000000",
+        "CapBnd": "0000000000000000",
+        "PR_GET_MDWE": 1,
+        "RWX_MMAP": "BLOCKED(Permission denied)"
+      },
+      "in_container_probe_vanilla_crun": {
+        "NoNewPrivs": 0,
+        "Seccomp": 2,
+        "CapEff": "00000000a80425fb",
+        "CapBnd": "00000000a80425fb",
+        "PR_GET_MDWE": 0,
+        "RWX_MMAP": "ALLOWED"
+      },
+      "insecure_root_capabilities_denied": true,
+      "ledger_mldsa87_receipts_verified": "6/6",
+      "obs_wal_records_verified": "2/2",
+      "ledger_merkle_root_sha384": "9dcc5c5053105c3f4f5d1ab03cf0dfa21077c19570a3649a46493fe8b2021189e6f10223b711da1c862f6805916680bf",
+      "obs_wal_merkle_root_sha384": "2d82c3f5d366167a94997df02032b720f1d59c2c433f56d55362c67a796ac1dc4a11afd0dfe429c4882e87737b685064",
+      "uncached_step_latency_ms": {
+        "samples": 5,
+        "ckx_oci": { "min": 1214.4, "p50": 1489.6, "max": 1722.5 },
+        "crun": { "min": 1163.6, "p50": 1314.7, "max": 1928.1 }
+      }
+    },
+    "tier_2_fips_mtls_proxy_stress": {
+      "status": "pass",
+      "rust_fips_workspace_tests_passed": 209,
+      "rust_fips_workspace_tests_failed": 0,
+      "libdagger_zig_tests": "38/38",
+      "libdagger_zig_fips_build": "pass",
+      "concurrent_mlkem1024_mtls_requests": "64/64",
+      "tls_protocol": "TLSv1.3",
+      "cipher_suite": "TLS_AES_256_GCM_SHA384",
+      "key_exchange": "MLKEM1024",
+      "upstream_engine_version": "v1.0.0+fdc58037"
+    },
+    "tier_3_sandbox_breakout_and_revocation": {
+      "status": "pass",
+      "authorized_sandbox_steps": "64/64",
+      "breakout_attempts_quarantined_403": "8/8",
+      "post_revocation_calls_denied_403": "16/16",
+      "mldsa87_receipts_verified": "88/88",
+      "key_exchange": "MLKEM1024"
+    },
+    "tier_4_live_parity_and_dogfood_release": {
+      "status": "pass",
+      "live_upstream_rust": "18/18",
+      "live_upstream_zig": "18/18",
+      "go_purego_live": "2/2",
+      "python_cffi_live": "2/2",
+      "csharp_dotnet_live": "2/2",
+      "blood_sdk_parity": "9/9",
+      "ssdlc_pipeline_fips_tests": "3/3",
+      "ssdlc_pipeline_dogfood_stage_receipts": 7,
+      "ssdlc_pipeline_dogfood_merkle_root_sha384": "a509fe9b7f58100ff2a0914ed4fc735a71f56d1e832ec0d8a597851c89c918692d66168cd415258945efbf89b4b46369",
+      "sbom_tools_version": "0.5.0"
+    }
+  },
+  "totals": {
+    "mldsa87_receipts_verified": "101/101"
+  },
+  "notes": [
+    "Historical 2026-12-22 v1.0.0-beta.32 bare-metal baseline is superseded by this v1.0.0 GA qualification.",
+    "POAM-2026-01 (DER-2026-01), POAM-2026-02, POAM-2026-03, and POAM-2026-04 remain truthfully open."
+  ]
+}
