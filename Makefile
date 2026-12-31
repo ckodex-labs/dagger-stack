@@ -215,26 +215,26 @@ parity-live:
 	$(MAKE) -C specs/conformance/cabi-harness live-upstream-rust live-upstream-zig
 	DO_NOT_TRACK=1 EXPECTED_DAGGER_VERSION="$(PINNED_TAG)" .cache/dagger-$(PINNED_TAG)/dagger api with-session ./specs/conformance/cabi-harness/live-upstream-rust
 	DO_NOT_TRACK=1 EXPECTED_DAGGER_VERSION="$(PINNED_TAG)" .cache/dagger-$(PINNED_TAG)/dagger api with-session ./specs/conformance/cabi-harness/live-upstream-zig
-	DO_NOT_TRACK=1 .cache/dagger-$(PINNED_TAG)/dagger api with-session sh -c 'cd sdks/go-purego && $(GO_PROXY_ENV) CGO_ENABLED=0 GOWORK=off go test -v -run TestLiveDaggerEngine ./...'
-	DO_NOT_TRACK=1 .cache/dagger-$(PINNED_TAG)/dagger api with-session sh -c 'cd sdks/swift && swift test --filter testLiveDaggerEngine'
-	DO_NOT_TRACK=1 .cache/dagger-$(PINNED_TAG)/dagger api with-session dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release -- --live
-	DO_NOT_TRACK=1 .cache/dagger-$(PINNED_TAG)/dagger api with-session node sdks/wasm-browser/web/test_wasm_browser.mjs --live
+	DO_NOT_TRACK=1 EXPECTED_DAGGER_VERSION="$(PINNED_TAG)" .cache/dagger-$(PINNED_TAG)/dagger api with-session sh -c 'cd sdks/go-purego && $(GO_PROXY_ENV) CGO_ENABLED=0 GOWORK=off go test -v -run TestLiveDaggerEngine ./...'
+	DO_NOT_TRACK=1 EXPECTED_DAGGER_VERSION="$(PINNED_TAG)" .cache/dagger-$(PINNED_TAG)/dagger api with-session sh -c 'cd sdks/swift && swift test --filter testLiveDaggerEngine'
+	DO_NOT_TRACK=1 EXPECTED_DAGGER_VERSION="$(PINNED_TAG)" .cache/dagger-$(PINNED_TAG)/dagger api with-session dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release -- --live
+	DO_NOT_TRACK=1 EXPECTED_DAGGER_VERSION="$(PINNED_TAG)" .cache/dagger-$(PINNED_TAG)/dagger api with-session node sdks/wasm-browser/web/test_wasm_browser.mjs --live
 
 parity-live-python:
 	$(eval PINNED_TAG := $(shell jq -r .upstream_tag specs/upstream/UPSTREAM_PROVENANCE.json))
 	@test -n "$(PINNED_TAG)" && test "$(PINNED_TAG)" != "null" || { echo "ERROR: invalid or empty PINNED_TAG in specs/upstream/UPSTREAM_PROVENANCE.json" >&2; exit 1; }
 	@test -x ".cache/dagger-$(PINNED_TAG)/dagger" || { echo "ERROR: missing executable .cache/dagger-$(PINNED_TAG)/dagger" >&2; exit 1; }
-	DO_NOT_TRACK=1 .cache/dagger-$(PINNED_TAG)/dagger api with-session python3 sdks/python-cffi/test_universal_cabi.py --live
+	DO_NOT_TRACK=1 EXPECTED_DAGGER_VERSION="$(PINNED_TAG)" .cache/dagger-$(PINNED_TAG)/dagger api with-session python3 sdks/python-cffi/test_universal_cabi.py --live
 
 parity-live-csharp:
 	$(eval PINNED_TAG := $(shell jq -r .upstream_tag specs/upstream/UPSTREAM_PROVENANCE.json))
 	@test -n "$(PINNED_TAG)" && test "$(PINNED_TAG)" != "null" || { echo "ERROR: invalid or empty PINNED_TAG in specs/upstream/UPSTREAM_PROVENANCE.json" >&2; exit 1; }
 	@test -x ".cache/dagger-$(PINNED_TAG)/dagger" || { echo "ERROR: missing executable .cache/dagger-$(PINNED_TAG)/dagger" >&2; exit 1; }
-	DO_NOT_TRACK=1 .cache/dagger-$(PINNED_TAG)/dagger api with-session dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release -- --live
+	DO_NOT_TRACK=1 EXPECTED_DAGGER_VERSION="$(PINNED_TAG)" .cache/dagger-$(PINNED_TAG)/dagger api with-session dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release -- --live
 
 parity-sync:
-	@if [ -z "$(TAG)" ]; then echo "Usage: make parity-sync TAG=v1.0.0-..."; exit 2; fi
-	$(CKX_VERIFY) parity-sync --apply --tag "$(TAG)"
+	@if [ -z "$(TAG)" ]; then echo "Usage: make parity-sync TAG=v1.0.* [ALLOW_BREAKING=1]"; exit 2; fi
+	$(CKX_VERIFY) parity-sync --apply --tag "$(TAG)" $(if $(filter 1,$(ALLOW_BREAKING)),--allow-breaking,)
 
 release-dogfood:
 	$(eval PINNED_TAG := $(shell jq -r .upstream_tag specs/upstream/UPSTREAM_PROVENANCE.json))

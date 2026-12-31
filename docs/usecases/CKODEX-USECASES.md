@@ -1,6 +1,6 @@
 # CKODEX Production Use Cases (`dagger-stack`)
 
-Five production-accurate deployment and governance scenarios grounded in actual `dagger-stack` crates, services, policies, C11 ABI symbols (`LIBDAGGER_1.1`), and verification gates.
+Five production-accurate deployment and governance scenarios grounded in actual `dagger-stack` crates, services, policies, C11 ABI symbols (`LIBDAGGER_1.2`), and verification gates.
 
 ---
 
@@ -41,7 +41,7 @@ cargo run --offline --locked --manifest-path services/ckodex-gate/Cargo.toml -- 
 cargo run --offline --locked --manifest-path services/ckx-dagger/Cargo.toml -- doctor
 
 # 4. Build hardened non-root (65532:65532) container image
-docker build -f deploy/Dockerfile.ckx-services --build-arg CARGO_FEATURES=fips --target ckx-dagger -t ckx-dagger:1.0.0-rc.2-fips .
+docker build -f deploy/Dockerfile.ckx-services --build-arg CARGO_FEATURES=fips --target ckx-dagger -t ckx-dagger:1.0.1-rc.1-fips .
 ```
 
 ### Expected Evidence Receipts
@@ -59,7 +59,7 @@ docker build -f deploy/Dockerfile.ckx-services --build-arg CARGO_FEATURES=fips -
 
 ```mermaid
 flowchart TD
-    RS["sdks/rust/dagger-client"] --> ABI["LIBDAGGER_1.1 C11 ABI (32 exports)"]
+    RS["sdks/rust/dagger-client"] --> ABI["LIBDAGGER_1.2 C11 ABI (34 exports)"]
     GO["sdks/go-purego (purego, CGO_ENABLED=0)"] --> ABI
     CS["sdks/csharp (SafeHandle, zero NuGet)"] --> ABI
     SW["sdks/swift (Swift 6, NSLock)"] --> ABI
@@ -172,7 +172,7 @@ flowchart LR
 # 1. Run self-hosting SSDLC release pipeline + C#, Swift 6, and WASM cross-verification
 make release-dogfood
 
-# 2. Package and verify all 7 SDKs offline
+# 2. Package and verify all 8 SDKs offline
 make sdk-package
 
 # 3. Run standalone WASM browser/Node verification tests

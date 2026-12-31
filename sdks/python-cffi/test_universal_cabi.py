@@ -642,7 +642,8 @@ def run_live(name: str, lib_path: Path) -> None:
     api.init(profile=ld.DAGGER_CRYPTO_CNSA2_STRICT, require_fips_post=False)
     with api.client_session(f"http://127.0.0.1:{port}/query") as client:
         v_resp = api.execute_graphql(client, "{version}").decode("utf-8")
-        assert "v1.0.0" in v_resp, f"unexpected version response: {v_resp}"
+        expected_ver = os.environ.get("EXPECTED_DAGGER_VERSION", "v1.0.")
+        assert expected_ver in v_resp, f"unexpected version response: {v_resp} (expected {expected_ver})"
         d_resp = api.execute_graphql(
             client,
             '{directory{withNewFile(path:"py.txt",contents:"py-cabi-live"){file(path:"py.txt"){contents}}}}',

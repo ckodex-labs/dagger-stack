@@ -9,8 +9,8 @@
     "specs/policy/leased_scope.rego": "8698429d423570b7bf27482358ba30479d2696b7df9c6a889b37a95141cfbd2e748c168c3d0ff5ad21140abb47f91cdf",
     "specs/policy/supply_chain.rego": "2dcf3bcdf89f9ad9da16c5972b02a4513a5ec1db1fb2efd737ed9670f1ecf5f92214f64bca5042b65fe33f2de415f085",
     "specs/policy/zone_boundaries.rego": "e4d8280706fd5be955650dbbc61d3d2ba9c8ea0fa064780fb719764c90639bc6823358a17c455f5a0575c6130cb7b3ca",
-    "specs/upstream/UPSTREAM_PROVENANCE.json": "051934b90941a55e55ac7c245d428162b8952f396454097f6907f324ccdb490773594643fce22c530851e4ce9ea6fd00",
-    "specs/upstream/dagger-v1.0.0-introspection.json": "9b9fd5b83ba4f3e3529a7f29cb96573f4508eb76561f36e83264ea7651d508678247d02c810a244cca7c2a3d7599a86e"
+    "specs/upstream/UPSTREAM_PROVENANCE.json": "0b31e9cd3579dc34eea1a28287ad3dbf4c730a283416a4e0aaffee224989711eeb088bdeff25d196c1f49f924f6364ac",
+    "specs/upstream/dagger-v1.0.1-introspection.json": "49481b40492bc8ae7784730e379e65fd58b323544cadada8506d340b9b9daef2d5ab87c1ebf3ac78e548655bb66897d6"
   },
   "hash_algorithm": "SHA-384",
   "schema": "ckodex.formal.spec-manifest.v1"

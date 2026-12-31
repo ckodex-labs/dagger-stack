@@ -35,7 +35,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: dagger-engine
-          image: registry.internal.corp/dagger/engine-fips:v1.0.0@sha256:ac2122a679df84de06ab841a92a4255580e6b1262538a8b684b3087b4c483ee3
+          image: registry.internal.corp/dagger/engine-fips:v1.0.1@sha256:ac2122a679df84de06ab841a92a4255580e6b1262538a8b684b3087b4c483ee3
           args:
             - "--addr"
             - "tls://0.0.0.0:1234"

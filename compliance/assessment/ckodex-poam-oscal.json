@@ -3,8 +3,8 @@
     "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8da001",
     "metadata": {
       "title": "ckodex-dagger-platform Plan of Action and Milestones (POA&M)",
-      "last-modified": "2026-12-31T05:53:00Z",
-      "version": "1.0.0-rc.2",
+      "last-modified": "2026-12-31T06:41:29Z",
+      "version": "1.0.1-rc.1",
       "oscal-version": "1.2.3"
     },
     "import-ssp": {
@@ -15,21 +15,30 @@
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001",
         "title": "AWS-LC FIPS #5314 Verified + Transitional X.509 Derogation Recorded",
         "description": "Live FIPS 140-3 POST verified on Rust crates via --features fips; open items track native ML-DSA-87 X.509 OIDs, ML-DSA-87 CMVP inclusion, and OpenSSL FIPS provider activation for Zig containers.",
-        "methods": ["EXAMINE", "TEST"],
+        "methods": [
+          "EXAMINE",
+          "TEST"
+        ],
         "collected": "2026-12-23T18:45:00-05:00"
       },
       {
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1002",
         "title": "RC2 Remediation Review: Registry CM-14 Enforcement & GA v1.0.0 Bare-Metal Re-Qualification",
         "description": "Tracked open items POAM-2026-04 (live enclave registry-side ML-DSA-87 image signature enforcement for cm-14) and POAM-2026-05 (GA v1.0.0 bare-metal Linux re-qualification refreshing the historical 2026-12-22 v1.0.0-beta.32 baseline).",
-        "methods": ["EXAMINE", "TEST"],
+        "methods": [
+          "EXAMINE",
+          "TEST"
+        ],
         "collected": "2026-12-26T22:00:00-05:00"
       },
       {
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1003",
         "title": "POAM-2026-05 Closed: GA v1.0.0 Bare-Metal Linux Tiers 1-4 Qualification Verified",
         "description": "Executed Tiers 1-4 on Ubuntu 24.04.5 LTS (kernel 7.0.0-44-generic, x86_64) against official Dagger v1.0.0 GA (registry.dagger.io/engine:v1.0.0) with ckx-oci 0.2.0 via ckx-dagger-shim and AWS-LC FIPS 4.3.0 (CMVP #5314): runtime/rust 19/19, default Dagger-in-Dagger mount denied, --insecure-root-capabilities denied, NoNewPrivs=1 Seccomp=2 CapEff=0 CapBnd=0 PR_GET_MDWE=1 RWX_MMAP=BLOCKED, 64/64 MLKEM1024 mTLS, 64/64 sandbox steps, 8/8 breakout 403s, 16/16 revoke 403s, 209/209 Rust FIPS workspace tests, 3/3 ssdlc-pipeline FIPS tests, live 8-SDK parity, and 101/101 ML-DSA-87 receipts verified.",
-        "methods": ["EXAMINE", "TEST"],
+        "methods": [
+          "EXAMINE",
+          "TEST"
+        ],
         "collected": "2026-12-31T05:53:00Z"
       }
     ],
@@ -191,29 +200,61 @@
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d3001",
         "title": "POAM-2026-01: Retire DER-2026-01 Transitional X.509 Derogation",
         "description": "Transition all X.509 and OIDC verifier stacks to native ML-DSA-87 OIDs before expiry.",
-        "related-observations": [{ "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001" }],
-        "related-risks": [{ "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2001" }]
+        "related-observations": [
+          {
+            "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001"
+          }
+        ],
+        "related-risks": [
+          {
+            "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2001"
+          }
+        ]
       },
       {
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d3002",
         "title": "POAM-2026-02: Migrate ML-DSA-87 Signer to CMVP-Validated Module",
         "description": "Replace RustCrypto ml-dsa signing backend in libdagger-adapters/src/receipt.rs when CMVP-validated ML-DSA-87 lands in AWS-LC FIPS.",
-        "related-observations": [{ "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001" }],
-        "related-risks": [{ "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2002" }]
+        "related-observations": [
+          {
+            "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001"
+          }
+        ],
+        "related-risks": [
+          {
+            "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2002"
+          }
+        ]
       },
       {
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d3003",
         "title": "POAM-2026-03: Ship Configured OpenSSL FIPS Provider for Zig Targets",
         "description": "Bundle and validate openssl.cnf FIPS provider in enclave container images hosting libdagger-zig / dagger-lb-zig.",
-        "related-observations": [{ "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001" }],
-        "related-risks": [{ "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2003" }]
+        "related-observations": [
+          {
+            "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1001"
+          }
+        ],
+        "related-risks": [
+          {
+            "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2003"
+          }
+        ]
       },
       {
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d3004",
         "title": "POAM-2026-04: Enclave Registry-Side ML-DSA-87 Image Signature Enforcement (CM-14)",
         "description": "Integrate live registry-side ML-DSA-87 image signature enforcement in the operator enclave registry.",
-        "related-observations": [{ "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1002" }],
-        "related-risks": [{ "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2004" }]
+        "related-observations": [
+          {
+            "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1002"
+          }
+        ],
+        "related-risks": [
+          {
+            "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2004"
+          }
+        ]
       }
     ]
   }

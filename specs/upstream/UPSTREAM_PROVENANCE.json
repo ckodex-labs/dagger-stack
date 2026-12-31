@@ -1,5 +1,5 @@
 {
-  "cli_archive_sha256": "6dde9653f8d1427c4a96bdaf9c50df3a1bf09e0058dfa0dc11bcb1cde6314d76",
+  "cli_archive_sha256": "d25ab5b6da6dcf26e8f37734f664c019e84a4eb64239cfc358d32213ccdd1d2f",
   "engine_config_top_keys": [
     "cacheVolumes",
     "gc",
@@ -11,16 +11,16 @@
     "state",
     "telemetry"
   ],
-  "non_builtin_types": 150,
+  "non_builtin_types": 153,
   "public_api_counts": {
-    "enums": 29,
-    "fields": 982,
+    "enums": 30,
+    "fields": 1006,
     "inputs": 5,
-    "objects": 101
+    "objects": 103
   },
   "schema": "ckodex.upstream.provenance.v1",
-  "schema_file": "specs/upstream/dagger-v1.0.0-introspection.json",
-  "schema_sha384": "9b9fd5b83ba4f3e3529a7f29cb96573f4508eb76561f36e83264ea7651d508678247d02c810a244cca7c2a3d7599a86e",
+  "schema_file": "specs/upstream/dagger-v1.0.1-introspection.json",
+  "schema_sha384": "49481b40492bc8ae7784730e379e65fd58b323544cadada8506d340b9b9daef2d5ab87c1ebf3ac78e548655bb66897d6",
   "secret_schemes": [
     "aws+ps",
     "aws+sm",
@@ -34,15 +34,15 @@
     "op",
     "vault"
   ],
-  "total_fields": 1034,
-  "total_types": 158,
+  "total_fields": 1058,
+  "total_types": 161,
   "types_by_kind": {
-    "ENUM": 31,
+    "ENUM": 32,
     "INPUT_OBJECT": 5,
     "INTERFACE": 4,
-    "OBJECT": 109,
+    "OBJECT": 111,
     "SCALAR": 9
   },
-  "upstream_commit": "4392686067f392ae88daab8b8722162fed750a13",
-  "upstream_tag": "v1.0.0"
+  "upstream_commit": "ac669653c462624f8d14a656e209b40791fba451",
+  "upstream_tag": "v1.0.1"
 }

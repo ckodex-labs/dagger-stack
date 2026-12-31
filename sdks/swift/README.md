@@ -6,7 +6,7 @@ Zone `Z3` zero-cryptography Swift 6 binding consuming the universal Zone `Z2` C1
 
 - `Sources/CDaggerABI/` — C11 modulemap and frozen `dagger.h` shim.
 - `Sources/DaggerClient/DaggerClient.swift` — `DaggerLibrary`, `DaggerClient`, `QueryBuilder`, `CancelToken`, `SecretHandle`, and `DaggerScope` (`I1`–`I12`).
-- `Sources/DaggerClient/Schema.swift` — AOT-generated Dagger `v1.0.0` GraphQL schema (`101/101` objects, `29/29` enums, `5/5` inputs, `982/982` fields).
+- `Sources/DaggerClient/Schema.swift` - AOT-generated Dagger `v1.0.1` GraphQL schema (`103/103` objects, `30/30` enums, `5/5` inputs, `1006/1006` fields).
 - `Sources/DaggerClient/Resilience.swift` — `Sendable` `RetryPolicy`, lock-guarded `CircuitBreaker`, `isRetryableStatus(_:)` (retries only `DAGGER_ERR_IO = 12`), and `executeGraphQLResilient(...)`.
 
 ## Memory Safety & Guarantees

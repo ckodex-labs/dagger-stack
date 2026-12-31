@@ -366,7 +366,7 @@ fn handle_kernel_info() -> String {
         "crypto_profile": "CNSA-2.0-STRICT",
         "algorithms": ["ML-DSA-87", "SHA-384", "RFC9162-MERKLE"],
         "rego_engine": "microsoft/regorus-0.15.0",
-        "upstream_dagger_tag": "v1.0.0",
+        "upstream_dagger_tag": "v1.0.1",
         "zero_network_in_wasm": true
     })
     .to_string()
@@ -873,7 +873,7 @@ mod tests {
     fn wasm_kernel_evals_rego_and_fails_closed_on_policy_violations() {
         let info: Value = serde_json::from_str(&dispatch("kernel_info", "{}")).unwrap();
         assert_eq!(info["target"], "wasm32-unknown-unknown");
-        assert_eq!(info["upstream_dagger_tag"], "v1.0.0");
+        assert_eq!(info["upstream_dagger_tag"], "v1.0.1");
 
         let valid_crypto = json!({
             "policy": "crypto",

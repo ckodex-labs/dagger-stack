@@ -17,6 +17,6 @@ This directory defines the Dagger 1.0 workspace (`dagger.toml`, `dagger.lock`) a
 
 In Dagger 1.0, `dagger-module.toml` modules do **not** run SDK codegen at runtime. Before crossing into the air-gapped enclave:
 
-1. In DMZ staging, run `dagger generate` inside `ci/` (or `dagger-cabi-gen --emit-go-module specs/upstream/dagger-v1.0.0-introspection.json --module <name> --provenance specs/upstream/UPSTREAM_PROVENANCE.json --out-dir ci/modules/<name>`) to emit `go.mod`, `dagger.gen.go`, and `internal/dagger/dagger.gen.go` for all six Go-hosted modules (`rust-ci`, `zig-ci`, `build-fips`, `verify-parity`, `release-bundle`, `parity-watch`).
+1. In DMZ staging, run `dagger generate` inside `ci/` (or `dagger-cabi-gen --emit-go-module specs/upstream/dagger-v1.0.1-introspection.json --module <name> --provenance specs/upstream/UPSTREAM_PROVENANCE.json --out-dir ci/modules/<name>`) to emit `go.mod`, `dagger.gen.go`, and `internal/dagger/dagger.gen.go` for all six Go-hosted modules (`rust-ci`, `zig-ci`, `build-fips`, `verify-parity`, `release-bundle`, `parity-watch`).
 2. Commit the generated bindings and updated `ci/dagger.lock` to Git.
 3. Inside the enclave, `dagger check` enforces `check-generated = true` and fails closed on drift or missing bindings.

@@ -39,7 +39,7 @@ func parityCheckArgs() []string {
 	}
 }
 
-// ParityWatch runs in the DMZ staging perimeter to detect upstream Dagger v1.0.0* schema,
+// ParityWatch runs in the DMZ staging perimeter to detect upstream Dagger v1.0.* schema,
 // secret URI scheme, and engine.json configuration drift before crossing the air gap.
 type ParityWatch struct {
 	Source         *dagger.Directory

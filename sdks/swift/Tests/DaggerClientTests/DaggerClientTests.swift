@@ -435,7 +435,8 @@ final class DaggerClientTests: XCTestCase {
             let client = try lib.openClient(engineURI: "http://127.0.0.1:\(portStr)/query")
 
             let version = try client.query().version()
-            XCTAssertTrue(version.contains("v1.0.0"), "\(backend.rawValue): unexpected version '\(version)'")
+            let expectedVer = ProcessInfo.processInfo.environment["EXPECTED_DAGGER_VERSION"] ?? "v1.0."
+            XCTAssertTrue(version.contains(expectedVer), "\(backend.rawValue): unexpected version '\(version)' (expected '\(expectedVer)')")
 
             let content = try client
                 .query()

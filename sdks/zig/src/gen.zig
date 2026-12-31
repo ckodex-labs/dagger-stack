@@ -47,6 +47,13 @@ pub const AgentState = enum {
     FAILED,
 };
 
+pub const ArtifactChangeKind = enum {
+    MODIFIED,
+    ADDED,
+    REMOVED,
+    UNCOMPARABLE,
+};
+
 pub const ArtifactDimensionKind = enum {
     COLLECTION,
     MODULE,
@@ -689,6 +696,90 @@ pub const Artifact = struct {
     }
 };
 
+pub const ArtifactChange = struct {
+    allocator: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    selection: *const Selection,
+    gql: *GraphQLClient,
+
+    pub fn id(self: ArtifactChange) ![]u8 {
+        const cur = try self.selection.select(self.arena, "id");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn artifact(self: ArtifactChange) !Artifact {
+        const cur = try self.selection.select(self.arena, "artifact");
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+
+    pub fn reason(self: ArtifactChange) ![]u8 {
+        const cur = try self.selection.select(self.arena, "reason");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn kind(self: ArtifactChange) !ArtifactChangeKind {
+        const cur = try self.selection.select(self.arena, "kind");
+        return executeEnum(ArtifactChangeKind, self.allocator, cur, self.gql);
+    }
+};
+
+pub const ArtifactChanges = struct {
+    allocator: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    selection: *const Selection,
+    gql: *GraphQLClient,
+
+    pub fn id(self: ArtifactChanges) ![]u8 {
+        const cur = try self.selection.select(self.arena, "id");
+        return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn affected(self: ArtifactChanges) !Artifacts {
+        const cur = try self.selection.select(self.arena, "affected");
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+
+    pub fn removed(self: ArtifactChanges) !Artifacts {
+        const cur = try self.selection.select(self.arena, "removed");
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
+    }
+
+    pub fn affectedCount(self: ArtifactChanges) !i64 {
+        const cur = try self.selection.select(self.arena, "affectedCount");
+        return executeScalarInt(self.allocator, cur, self.gql);
+    }
+
+    pub fn unchangedCount(self: ArtifactChanges) !i64 {
+        const cur = try self.selection.select(self.arena, "unchangedCount");
+        return executeScalarInt(self.allocator, cur, self.gql);
+    }
+
+    pub fn removedCount(self: ArtifactChanges) !i64 {
+        const cur = try self.selection.select(self.arena, "removedCount");
+        return executeScalarInt(self.allocator, cur, self.gql);
+    }
+
+    pub fn items(self: ArtifactChanges) ![]ArtifactChange {
+        const cur = try self.selection.select(self.arena, "items");
+        return executeObjectList(ArtifactChange, self.allocator, self.arena, cur, self.gql);
+    }
+};
+
 pub const ArtifactDimension = struct {
     allocator: std.mem.Allocator,
     arena: std.mem.Allocator,
@@ -809,6 +900,16 @@ pub const Artifacts = struct {
     pub fn id(self: Artifacts) ![]u8 {
         const cur = try self.selection.select(self.arena, "id");
         return executeScalarString(self.allocator, cur, self.gql);
+    }
+
+    pub fn changes(self: Artifacts) !ArtifactChanges {
+        const cur = try self.selection.select(self.arena, "changes");
+        return .{
+            .allocator = self.allocator,
+            .arena = self.arena,
+            .selection = cur,
+            .gql = self.gql,
+        };
     }
 
     pub fn asExpertise(self: Artifacts) ![]Expertise {

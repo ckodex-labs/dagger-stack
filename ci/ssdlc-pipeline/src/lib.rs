@@ -1829,11 +1829,11 @@ mod tests {
                     serde_json::from_slice(&buf[hdr_end + 4..]).unwrap();
                 let qstr = req_json["query"].as_str().unwrap_or("");
                 let body = if qstr.contains("{version}") {
-                    r#"{"data":{"version":"v1.0.0+mock"}}"#.to_string()
+                    r#"{"data":{"version":"v1.0.1+mock"}}"#.to_string()
                 } else if qstr.contains("cacheVolume") {
                     r#"{"data":{"cacheVolume":{"id":"cache-release-v1"}}}"#.to_string()
                 } else if qstr.contains("RELEASE_ID") {
-                    r#"{"data":{"directory":{"withNewFile":{"file":{"contents":"ckodex-release-1.0.0-rc.2-cnsa2"}}}}}"#.to_string()
+                    r#"{"data":{"directory":{"withNewFile":{"file":{"contents":"ckodex-release-1.0.1-rc.1-cnsa2"}}}}}"#.to_string()
                 } else if qstr.contains("file(path:\"provenance.sha384\"){contents}") {
                     if let Some(start) = qstr.rfind("contents:\"") {
                         let after = &qstr[start + "contents:\"".len()..];

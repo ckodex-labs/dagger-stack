@@ -1,10 +1,10 @@
-//! Standalone in-repo Dagger v1.0.0 core definitions, secret scheme registry,
+//! Standalone in-repo Dagger v1.0.1 core definitions, secret scheme registry,
 //! GraphQL Selection builder, and core API markers for `sdks/zig` (zero sibling dependency).
 const std = @import("std");
 
 pub const core = struct {
     pub const version = struct {
-        pub const engine_version: []const u8 = "v1.0.0";
+        pub const engine_version: []const u8 = "v1.0.1";
     };
 
     pub const secrets = struct {

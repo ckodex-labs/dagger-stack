@@ -751,10 +751,25 @@ fn parse_semver_key(tag: &str) -> (u32, u32, u32, i32, u32) {
     (maj, min, pat, rank, pre)
 }
 
+fn curl_bin() -> &'static str {
+    if Path::new("/opt/homebrew/opt/curl/bin/curl").exists() {
+        "/opt/homebrew/opt/curl/bin/curl"
+    } else {
+        "curl"
+    }
+}
+
+fn is_valid_v1_0_tag(tag: &str) -> bool {
+    let Ok(re) = Regex::new(r"^v1\.0\.[0-9]+[A-Za-z0-9._-]*$") else {
+        return false;
+    };
+    re.is_match(tag) && !tag.contains("..") && !tag.contains('/')
+}
+
 fn discover_upstream_v1_tags(root: &Path) -> Result<Vec<(String, String)>, String> {
     let out = run_cmd_checked(
         "git",
-        &["ls-remote", "--tags", UPSTREAM_REPO, "refs/tags/v1.0.0*"],
+        &["ls-remote", "--tags", UPSTREAM_REPO, "refs/tags/v1.0.*"],
         root,
         &[],
     )?;
@@ -781,7 +796,7 @@ fn discover_upstream_v1_tags(root: &Path) -> Result<Vec<(String, String)>, Strin
 
 fn fetch_text_https(root: &Path, url: &str) -> Result<String, String> {
     run_cmd_checked(
-        "curl",
+        curl_bin(),
         &[
             "--proto",
             "=https",
@@ -843,13 +858,11 @@ pub fn parity_sync(
     let (latest_tag, latest_sha) = tags
         .last()
         .cloned()
-        .ok_or_else(|| "no upstream v1.0.0* tags discovered".to_string())?;
+        .ok_or_else(|| "no upstream v1.0.* tags discovered".to_string())?;
 
     if !apply {
         let check_tag = tag_opt.unwrap_or(&latest_tag);
-        let tag_re =
-            Regex::new(r"^v1\.0\.0[A-Za-z0-9._-]*$").map_err(|e| format!("tag regex: {e}"))?;
-        if !tag_re.is_match(check_tag) || check_tag.contains("..") || check_tag.contains('/') {
+        if !is_valid_v1_0_tag(check_tag) {
             return Err(format!("invalid or disallowed --tag '{check_tag}'"));
         }
         let check_sha = tags
@@ -927,7 +940,10 @@ pub fn parity_sync(
         return Ok(());
     }
 
-    let tag = tag_opt.ok_or_else(|| "--apply requires --tag <v1.0.0-...>".to_string())?;
+    let tag = tag_opt.ok_or_else(|| "--apply requires --tag <v1.0.*>".to_string())?;
+    if !is_valid_v1_0_tag(tag) {
+        return Err(format!("invalid or disallowed --tag '{tag}'"));
+    }
     let commit_sha = tags
         .iter()
         .find(|(t, _)| t == tag)
@@ -970,7 +986,7 @@ pub fn parity_sync(
         let tar_str = tar_path.to_string_lossy().into_owned();
         let url = format!("{DL_BASE}/{ver_no_v}/{tar_name}");
         run_cmd_checked(
-            "curl",
+            curl_bin(),
             &[
                 "--proto",
                 "=https",
@@ -1032,6 +1048,7 @@ pub fn parity_sync(
         .map_err(|e| format!("parse introspection output: {e}"))?;
     let schema_obj = parsed
         .pointer("/data/__schema")
+        .or_else(|| parsed.pointer("/response/data/__schema"))
         .cloned()
         .ok_or_else(|| "missing data.__schema in introspection response".to_string())?;
     let new_schema = json!({ "__schema": schema_obj });
@@ -1074,30 +1091,82 @@ pub fn parity_sync(
         .ok_or_else(|| "missing types".to_string())?;
     let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
     let mut total_fields = 0usize;
+    let mut non_builtin_types = 0usize;
+    let mut public_objects = 0usize;
+    let mut public_enums = 0usize;
+    let mut public_inputs = 0usize;
+    let mut public_fields = 0usize;
     for t in types {
+        let name = t["name"].as_str().unwrap_or("");
         let k = t["kind"].as_str().unwrap_or("UNKNOWN").to_string();
-        *by_kind.entry(k).or_insert(0) += 1;
+        *by_kind.entry(k.clone()).or_insert(0) += 1;
+        if !name.starts_with("__") {
+            non_builtin_types += 1;
+        }
+        if !name.starts_with('_') {
+            match k.as_str() {
+                "OBJECT" => {
+                    public_objects += 1;
+                    if let Some(fs) = t.get("fields").and_then(Value::as_array) {
+                        public_fields += fs
+                            .iter()
+                            .filter(|f| !f["name"].as_str().unwrap_or("").starts_with('_'))
+                            .count();
+                    }
+                }
+                "ENUM" => public_enums += 1,
+                "INPUT_OBJECT" => public_inputs += 1,
+                _ => {}
+            }
+        }
         if let Some(fs) = t.get("fields").and_then(Value::as_array) {
             total_fields += fs.len();
         }
     }
     let new_prov = json!({
+        "schema": "ckodex.upstream.provenance.v1",
         "upstream_tag": tag,
         "upstream_commit": commit_sha,
         "cli_archive_sha256": actual_sha,
         "schema_file": new_schema_rel,
         "schema_sha384": sha384_hex(canonical.as_bytes()),
         "total_types": types.len(),
+        "non_builtin_types": non_builtin_types,
+        "public_api_counts": {
+            "objects": public_objects,
+            "enums": public_enums,
+            "inputs": public_inputs,
+            "fields": public_fields,
+        },
         "types_by_kind": by_kind,
         "total_fields": total_fields,
         "secret_schemes": up_schemes,
         "engine_config_top_keys": up_keys,
     });
 
+    let old_mod_tomls: Vec<(std::path::PathBuf, String)> = crate::CI_MODULES
+        .iter()
+        .map(|mod_name| {
+            let p = root
+                .join("ci/modules")
+                .join(mod_name)
+                .join("dagger-module.toml");
+            let raw = fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
+            Ok((p, raw))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let engine_ver_re =
+        Regex::new(r#"(?m)^engineVersion\s*=\s*"[^"]*""#).map_err(|e| format!("regex: {e}"))?;
+
     let apply_res = (|| -> Result<(), String> {
         fs::write(&new_schema_path, &canonical).map_err(|e| format!("write new schema: {e}"))?;
         let prov_out = serde_json::to_string_pretty(&new_prov).map_err(|e| e.to_string())? + "\n";
         fs::write(&prov_path, &prov_out).map_err(|e| format!("write new provenance: {e}"))?;
+        let new_ev_line = format!("engineVersion = \"{tag}\"");
+        for (p, raw) in &old_mod_tomls {
+            let updated = engine_ver_re.replace(raw, new_ev_line.as_str());
+            fs::write(p, updated.as_ref()).map_err(|e| format!("update {}: {e}", p.display()))?;
+        }
         // Regenerate all 6 Go CI module bindings with the new provenance stamp before formal checks.
         for mod_name in crate::CI_MODULES {
             let out_dir = format!("ci/modules/{mod_name}");
@@ -1169,6 +1238,9 @@ pub fn parity_sync(
     if let Err(err) = apply_res {
         let _ = fs::write(&prov_path, &prov_raw);
         let _ = fs::write(&manifest_path, &old_manifest_raw);
+        for (p, raw) in &old_mod_tomls {
+            let _ = fs::write(p, raw);
+        }
         if !existed && new_schema_rel != old_schema_rel {
             let _ = fs::remove_file(&new_schema_path);
         }
@@ -1176,4 +1248,20 @@ pub fn parity_sync(
     }
     println!("UPSTREAM SYNC SUCCEEDED: promoted to {tag} ({commit_sha})");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v1_0_tag_validation_accepts_patch_releases_and_rejects_traversal() {
+        assert!(is_valid_v1_0_tag("v1.0.0"));
+        assert!(is_valid_v1_0_tag("v1.0.1"));
+        assert!(is_valid_v1_0_tag("v1.0.12-rc.1"));
+        assert!(!is_valid_v1_0_tag("v1.1.0"));
+        assert!(!is_valid_v1_0_tag("v1.0.1/../evil"));
+        assert!(!is_valid_v1_0_tag("v1.0.x"));
+        assert!(!is_valid_v1_0_tag("v1.0."));
+    }
 }

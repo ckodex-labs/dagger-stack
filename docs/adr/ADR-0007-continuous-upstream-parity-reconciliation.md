@@ -17,3 +17,8 @@ Separate Day-2 parity maintenance into two strict planes:
 ## Update Note (`v1.0.0-rc.2`)
 
 - **Zero-Python Upstream Parity Tooling:** `specs/upstream/schema_diff.py` was replaced by the pure-Rust `ci/ckx-verify` subcommands (`ckx-verify schema-diff-test` and `ckx-verify parity-sync`), tracking official Dagger `v1.0.0` GA (`specs/upstream/UPSTREAM_PROVENANCE.json`).
+
+## Update Note (`v1.0.1-rc.1`)
+
+- **Watchdog Scope Fix:** Expanded `ci/ckx-verify/src/schema.rs` and `.github/workflows/upstream-parity-watch.yml` from `v1.0.0*` to `v1.0.*` so patch releases are discovered automatically. Fixed `parity-sync` to accept `/response/data/__schema`, update `ci/modules/*/dagger-module.toml` with atomic rollback, and preserve `schema`, `non_builtin_types`, and `public_api_counts` in `UPSTREAM_PROVENANCE.json`.
+- **Dagger `v1.0.1` Promotion:** Promoted to `v1.0.1` (`ac669653c462624f8d14a656e209b40791fba451`). The `v1.0.0` to `v1.0.1` diff is strictly additive (new `ArtifactChange`/`ArtifactChangeKind`/`ArtifactChanges` types, new fields on `Agent`, `Artifacts`, `LLM`, `LLMMessage`, new enum values `AgentMessageDelivery.EXPIRED` and `LLMMessageRole.SUMMARY`, and nullable `Boolean` optional arguments including `Container.withExec(reproducible)`). `specs/formal/manifest.sha384.json` pins 11 files.

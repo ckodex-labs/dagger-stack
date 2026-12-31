@@ -1,5 +1,5 @@
 name = "release-bundle"
-engineVersion = "v1.0.0"
+engineVersion = "v1.0.1"
 source = "."
 
 [runtime]
