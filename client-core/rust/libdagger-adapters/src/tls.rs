@@ -577,6 +577,21 @@ fn drive_handshake_bounded<D>(
     cancel: HttpCancel<'_>,
     label: &str,
 ) -> Result<(), DomainError> {
+    let orig_read_timeout = sock.read_timeout().ok().flatten();
+    let orig_write_timeout = sock.write_timeout().ok().flatten();
+    let res = drive_handshake_bounded_inner(conn, sock, hs_deadline, cancel, label);
+    let _ = sock.set_read_timeout(orig_read_timeout);
+    let _ = sock.set_write_timeout(orig_write_timeout);
+    res
+}
+
+fn drive_handshake_bounded_inner<D>(
+    conn: &mut ConnectionCommon<D>,
+    sock: &mut TcpStream,
+    hs_deadline: Instant,
+    cancel: HttpCancel<'_>,
+    label: &str,
+) -> Result<(), DomainError> {
     while conn.is_handshaking() || conn.wants_write() {
         if cancel.is_cancelled() {
             return Err(DomainError::Cancelled);
@@ -828,7 +843,13 @@ fn stream_read_nonblocking_safe<D>(
         match conn.read_tls(sock) {
             Ok(0) => {
                 let _ = conn.process_new_packets();
-                return conn.reader().read(buf);
+                return match conn.reader().read(buf) {
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => Err(std::io::Error::new(
+                        ErrorKind::UnexpectedEof,
+                        "unexpected EOF while reading TLS record",
+                    )),
+                    other => other,
+                };
             }
             Ok(_) => {
                 conn.process_new_packets()
@@ -902,6 +923,14 @@ impl Cnsa2TlsServerStream {
 
     pub fn set_write_timeout(&self, dur: Option<Duration>) -> std::io::Result<()> {
         self.inner.sock.set_write_timeout(dur)
+    }
+
+    pub fn read_timeout(&self) -> std::io::Result<Option<Duration>> {
+        self.inner.sock.read_timeout()
+    }
+
+    pub fn write_timeout(&self) -> std::io::Result<Option<Duration>> {
+        self.inner.sock.write_timeout()
     }
 
     pub fn has_pending_write(&self) -> bool {
@@ -2385,6 +2414,42 @@ mod tests {
         }
         assert_eq!(received.len(), expected.len());
         assert_eq!(received, expected);
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn acceptor_preserves_caller_socket_timeouts_after_handshake() {
+        let pki = generate_test_pki("preserve-timeouts", &rcgen::PKCS_ECDSA_P384_SHA384);
+        let acceptor = Cnsa2TlsAcceptor::from_der(
+            load_certs(&pki.ca_path).unwrap(),
+            vec![pki.srv_cert.clone()],
+            pki.srv_key.clone_key(),
+            Cnsa2TlsProfile::TransitionalX509,
+            false,
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let srv = thread::spawn(move || {
+            let (sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(7))).unwrap();
+            sock.set_write_timeout(Some(Duration::from_secs(8)))
+                .unwrap();
+            let mut tls = acceptor.accept(sock).unwrap();
+            assert_eq!(tls.read_timeout().unwrap(), Some(Duration::from_secs(7)));
+            assert_eq!(tls.write_timeout().unwrap(), Some(Duration::from_secs(8)));
+            tls.close_gracefully();
+        });
+
+        let uri = format!(
+            "tls://{addr}?ca_path={}&server_name=localhost",
+            pki.ca_path.display()
+        );
+        let client =
+            TlsSessionClient::from_uri(&uri, None, Cnsa2TlsProfile::TransitionalX509, "tok")
+                .unwrap();
+        let _tls = client.connect_verified().unwrap();
         srv.join().unwrap();
     }
 }
