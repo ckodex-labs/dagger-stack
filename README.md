@@ -17,7 +17,7 @@ flowchart LR
     Z0["Z0: specs/\nC11 ABI · Lean 4 (56/56)\nZ3 (12/12) · OPA/Rego (27/27)"]
     Z1["Z1: runtime/rust/\nckx-oci-contract\nckx-zygote"]
     Z2["Z2: client-core/\nlibdagger-domain/adapters/ffi\nlibdagger-zig · dagger-cabi-gen"]
-    Z3["Z3: sdks/ & services/\n7 Polyglot SDKs · ckodex-gate\ndagger-lb-{rs,zig} · cas-proxy · sandbox"]
+    Z3["Z3: sdks/ & services/\n8 Polyglot SDKs · ckodex-gate\ndagger-lb-{rs,zig} · cas-proxy · sandbox"]
     Z4["Z4: ci/, deploy/, compliance/\nckx-verify · 6 Go CI Modules\nKata/SPIRE GitOps · OSCAL 1.2.3"]
 
     Z1 --> Z0
@@ -32,10 +32,10 @@ flowchart LR
 
 | Zone | Path | Responsibility | Deps |
 | :--- | :--- | :--- | :--- |
-| **Z0** | `specs/` | C11 ABI (`LIBDAGGER_1.1`), Protobufs, Lean 4 (`56/56`), Z3 (`12/12`), Rego (`27/27`), conformance | None |
+| **Z0** | `specs/` | C11 ABI (`LIBDAGGER_1.2`), Protobufs, Lean 4 (`56/56`), Z3 (`12/12`), Rego (`27/27`), conformance | None |
 | **Z1** | `runtime/rust/` | Standalone `ckx-oci-contract` + `ckx-zygote` UDS hardening compiler & FSM | `Z0` |
 | **Z2** | `client-core/` | `libdagger-domain`, `libdagger-adapters` (FIPS, SPIFFE, OIDC, `ML-DSA-87`), `libdagger-ffi`, `libdagger-zig`, `dagger-cabi-gen` | `Z0` |
-| **Z3** | `sdks/`, `services/` | 7 polyglot SDKs + `dagger-lb-{rs,zig}`, `ckodex-gate`, `cas-proxy`, `agent-sandbox`, `ckx-dagger` | `Z0`, `Z2` |
+| **Z3** | `sdks/`, `services/` | 8 polyglot SDKs + `dagger-lb-{rs,zig}`, `ckodex-gate`, `cas-proxy`, `agent-sandbox`, `ckx-dagger` | `Z0`, `Z2` |
 | **Z4** | `ci/`, `deploy/`, `compliance/`, `docs/` | `ckx-verify` (`SC-01..SC-12`), 6 Go CI modules, containers (`1.0.0-rc.2`), OSCAL `1.2.3`, ADRs | `Z0`–`Z3` |
 
 ## Cryptographic Posture (CNSA 2.0 + FIPS 140-3)
@@ -63,7 +63,7 @@ make verify
 # 3. Formatting, strict clippy (-D warnings), cargo-deny, Go vet, Zig fmt, JS/C# checks
 make lint
 
-# 4. Complete Z0-Z4 test suite (runtime/rust, client-core, all 7 SDKs, all services, C11 harness)
+# 4. Complete Z0-Z4 test suite (runtime/rust, client-core, all 8 SDKs, all services, C11 harness)
 make test-all
 
 # 5. Live FIPS 140-3 (AWS-LC FIPS v3 CMVP #5314) tests
@@ -97,7 +97,7 @@ GitHub displays `.html` files as source code. To view interactive diagrams and t
 | :--- | :--- | :--- |
 | **Tutorial** | [01-standalone-quickstart.md](docs/tutorials/01-standalone-quickstart.md) | `make verify` |
 | **Docs Index** | [docs/README.md](docs/README.md) | `make verify` |
-| **7-SDK Matrix** | [docs/sdks/README.md](docs/sdks/README.md) | `make sdk-audit` |
+| **8-SDK Matrix** | [docs/sdks/README.md](docs/sdks/README.md) | `make sdk-audit` |
 | **FFI Safety** | [RESILIENCE-AND-MEMORY-SAFETY.md](docs/sdks/RESILIENCE-AND-MEMORY-SAFETY.md) | `make sdk-audit` |
 | **SDK Packages** | [RELEASE-PACKAGING.md](docs/sdks/RELEASE-PACKAGING.md) | `make sdk-package` |
 | **Benchmarks** | [BENCHMARKS.md](docs/sdks/BENCHMARKS.md) | `make sdk-bench` |

@@ -245,7 +245,7 @@ fn audit_polyglot_active_sources(root: &Path) -> Result<usize, String> {
                 continue;
             }
             let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !matches!(ext, "swift" | "cs" | "py" | "mjs") {
+            if !matches!(ext, "swift" | "cs" | "py" | "mjs" | "blood") {
                 continue;
             }
             checked += 1;

@@ -1,0 +1,171 @@
+/// Bounded retry, deterministic splitmix64 jitter, and circuit breaker primitives
+/// for the Zone Z3 Blood Dagger SDK.
+///
+/// Security, FIPS, policy, SLSA, scope, invalid-argument, and cancellation statuses
+/// are strictly non-retryable and fail closed immediately.
+namespace dagger
+
+pub const MAX_RETRY_ATTEMPTS: u32 = 32u32
+
+/// Returns `true` ONLY for transient transport I/O errors (`STATUS_IO = 12`).
+pub fn is_retryable(code: i32) -> bool {
+    code == STATUS_IO
+}
+
+@derive(Copy)
+pub struct RetryPolicy {
+    pub max_attempts: u32 = 3u32
+    pub base_delay_ms: u64 = 50u64
+    pub max_delay_ms: u64 = 2_000u64
+    pub jitter_percent: u8 = 20u8
+}
+
+pub fn RetryPolicy.default() -> RetryPolicy {
+    RetryPolicy {}
+}
+
+pub fn RetryPolicy.clamped_attempts(p: RetryPolicy) -> u32 {
+    if p.max_attempts == 0u32 {
+        1u32
+    } else if p.max_attempts > MAX_RETRY_ATTEMPTS {
+        MAX_RETRY_ATTEMPTS
+    } else {
+        p.max_attempts
+    }
+}
+
+@overflow(wrap)
+priv fn splitmix64(attempt: u32, seed: u64) -> u64 {
+    let z = seed + (attempt.to_u64() * 0x9e37_79b9_7f4a_7c15u64)
+    z = (z ^ (z >> 30u64)) * 0xbf58_476d_1ce4_e5b9u64
+    z = (z ^ (z >> 27u64)) * 0x94d0_49bb_1331_11ebu64
+    z ^ (z >> 31u64)
+}
+
+pub fn RetryPolicy.delay_ms(p: RetryPolicy, attempt: u32, seed: u64) -> u64 {
+    let cap = if p.max_delay_ms < p.base_delay_ms { p.base_delay_ms } else { p.max_delay_ms }
+    if p.base_delay_ms == 0u64 {
+        return 0u64
+    }
+    let exp_ms = loop (i: u32 = 0u32, acc: u64 = p.base_delay_ms) {
+        if i >= attempt || acc >= cap {
+            break acc
+        }
+        if acc > cap / 2u64 {
+            break cap
+        }
+        continue(i + 1u32, acc * 2u64)
+    }
+    let pct = if p.jitter_percent > 100u8 { 100u64 } else { p.jitter_percent.to_u64() }
+    if pct == 0u64 || exp_ms == 0u64 {
+        return exp_ms
+    }
+    let span = (exp_ms / 100u64) * pct + ((exp_ms % 100u64) * pct) / 100u64
+    if span == 0u64 {
+        return exp_ms
+    }
+    let h = splitmix64(attempt, seed)
+    let offset = if span == std.u64.MAX { h } else { h % (span + 1u64) }
+    let headroom = cap - exp_ms
+    if offset > headroom { cap } else { exp_ms + offset }
+}
+
+@derive(Copy, Eq, Show)
+pub enum CircuitState {
+    Closed,
+    Open,
+    HalfOpen,
+}
+
+/// Deterministic circuit breaker (`Closed -> Open -> HalfOpen -> Closed`) with
+/// single-probe half-open gating. Callers pass explicit monotonic timestamps in nanoseconds.
+pub struct CircuitBreaker {
+    pub failure_threshold: u32 = 3u32
+    pub open_cooldown_ns: u64 = 5_000_000_000u64
+    priv state: CircuitState = .Closed
+    priv consecutive_failures: u32 = 0u32
+    priv opened_at_ns: Option<u64> = .None
+    priv half_open_probe_in_flight: bool = false
+}
+
+pub fn CircuitBreaker.new(failure_threshold: u32, open_cooldown_ns: u64) -> CircuitBreaker {
+    let thresh = if failure_threshold == 0u32 { 1u32 } else { failure_threshold }
+    CircuitBreaker {
+        failure_threshold: thresh,
+        open_cooldown_ns,
+        state: .Closed,
+        consecutive_failures: 0u32,
+        opened_at_ns: .None,
+        half_open_probe_in_flight: false,
+    }
+}
+
+priv fn refresh_state(mut cb: CircuitBreaker, now_ns: u64) {
+    if cb.state is .Open {
+        if cb.opened_at_ns is .Some(opened) {
+            if now_ns >= opened && (now_ns - opened) >= cb.open_cooldown_ns {
+                cb.state = .HalfOpen
+                cb.half_open_probe_in_flight = false
+            }
+        }
+    }
+}
+
+pub fn CircuitBreaker.state_at(mut cb: CircuitBreaker, now_ns: u64) -> CircuitState {
+    refresh_state(mut cb, now_ns)
+    cb.state
+}
+
+pub fn CircuitBreaker.allow_request(mut cb: CircuitBreaker, now_ns: u64) -> bool {
+    refresh_state(mut cb, now_ns)
+    match cb.state {
+        .Closed => true,
+        .Open => false,
+        .HalfOpen => {
+            if cb.half_open_probe_in_flight {
+                false
+            } else {
+                cb.half_open_probe_in_flight = true
+                true
+            }
+        }
+    }
+}
+
+pub fn CircuitBreaker.release_probe(mut cb: CircuitBreaker) {
+    if cb.state is .HalfOpen {
+        cb.half_open_probe_in_flight = false
+    }
+}
+
+pub fn CircuitBreaker.record_success(mut cb: CircuitBreaker) {
+    cb.state = .Closed
+    cb.consecutive_failures = 0u32
+    cb.opened_at_ns = .None
+    cb.half_open_probe_in_flight = false
+}
+
+pub fn CircuitBreaker.record_failure(mut cb: CircuitBreaker, now_ns: u64) {
+    match cb.state {
+        .HalfOpen => {
+            cb.state = .Open
+            cb.opened_at_ns = .Some(now_ns)
+            cb.half_open_probe_in_flight = false
+        }
+        .Open => {
+            cb.opened_at_ns = .Some(now_ns)
+        }
+        .Closed => {
+            cb.consecutive_failures = if cb.consecutive_failures < std.u32.MAX {
+                cb.consecutive_failures + 1u32
+            } else {
+                std.u32.MAX
+            }
+            if cb.consecutive_failures >= cb.failure_threshold {
+                cb.state = .Open
+                cb.opened_at_ns = .Some(now_ns)
+                cb.half_open_probe_in_flight = false
+            }
+        }
+    }
+}

@@ -47,13 +47,13 @@ make lint
 
 ## Step 3: Run the Complete `Z0`–`Z4` Test Suite
 
-Execute unit, FFI, C11 harness, service self-checks, and all 7 polyglot SDK test suites:
+Execute unit, FFI, C11 harness, service self-checks, and all 8 polyglot SDK test suites:
 
 ```sh
 make test-all
 ```
 
-This runs `verify` and `lint` first, then tests `runtime/rust`, `client-core/rust`, `libdagger-ffi`, `dagger-cabi-gen`, `libdagger-zig`, the 6 core SDKs (`rust`, `zig`, `go-purego`, `swift`, `csharp`, `wasm-browser`) plus optional `python-cffi` via `make test-python-sdk`, all Zone `Z3` services (`ckodex-gate`, `dagger-lb-rs`, `ckx-cas-proxy`, `ckx-agent-sandbox`, `ckx-dagger`, `dagger-lb-zig`), `ci/ssdlc-pipeline`, `ci/ckx-verify`, and the C11 conformance harness.
+This runs `verify` and `lint` first, then tests `runtime/rust`, `client-core/rust`, `libdagger-ffi`, `dagger-cabi-gen`, `libdagger-zig`, the 6 core SDKs (`rust`, `zig`, `go-purego`, `swift`, `csharp`, `wasm-browser`) plus `blood` when the `blood` toolchain is installed (and optional `python-cffi` via `make test-python-sdk`), all Zone `Z3` services (`ckodex-gate`, `dagger-lb-rs`, `ckx-cas-proxy`, `ckx-agent-sandbox`, `ckx-dagger`, `dagger-lb-zig`), `ci/ssdlc-pipeline`, `ci/ckx-verify`, and the C11 conformance harness.
 
 ---
 

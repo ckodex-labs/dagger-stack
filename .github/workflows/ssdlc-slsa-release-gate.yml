@@ -114,6 +114,29 @@ jobs:
             node --check "$f"
           done
           node sdks/wasm-browser/web/test_wasm_browser.mjs
+      - name: Install SHA-256-pinned Blood 0.0.27 and test Blood SDK (Rust and Zig)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BLOOD_VERSION: "0.0.27"
+          BLOOD_ARCHIVE: "blood-0.0.27-linux-x86_64.tar.gz"
+          BLOOD_SHA256: "cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a"
+          DAGGER_SESSION_TOKEN: loopback-fixture
+          LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@4/lib
+        run: |
+          set -eu
+          clang --version | head -n 2
+          tmp="$(mktemp -d "${RUNNER_TEMP:-/tmp}/blood-ci.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          gh release download "v${BLOOD_VERSION}" --repo anomalyco/blood --pattern "${BLOOD_ARCHIVE}" --dir "$tmp"
+          printf '%s  %s\n' "${BLOOD_SHA256}" "$tmp/${BLOOD_ARCHIVE}" | sha256sum -c -
+          mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
+          tar -xzf "$tmp/${BLOOD_ARCHIVE}" -C "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          test -x "$HOME/.blood/toolchains/v${BLOOD_VERSION}/blood"
+          test -s "$HOME/.blood/toolchains/v${BLOOD_VERSION}/std-store/sysroot.k2"
+          ln -sfn "toolchains/v${BLOOD_VERSION}" "$HOME/.blood/default"
+          ln -sfn "../default/blood" "$HOME/.blood/bin/blood"
+          "$HOME/.blood/bin/blood" --version
+          make test-blood-sdk
       - name: Run ckx-verify governance, CNSA 2.0, FIPS, SLSA, OSCAL, manifest, DMZ, zero-debt, SDK audit, and sanity gates
         env:
           CARGO_TARGET_DIR: /tmp/ckx-ci-cargo-target

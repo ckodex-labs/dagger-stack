@@ -1,0 +1,62 @@
+/// Zone Z3 Blood SDK for the universal `libdagger` C11 ABI (`LIBDAGGER_1.2`, 34 exports).
+///
+/// Trust boundary: `ffi` compiles `csrc/cabi_shim.c` (`-std=c11 -Wall -Wextra -Werror -O2`),
+/// which dynamically loads `liblibdagger_ffi` (Rust) or `libdagger_zig` (Zig) at runtime,
+/// enforces D-02 cross-library handle affinity, defers dlclose/FreeLibrary until live handles
+/// and active calls reach zero, and scrubs temporary secret buffers with volatile writes.
+/// Blood source under `src/` uses zero `std.Unsafe` and zero cryptographic primitives.
+Package {
+    name: "dagger"
+    version: "1.0.0"
+    toolchain: "0.0.27"
+    src: "src"
+    caps: [.Clock, .Env]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Scheduler]
+    ffi: Ffi {
+        symbols: [
+            "blood_dagger_lib_open",
+            "blood_dagger_lib_close",
+            "blood_dagger_buf_take",
+            "blood_dagger_buf_drop",
+            "blood_dagger_abi_version",
+            "blood_dagger_init",
+            "blood_dagger_fips_status",
+            "blood_dagger_client_open",
+            "blood_dagger_client_close",
+            "blood_dagger_client_poll_fd",
+            "blood_dagger_client_wait_handle",
+            "blood_dagger_client_drain_one",
+            "blood_dagger_client_set_secret",
+            "blood_dagger_handle_release",
+            "blood_dagger_qb_new",
+            "blood_dagger_qb_select",
+            "blood_dagger_qb_arg_str",
+            "blood_dagger_qb_build",
+            "blood_dagger_qb_free",
+            "blood_dagger_execute_graphql",
+            "blood_dagger_eval_async",
+            "blood_dagger_eval_submit",
+            "blood_dagger_cancel_token_new",
+            "blood_dagger_cancel_token_cancel",
+            "blood_dagger_cancel_token_free",
+            "blood_dagger_verify_artifact",
+            "blood_dagger_scope_boot",
+            "blood_dagger_scope_derive",
+            "blood_dagger_scope_cancel",
+            "blood_dagger_scope_heartbeat",
+            "blood_dagger_scope_status",
+            "blood_dagger_scope_export_observability",
+            "blood_dagger_execute_graphql_scoped",
+            "blood_dagger_scope_shutdown",
+            "blood_dagger_scope_free",
+        ]
+        common: Link {
+            c_sources: ["csrc/cabi_shim.c"]
+            include_dirs: ["csrc/include"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2"]
+        }
+        linux: Link {
+            libs: ["dl"]
+        }
+    }
+}

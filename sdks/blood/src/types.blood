@@ -1,0 +1,321 @@
+/// Core types, status codes, options, and error values for the Zone Z3 Blood Dagger SDK.
+namespace dagger
+
+pub const ABI_MAJOR: u32 = 1u32
+pub const ABI_MINOR: u32 = 2u32
+pub const ABI_PATCH: u32 = 0u32
+pub const ABI_EXPECTED_VERSION: u32 = 0x0001_0200u32
+
+pub const SECRET_MAX_BYTES: u64 = 128_000u64
+
+pub const STATUS_OK: i32 = 0
+pub const STATUS_INVALID_ARG: i32 = 1
+pub const STATUS_STRUCT_SIZE: i32 = 2
+pub const STATUS_UNKNOWN_FLAGS: i32 = 3
+pub const STATUS_FIPS_POST_FAILED: i32 = 4
+pub const STATUS_CRYPTO_POLICY_VIOLATION: i32 = 5
+pub const STATUS_SECRET_TOO_LARGE: i32 = 6
+pub const STATUS_SECRET_URI_INVALID: i32 = 7
+pub const STATUS_SPIFFE_UNAVAILABLE: i32 = 8
+pub const STATUS_OIDC_FORBIDDEN: i32 = 9
+pub const STATUS_SLSA_UNVERIFIED: i32 = 10
+pub const STATUS_CANCELLED: i32 = 11
+pub const STATUS_IO: i32 = 12
+pub const STATUS_INTERNAL: i32 = 13
+pub const STATUS_SCOPE_DRAINING: i32 = 14
+pub const STATUS_SCOPE_BUDGET_EXHAUSTED: i32 = 15
+pub const STATUS_SCOPE_QUARANTINED: i32 = 16
+pub const STATUS_SCOPE_AUTHORITY_VIOLATION: i32 = 17
+
+@derive(Copy, Eq, Show)
+pub enum StatusCode {
+    Ok,
+    InvalidArg,
+    StructSize,
+    UnknownFlags,
+    FipsPostFailed,
+    CryptoPolicyViolation,
+    SecretTooLarge,
+    SecretUriInvalid,
+    SpiffeUnavailable,
+    OidcForbidden,
+    SlsaUnverified,
+    Cancelled,
+    Io,
+    Internal,
+    ScopeDraining,
+    ScopeBudgetExhausted,
+    ScopeQuarantined,
+    ScopeAuthorityViolation,
+}
+
+pub fn StatusCode.to_i32(c: StatusCode) -> i32 {
+    match c {
+        .Ok => STATUS_OK,
+        .InvalidArg => STATUS_INVALID_ARG,
+        .StructSize => STATUS_STRUCT_SIZE,
+        .UnknownFlags => STATUS_UNKNOWN_FLAGS,
+        .FipsPostFailed => STATUS_FIPS_POST_FAILED,
+        .CryptoPolicyViolation => STATUS_CRYPTO_POLICY_VIOLATION,
+        .SecretTooLarge => STATUS_SECRET_TOO_LARGE,
+        .SecretUriInvalid => STATUS_SECRET_URI_INVALID,
+        .SpiffeUnavailable => STATUS_SPIFFE_UNAVAILABLE,
+        .OidcForbidden => STATUS_OIDC_FORBIDDEN,
+        .SlsaUnverified => STATUS_SLSA_UNVERIFIED,
+        .Cancelled => STATUS_CANCELLED,
+        .Io => STATUS_IO,
+        .Internal => STATUS_INTERNAL,
+        .ScopeDraining => STATUS_SCOPE_DRAINING,
+        .ScopeBudgetExhausted => STATUS_SCOPE_BUDGET_EXHAUSTED,
+        .ScopeQuarantined => STATUS_SCOPE_QUARANTINED,
+        .ScopeAuthorityViolation => STATUS_SCOPE_AUTHORITY_VIOLATION,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum CryptoProfile {
+    Cnsa2Strict,
+    Cnsa2TransitionalX509,
+}
+
+pub fn CryptoProfile.to_i32(p: CryptoProfile) -> i32 {
+    match p {
+        .Cnsa2Strict => 1,
+        .Cnsa2TransitionalX509 => 2,
+    }
+}
+
+pub fn CryptoProfile.from_i32(code: i32) -> CryptoProfile {
+    if code == 2 { .Cnsa2TransitionalX509 } else { .Cnsa2Strict }
+}
+
+@derive(Copy, Eq, Show)
+pub enum BackendKind {
+    RustFfi,
+    ZigCabi,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScopePhase {
+    Declared,
+    Resolving,
+    Verified,
+    Ready,
+    Serving,
+    Draining,
+    Closed,
+}
+
+pub fn ScopePhase.from_i32(code: i32) -> ScopePhase {
+    match code {
+        0 => .Declared,
+        1 => .Resolving,
+        2 => .Verified,
+        3 => .Ready,
+        4 => .Serving,
+        5 => .Draining,
+        _ => .Closed,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScopeCancelCause {
+    None,
+    Deadline,
+    ParentCancelled,
+    Shutdown,
+    BudgetExhausted,
+    Drift,
+    Revoked,
+    Quarantine,
+}
+
+pub fn ScopeCancelCause.to_i32(c: ScopeCancelCause) -> i32 {
+    match c {
+        .None => 0,
+        .Deadline => 1,
+        .ParentCancelled => 2,
+        .Shutdown => 3,
+        .BudgetExhausted => 4,
+        .Drift => 5,
+        .Revoked => 6,
+        .Quarantine => 7,
+    }
+}
+
+pub fn ScopeCancelCause.from_i32(code: i32) -> ScopeCancelCause {
+    match code {
+        1 => .Deadline,
+        2 => .ParentCancelled,
+        3 => .Shutdown,
+        4 => .BudgetExhausted,
+        5 => .Drift,
+        6 => .Revoked,
+        7 => .Quarantine,
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScopeCancelLevel {
+    Soft,
+    Hard,
+}
+
+pub fn ScopeCancelLevel.to_i32(l: ScopeCancelLevel) -> i32 {
+    match l {
+        .Soft => 1,
+        .Hard => 2,
+    }
+}
+
+pub fn ScopeCancelLevel.from_i32(code: i32) -> ScopeCancelLevel {
+    if code == 2 { .Hard } else { .Soft }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScopePoolTier {
+    IsolatedPrRo,
+    ProtectedRw,
+}
+
+pub fn ScopePoolTier.to_i32(p: ScopePoolTier) -> i32 {
+    match p {
+        .IsolatedPrRo => 0,
+        .ProtectedRw => 1,
+    }
+}
+
+pub struct DaggerError {
+    pub code: i32
+    pub message: str
+    pub receipt_json: Option<str>
+}
+
+pub fn DaggerError.abi(code: i32, message: str) -> DaggerError {
+    DaggerError { code, message: message.clone(), receipt_json: .None }
+}
+
+pub fn DaggerError.abi_with_receipt(code: i32, message: str, receipt_json: str) -> DaggerError {
+    DaggerError { code, message: message.clone(), receipt_json: .Some(receipt_json.clone()) }
+}
+
+pub fn DaggerError.circuit_open() -> DaggerError {
+    DaggerError { code: STATUS_IO, message: "circuit breaker is open", receipt_json: .None }
+}
+
+pub fn DaggerError.library_load(message: str) -> DaggerError {
+    DaggerError { code: STATUS_IO, message: message.clone(), receipt_json: .None }
+}
+
+impl std.Show for DaggerError {
+    fn show(e: DaggerError, mut s: str) {
+        match e.receipt_json {
+            .Some(r) => s.push("DaggerError(code=${e.code}, message=\"${e.message}\", receipt_bytes=${r.len()})"),
+            .None => s.push("DaggerError(code=${e.code}, message=\"${e.message}\")"),
+        }
+    }
+}
+
+pub struct InitOptions {
+    pub crypto_profile: CryptoProfile = .Cnsa2Strict
+    pub require_fips_post: bool = true
+    pub simulate_post_failure: bool = false
+    pub trusted_root_path: Option<str> = .None
+}
+
+pub struct ClientOptions {
+    pub engine_uri: str
+    pub spiffe_socket_path: Option<str> = .None
+    pub ca_pem_path: Option<str> = .None
+    pub oidc_jwks_path: Option<str> = .None
+    pub allow_private_network_issuer: bool = false
+}
+
+pub struct VerifyOptions {
+    pub artifact_digest_ref: str
+    pub bundle_path: str
+    pub trusted_root_path: Option<str> = .None
+    pub require_offline: bool = true
+}
+
+pub struct FipsInfo {
+    pub fips_version: u32
+    pub post_verified: bool
+    pub active_profile: CryptoProfile
+    pub module_name: str
+}
+
+pub struct DaggerEvent {
+    pub request_id: u64
+    pub status: i32
+    pub payload: str
+}
+
+pub struct AsyncEvalResult {
+    pub payload: str
+    pub logs: str
+}
+
+pub struct ScopeBootOptions {
+    pub lease_id: str
+    pub scope_urn: str
+    pub capability_lock_sha384: Option<str> = .None
+    pub policy_bundle_sha384: Option<str> = .None
+    pub reset_evidence_json: Option<str> = .None
+    pub deadline_ms: u64 = 30_000u64
+    pub evidence_deadline_ms: u64 = 30_000u64
+    pub heartbeat_interval_ms: u64 = 5_000u64
+    pub budget_wall_ms: u64 = 30_000u64
+    pub budget_output_bytes: u64 = 1_048_576u64
+    pub budget_steps: u32 = 100u32
+    pub budget_checkpoints: u32 = 16u32
+    pub budget_branches: u32 = 8u32
+    pub allowed_pool: ScopePoolTier = .IsolatedPrRo
+    pub last_shutdown_cause: ScopeCancelCause = .None
+    pub allow_network: bool = false
+}
+
+pub struct ScopeDeriveOptions {
+    pub child_lease_id: str
+    pub child_scope_urn: str
+    pub deadline_ms: u64 = 10_000u64
+    pub evidence_deadline_ms: u64 = 10_000u64
+    pub budget_wall_ms: u64 = 10_000u64
+    pub budget_output_bytes: u64 = 524_288u64
+    pub budget_steps: u32 = 50u32
+    pub budget_checkpoints: u32 = 8u32
+    pub budget_branches: u32 = 4u32
+    pub allowed_pool: ScopePoolTier = .IsolatedPrRo
+    pub allow_network: bool = false
+}
+
+@derive(Copy)
+pub struct ScopeShutdownOptions {
+    pub shutdown_deadline_ms: u64 = 5_000u64
+    pub settle_ms: u64 = 500u64
+    pub cancel_ms: u64 = 500u64
+    pub abort_ms: u64 = 500u64
+    pub finalize_ms: u64 = 500u64
+    pub release_ms: u64 = 500u64
+}
+
+@derive(Copy)
+pub struct ScopeStatus {
+    pub phase: ScopePhase
+    pub first_cause: ScopeCancelCause
+    pub effective_cause: ScopeCancelCause
+    pub cancel_level: ScopeCancelLevel
+    pub deadline_remaining_ms: u64
+    pub budget_wall_ms_remaining: u64
+    pub budget_output_bytes_remaining: u64
+    pub budget_steps_remaining: u32
+    pub heartbeat_missed: u32
+    pub open_children: u32
+    pub cancelled: bool
+}
+
+pub struct ScopedQueryResult {
+    pub response: str
+    pub cancel_receipt_json: str
+}

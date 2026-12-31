@@ -82,6 +82,16 @@ const SDK_SPECS: &[SdkSpec] = &[
         dir: "sdks/wasm-browser",
         platforms: &["wasm32-unknown-unknown"],
     },
+    SdkSpec {
+        name: "blood",
+        dir: "sdks/blood",
+        platforms: &[
+            "darwin-arm64",
+            "linux-x86_64",
+            "linux-arm64",
+            "windows-x86_64",
+        ],
+    },
 ];
 
 const ABI_HEADERS: &[(&str, &str)] = &[
@@ -166,7 +176,7 @@ pub fn audit(root: &Path) -> Result<SdkAuditReport, String> {
     for spec in SDK_SPECS {
         let sdk_text = read_dir_text(
             &root.join(spec.dir),
-            &["rs", "zig", "go", "swift", "cs", "py", "mjs"],
+            &["rs", "zig", "go", "swift", "cs", "py", "mjs", "blood"],
         )?;
         check_contains(
             &sdk_text,
@@ -349,6 +359,35 @@ pub fn audit(root: &Path) -> Result<SdkAuditReport, String> {
             "max_depth",
             "maxDepth",
         ],
+        &mut passed,
+        &mut failures,
+    );
+
+    let blood_sdk = read_dir_text(&root.join("sdks/blood/src"), &["blood"])?;
+    check_contains(
+        &blood_sdk,
+        "sdks/blood/src",
+        "linear struct",
+        &mut passed,
+        &mut failures,
+    );
+    check_contains(
+        &blood_sdk,
+        "sdks/blood/src",
+        "volatile_zero",
+        &mut passed,
+        &mut failures,
+    );
+    if blood_sdk.contains("std.Unsafe") {
+        failures.push("forbidden std.Unsafe capability found in sdks/blood/src".to_string());
+    } else {
+        passed += 1;
+    }
+    let blood_c = read_dir_text(&root.join("sdks/blood/csrc"), &["c"])?;
+    check_contains(
+        &blood_c,
+        "sdks/blood/csrc",
+        "dagger_secure_zero",
         &mut passed,
         &mut failures,
     );
@@ -1124,6 +1163,14 @@ mod tests {
             (
                 "sdks/wasm-browser/kernel/src/lib.rs",
                 "struct RetryPolicy; struct CircuitBreaker; fn is_retryable() -> bool { false }\nconst MAX_INPUT_BYTES: usize = 1024; const MAX_DEPTH: usize = 16;\n",
+            ),
+            (
+                "sdks/blood/src/client.blood",
+                "struct RetryPolicy {}\nstruct CircuitBreaker {}\nfn is_retryable(c: i32) -> bool { false }\nlinear struct Client { priv id: u64 }\nfn zero() { std.mem.volatile_zero() }\n",
+            ),
+            (
+                "sdks/blood/csrc/cabi_shim.c",
+                "static void dagger_secure_zero(void *ptr, size_t len) { (void)ptr; (void)len; }\n",
             ),
             (
                 "third_party/vendor-rust/.cargo/config.toml",

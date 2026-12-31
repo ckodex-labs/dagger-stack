@@ -8,7 +8,7 @@ use regex::Regex;
 use crate::{SKIP_DIRS, rel_posix, strip_rust_cfg_test_blocks, walk_files};
 
 const SCAN_EXTS: &[&str] = &[
-    "rs", "zig", "go", "py", "mjs", "swift", "cs", "c", "h", "sh", "yaml", "yml", "toml",
+    "rs", "zig", "go", "py", "mjs", "swift", "cs", "c", "h", "sh", "yaml", "yml", "toml", "blood",
 ];
 
 const UNSAFE_FFI_ALLOWLIST: &[&str] = &[

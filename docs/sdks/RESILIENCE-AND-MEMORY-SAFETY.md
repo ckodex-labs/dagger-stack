@@ -1,6 +1,6 @@
 # SDK Resilience and Memory-Safety Engineering Contract
 
-This document specifies the normative resilience, fail-closed retry classification, circuit-breaker FSM, and FFI memory-safety contract enforced across all seven SDKs in `sdks/` and both Zone `Z2` backends (`client-core/rust/libdagger-ffi` and `client-core/zig/libdagger-zig`). Static conformance is verified by `ckx-verify sdk-audit` ([sdk_assurance.rs](../../ci/ckx-verify/src/sdk_assurance.rs)).
+This document specifies the normative resilience, fail-closed retry classification, circuit-breaker FSM, and FFI memory-safety contract enforced across all eight SDKs in `sdks/` and both Zone `Z2` backends (`client-core/rust/libdagger-ffi` and `client-core/zig/libdagger-zig`). Static conformance is verified by `ckx-verify sdk-audit` ([sdk_assurance.rs](../../ci/ckx-verify/src/sdk_assurance.rs)).
 
 ---
 
@@ -20,7 +20,7 @@ Retries are bounded, deterministic, cancellation-aware, and **fail-closed on eve
 
 ### Fail-Closed Retry Classification
 
-Across all native SDKs binding `LIBDAGGER_1.1`, **only `DAGGER_ERR_IO` (12)** is retryable:
+Across all native SDKs binding `LIBDAGGER_1.2`, **only `DAGGER_ERR_IO` (12)** is retryable:
 
 | Status Range | Examples | Retryable | Rationale |
 | :--- | :--- | :--- | :--- |
@@ -39,7 +39,7 @@ For the HTTP-facing WASM/JS adapter (`sdks/wasm-browser/web/dagger-wasm.mjs`), `
 
 ## 2. `CircuitBreaker` State Machine
 
-All seven SDKs implement a thread-safe (or single-threaded JS event-loop) three-state breaker preventing cascading retries against an unhealthy engine or gateway.
+All eight SDKs implement a thread-safe (or single-threaded JS event-loop) three-state breaker preventing cascading retries against an unhealthy engine or gateway.
 
 ```mermaid
 stateDiagram-v2
@@ -54,7 +54,7 @@ stateDiagram-v2
 ### Invariants
 
 1. **Non-retryable security errors do not suppress fail-closed errors.** Security/FIPS/SLSA/scope/cancel statuses propagate immediately without masking root cause.
-2. **Thread safety without panic propagation.** Rust uses `std::sync::Mutex` with zero `.unwrap()`; Go uses `sync.Mutex`; Swift uses `NSLock` with `Sendable` configuration; C# uses lock-guarded state; Python uses `threading.Lock`.
+2. **Thread safety without panic propagation.** Rust uses `std::sync::Mutex` with zero `.unwrap()`; Go uses `sync.Mutex`; Swift uses `NSLock` with `Sendable` configuration; C# uses lock-guarded state; Python uses `threading.Lock`; Blood uses explicit value-state transitions inside `linear struct` handles with `cabi_shim.c` mutex protection.
 3. **Bounded cooldown.** While `Open` and `now - opened_at < open_cooldown`, calls fail fast without touching the transport or C ABI handle.
 
 ---
@@ -74,6 +74,7 @@ Every SDK honors the ownership rule in [dagger.h](../../specs/abi/dagger.h): **h
 | **C# (`sdks/csharp`)** | Interior NUL rejection in `Utf8NativeString`; `byte` booleans match C11 `bool` byte-for-byte | `SafeHandle` subclasses + `DangerousAddRef`/`DangerousRelease` in `try/finally` around every native invocation | `Interlocked.Exchange(ref _disposed, 1)` + idempotent `Dispose()`; `ObjectDisposedException.ThrowIf` on use-after-dispose | `try/finally` guarantees `dagger_bytes_free` and `dagger_error_free` | `CryptographicOperations.ZeroMemory` scrubs temporary UTF-8 secret byte arrays in `finally` |
 | **Python (`sdks/python-cffi`)** | `ctypes` struct size checks; interior NUL & oversized secret validation | `weakref.finalize` + strong reference to loaded shared library prevents premature unload / UAF during interpreter shutdown | `threading.Lock` + idempotent `close()` clears handle pointer before freeing; use-after-close raises error | `try/finally` guarantees `dagger_bytes_free` and `dagger_error_free` | Mutable `bytearray` secret buffers scrubbed in `finally` |
 | **WASM (`sdks/wasm-browser`)** | `MAX_WASM_INPUT_BYTES = 2 * 1024 * 1024` (2 MiB) and `MAX_JSON_DEPTH = 64` enforced on every exported JSON entrypoint | Memory view refreshed after each `wasm_alloc` in case WASM linear memory grows | `wasm_dealloc` paired strictly in nested `try/finally` blocks | Kernel crate is `#![forbid(unsafe_code)]`; `MAX_RESPONSE_BYTES` enforced in JS host | No secret custody in browser; `DAGGER_SESSION_TOKEN` stays server-side |
+| **Blood (`sdks/blood`)** | Zero `std.Unsafe` in Blood source; `cabi_shim.c` enforces 35 `blood_dagger_*` exports, generation-tagged handle tables, and `D-02` cross-library affinity | `linear struct` handles prevent leaks and use-after-close at compile time; deferred `dlclose`/`FreeLibrary` waits for live handles and active calls | Linear consumption moves handles once; `cabi_shim.c` rejects stale generations | Typed `DaggerError` preserving receipt JSON; mutex released before blocking calls | `std.mem.volatile_zero` in Blood plus `dagger_secure_zero` in `cabi_shim.c` |
 
 ---
 

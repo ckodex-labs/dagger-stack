@@ -1,0 +1,121 @@
+/// Pure unit tests for retry policy, circuit breaker, GraphQL encoding,
+/// generated v1.0.0 builders, and RFC 8259 cursor leaf decoding.
+namespace dagger
+
+test "is_retryable allows only STATUS_IO across all 18 status codes" {
+    assert !is_retryable(STATUS_OK)
+    assert !is_retryable(STATUS_INVALID_ARG)
+    assert !is_retryable(STATUS_STRUCT_SIZE)
+    assert !is_retryable(STATUS_UNKNOWN_FLAGS)
+    assert !is_retryable(STATUS_FIPS_POST_FAILED)
+    assert !is_retryable(STATUS_CRYPTO_POLICY_VIOLATION)
+    assert !is_retryable(STATUS_SECRET_TOO_LARGE)
+    assert !is_retryable(STATUS_SECRET_URI_INVALID)
+    assert !is_retryable(STATUS_SPIFFE_UNAVAILABLE)
+    assert !is_retryable(STATUS_OIDC_FORBIDDEN)
+    assert !is_retryable(STATUS_SLSA_UNVERIFIED)
+    assert !is_retryable(STATUS_CANCELLED)
+    assert is_retryable(STATUS_IO)
+    assert !is_retryable(STATUS_INTERNAL)
+    assert !is_retryable(STATUS_SCOPE_DRAINING)
+    assert !is_retryable(STATUS_SCOPE_BUDGET_EXHAUSTED)
+    assert !is_retryable(STATUS_SCOPE_QUARANTINED)
+    assert !is_retryable(STATUS_SCOPE_AUTHORITY_VIOLATION)
+}
+
+test "RetryPolicy clamps attempts and bounds exponential jitter" {
+    let p = RetryPolicy {
+        max_attempts: 999u32,
+        base_delay_ms: 50u64,
+        max_delay_ms: 200u64,
+        jitter_percent: 25u8,
+    }
+    assert p.clamped_attempts() == MAX_RETRY_ATTEMPTS
+    let d0 = p.delay_ms(0u32, 42u64)
+    let d0_repeat = p.delay_ms(0u32, 42u64)
+    assert d0 == d0_repeat
+    assert d0 >= 50u64 && d0 <= 200u64
+    let d10 = p.delay_ms(10u32, 42u64)
+    assert d10 == 200u64
+
+    let zero_p = RetryPolicy { max_attempts: 0u32, base_delay_ms: 0u64, max_delay_ms: 100u64, jitter_percent: 50u8 }
+    assert zero_p.clamped_attempts() == 1u32
+    assert zero_p.delay_ms(3u32, 1u64) == 0u64
+}
+
+test "CircuitBreaker transitions Closed -> Open -> HalfOpen -> Closed with single-probe gating" {
+    let cb = CircuitBreaker.new(2u32, 1_000u64)
+    assert cb.state_at(0u64) is .Closed
+    assert cb.allow_request(0u64)
+    cb.record_failure(10u64)
+    assert cb.state_at(10u64) is .Closed
+    cb.record_failure(20u64)
+    assert cb.state_at(20u64) is .Open
+    assert !cb.allow_request(500u64)
+
+    // Cooldown elapsed: only one half-open probe admitted.
+    assert cb.state_at(1_020u64) is .HalfOpen
+    assert cb.allow_request(1_020u64)
+    assert !cb.allow_request(1_021u64)
+
+    // Releasing the probe allows another attempt without resetting state.
+    cb.release_probe()
+    assert cb.allow_request(1_022u64)
+    cb.record_success()
+    assert cb.state_at(1_023u64) is .Closed
+    assert cb.allow_request(1_023u64)
+}
+
+test "GraphQLLiteral escapes control chars and rejects non-finite floats" {
+    let buf = std.bytes.Bytes.new()
+    GraphQLLiteral.Str("a\"b\\c\nd\te\x07").format_into(mut buf)?
+    let text = buf.to_str()?
+    assert text == "\"a\\\"b\\\\c\\nd\\te\\u0007\""
+
+    let nan_res = try {
+        let bad_buf = std.bytes.Bytes.new()
+        let nan = 0.0 / 0.0
+        GraphQLLiteral.Float(nan).format_into(mut bad_buf)?
+        false
+    } catch {
+        DaggerError { code, .. } => code == STATUS_INVALID_ARG
+    }
+    assert nan_res
+}
+
+test "Generated Dagger v1.0.0 builders produce balanced GraphQL queries" {
+    let q = query()
+        .container(QueryContainerOpts {})
+        .from_("registry.example.local/app@sha256:0000", ContainerFromOpts {})
+        .with_mounted_cache("/root/.cargo/registry", "cache-1", ContainerWithMountedCacheOpts {
+            sharing: .Some(.LOCKED),
+        })
+        .with_exec(["cargo", "test", "--offline"], ContainerWithExecOpts {
+            insecure_root_capabilities: .Some(false),
+        })
+        .build_graphql()?
+    assert q.contains("container")
+    assert q.contains("from(address:\"registry.example.local/app@sha256:0000\")")
+    assert q.contains("sharing:LOCKED")
+    assert q.contains("withExec(args:[\"cargo\",\"test\",\"--offline\"]")
+    assert q.contains("insecureRootCapabilities:false")
+}
+
+test "JSON cursor leaf unwrapper extracts nested values and rejects GraphQL errors" {
+    let s = decode_leaf_str("{\"data\":{\"container\":{\"stdout\":\"hello-blood\"}}}")?
+    assert s == "hello-blood"
+    let b = decode_leaf_bool("{\"data\":{\"ok\":true}}")?
+    assert b
+    let n = decode_leaf_i64("{\"data\":{\"count\":42}}")?
+    assert n == 42
+    let f = decode_leaf_f64("{\"data\":{\"ratio\":1.5}}")?
+    assert f == 1.5
+
+    let err_rejected = try {
+        let _ = decode_leaf_str("{\"errors\":[{\"message\":\"boom\"}],\"data\":null}")?
+        false
+    } catch {
+        DaggerError { code, .. } => code == STATUS_INVALID_ARG
+    }
+    assert err_rejected
+}
