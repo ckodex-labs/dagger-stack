@@ -45,6 +45,7 @@ const EVIDENCE_FILES: &[&str] = &[
     "compliance/ssp/ckodex-dagger-ssp-oscal.json",
     "compliance/assessment/ckodex-assessment-plan-oscal.json",
     "compliance/assessment/ckodex-assessment-results-oscal.json",
+    "compliance/assessment/bare-metal-v1.0.0-qualification.json",
     "compliance/assessment/ckodex-poam-oscal.json",
     "compliance/slsa-source-policy.json",
     "compliance/ssp/fedramp-high-control-matrix.md",

@@ -3,7 +3,7 @@
     "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8da001",
     "metadata": {
       "title": "ckodex-dagger-platform Plan of Action and Milestones (POA&M)",
-      "last-modified": "2026-12-26T22:00:00-05:00",
+      "last-modified": "2026-12-31T05:53:00Z",
       "version": "1.0.0-rc.2",
       "oscal-version": "1.2.3"
     },
@@ -24,6 +24,13 @@
         "description": "Tracked open items POAM-2026-04 (live enclave registry-side ML-DSA-87 image signature enforcement for cm-14) and POAM-2026-05 (GA v1.0.0 bare-metal Linux re-qualification refreshing the historical 2026-12-22 v1.0.0-beta.32 baseline).",
         "methods": ["EXAMINE", "TEST"],
         "collected": "2026-12-26T22:00:00-05:00"
+      },
+      {
+        "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1003",
+        "title": "POAM-2026-05 Closed: GA v1.0.0 Bare-Metal Linux Tiers 1-4 Qualification Verified",
+        "description": "Executed Tiers 1-4 on Ubuntu 24.04.5 LTS (kernel 7.0.0-44-generic, x86_64) against official Dagger v1.0.0 GA (registry.dagger.io/engine:v1.0.0) with ckx-oci 0.2.0 via ckx-dagger-shim and AWS-LC FIPS 4.3.0 (CMVP #5314): runtime/rust 19/19, default Dagger-in-Dagger mount denied, --insecure-root-capabilities denied, NoNewPrivs=1 Seccomp=2 CapEff=0 CapBnd=0 PR_GET_MDWE=1 RWX_MMAP=BLOCKED, 64/64 MLKEM1024 mTLS, 64/64 sandbox steps, 8/8 breakout 403s, 16/16 revoke 403s, 209/209 Rust FIPS workspace tests, 3/3 ssdlc-pipeline FIPS tests, live 8-SDK parity, and 101/101 ML-DSA-87 receipts verified.",
+        "methods": ["EXAMINE", "TEST"],
+        "collected": "2026-12-31T05:53:00Z"
       }
     ],
     "risks": [
@@ -153,15 +160,15 @@
       {
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2005",
         "title": "POAM-2026-05: GA v1.0.0 Bare-Metal Linux Re-Qualification",
-        "description": "Refresh the historical 2026-12-22 bare-metal Linux stress baseline (executed on engine:v1.0.0-beta.32, kernel 7.0.0-44-generic) by re-running Tiers 1-4 against GA v1.0.0 with ckx-dagger-shim.",
-        "statement": "Moderate assurance tracking item; historical 2026-12-22 v1.0.0-beta.32 evidence remains recorded until GA v1.0.0 bare-metal Linux re-qualification completes.",
-        "status": "open",
+        "description": "Closed 2026-12-31 after executing Tiers 1-4 bare-metal Linux stress verification on Ubuntu 24.04.5 LTS (kernel 7.0.0-44-generic, x86_64) against official Dagger v1.0.0 GA with ckx-oci 0.2.0 via ckx-dagger-shim and AWS-LC FIPS 4.3.0 (CMVP #5314). Evidence pinned at compliance/assessment/bare-metal-v1.0.0-qualification.json.",
+        "statement": "Closed 2026-12-31: GA v1.0.0 bare-metal Linux Tiers 1-4 passed (101/101 ML-DSA-87 receipts, 64/64 MLKEM1024 mTLS, 64/64 sandbox steps, 8/8 breakout 403s, 16/16 revoke 403s, live v1.0.0 parity across Rust, Zig, Go, Python, C#, and Blood).",
+        "status": "closed",
         "remediations": [
           {
             "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d4005",
-            "lifecycle": "planned",
+            "lifecycle": "completed",
             "title": "Re-Qualify Tiers 1-4 Bare-Metal Linux Isolation Suite on v1.0.0 GA",
-            "description": "Execute Tiers 1-4 bare-metal Linux runtime stress verification on engine:v1.0.0 with ckx-dagger-shim (CapEff=0, NoNewPrivs=1, Seccomp=2, Dagger-in-Dagger blocking, MLKEM1024 mTLS, ML-DSA-87 receipts).",
+            "description": "Executed Tiers 1-4 bare-metal Linux runtime stress verification on engine:v1.0.0 with ckx-dagger-shim (CapEff=0, NoNewPrivs=1, Seccomp=2, PR_GET_MDWE=1, RWX_MMAP=BLOCKED, Dagger-in-Dagger blocking, MLKEM1024 mTLS, ML-DSA-87 receipts).",
             "tasks": [
               {
                 "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d5006",
@@ -207,13 +214,6 @@
         "description": "Integrate live registry-side ML-DSA-87 image signature enforcement in the operator enclave registry.",
         "related-observations": [{ "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1002" }],
         "related-risks": [{ "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2004" }]
-      },
-      {
-        "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d3005",
-        "title": "POAM-2026-05: GA v1.0.0 Bare-Metal Linux Re-Qualification",
-        "description": "Re-execute bare-metal Linux Tiers 1-4 runtime stress suite on GA v1.0.0 to supersede the historical 2026-12-22 v1.0.0-beta.32 baseline.",
-        "related-observations": [{ "observation-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d1002" }],
-        "related-risks": [{ "risk-uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2005" }]
       }
     ]
   }

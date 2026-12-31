@@ -3,7 +3,7 @@
     "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7cf001",
     "metadata": {
       "title": "ckodex-dagger-platform Security Assessment Results",
-      "last-modified": "2026-12-27T18:45:00-05:00",
+      "last-modified": "2026-12-31T05:53:00Z",
       "version": "1.0.0-rc.2",
       "oscal-version": "1.2.3"
     },
@@ -16,7 +16,7 @@
         "title": "Deep Security Assessment + FIPS 140-3 + SLSA Build L3 (Source L2 Bootstrap) + 7-SDK Verification",
         "description": "Consolidated automated and bare-metal verification results with SHA-384-pinned back-matter specification, policy, and deployment inputs linked to every SSP control finding. Active derogations remain truthfully marked not-satisfied.",
         "start": "2026-12-23T00:00:00Z",
-        "end": "2026-12-27T18:45:00-05:00",
+        "end": "2026-12-31T05:53:00Z",
         "reviewed-controls": {
           "control-selections": [{ "include-all": {} }]
         },
@@ -61,11 +61,12 @@
           },
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1004",
-            "title": "Bare-Metal Linux Runtime Stress Proof (RC1 Historical Baseline)",
-            "description": "Tiers 1-4 passed on kernel 7.0.0-44-generic with live engine:v1.0.0-beta.32 and ckx-dagger-shim (CapEff=0, NoNewPrivs=1, Seccomp=2, Dagger-in-Dagger blocked, 64/64 MLKEM1024 mTLS, 84/84 ML-DSA-87 receipts). Linked back-matter resources are pinned enclave deployment manifests reviewed alongside the historical RC1 stress summary (not raw runtime logs). GA v1.0.0 bare-metal Linux re-qualification is tracked under POAM-2026-05.",
+            "title": "Bare-Metal Linux Runtime Stress Proof (GA v1.0.0)",
+            "description": "POAM-2026-05 closed 2026-12-31: Tiers 1-4 passed on Ubuntu 24.04.5 LTS (kernel 7.0.0-44-generic, x86_64) against live registry.dagger.io/engine:v1.0.0 with ckx-oci 0.2.0 via ckx-dagger-shim and AWS-LC FIPS 4.3.0 (CMVP #5314): runtime/rust 19/19, default Dagger-in-Dagger mount denied, --insecure-root-capabilities denied, NoNewPrivs=1, Seccomp=2, CapEff=0, CapBnd=0, PR_GET_MDWE=1, RWX_MMAP=BLOCKED, 209/209 Rust FIPS workspace tests, 64/64 MLKEM1024 mTLS, 64/64 sandbox steps, 8/8 breakout 403s, 16/16 revoke 403s, live v1.0.0 parity (Rust 18/18, Zig 18/18, Go 2/2, Python 2/2, C# 2/2, Blood 9/9), 3/3 ssdlc-pipeline FIPS tests, 7 dogfood stage receipts, and 101/101 ML-DSA-87 receipts verified.",
             "methods": ["TEST"],
-            "collected": "2026-12-22T22:53:00-05:00",
+            "collected": "2026-12-31T05:53:00Z",
             "relevant-evidence": [
+              { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9023", "description": "Sanitized bare-metal Linux GA v1.0.0 Tiers 1-4 qualification evidence record." },
               { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9011", "description": "Kata Cloud Hypervisor RuntimeClass definition." },
               { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9012", "description": "Protected-RW engine pool StatefulSet manifest." },
               { "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9013", "description": "Isolated-PR-RO engine pool StatefulSet manifest." },
@@ -130,9 +131,9 @@
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2005",
             "title": "POAM-2026-05: GA v1.0.0 Bare-Metal Linux Re-Qualification",
-            "description": "Historical bare-metal Linux Tiers 1-4 stress evidence was collected on 2026-12-22 against engine:v1.0.0-beta.32 and requires refresh on GA v1.0.0.",
-            "statement": "Track GA v1.0.0 bare-metal Linux re-qualification until executed and verified with ckx-dagger-shim.",
-            "status": "open"
+            "description": "Closed 2026-12-31 after executing Tiers 1-4 bare-metal Linux qualification against official Dagger v1.0.0 GA with ckx-oci 0.2.0 via ckx-dagger-shim and AWS-LC FIPS 4.3.0 (CMVP #5314). Evidence pinned at compliance/assessment/bare-metal-v1.0.0-qualification.json.",
+            "statement": "Closed 2026-12-31: GA v1.0.0 bare-metal Linux Tiers 1-4 passed (101/101 ML-DSA-87 receipts verified).",
+            "status": "closed"
           }
         ],
         "findings": [
@@ -209,14 +210,11 @@
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3007",
             "title": "AC-6.8: Restricted Root Capabilities & Dagger-in-Dagger Block",
-            "description": "Historical RC1 bare-metal proof verified insecureRootCapabilities=false and Dagger-in-Dagger blocked in ckx-dagger-shim; GA v1.0.0 bare-metal Linux re-qualification linked under POAM-2026-05.",
+            "description": "GA v1.0.0 bare-metal Linux proof verified insecureRootCapabilities=false and default Dagger-in-Dagger mount denied fail-closed by ckx-dagger-shim (POAM-2026-05 closed 2026-12-31).",
             "target": { "type": "objective-id", "target-id": "ac-6.8_obj", "status": { "state": "satisfied" } },
             "related-observations": [
               { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1004" },
               { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1005" }
-            ],
-            "related-risks": [
-              { "risk-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2005" }
             ]
           },
           {
@@ -321,14 +319,11 @@
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c3018",
             "title": "SC-39: MicroVM & Seccomp Process Isolation",
-            "description": "Kata Cloud Hypervisor microVM RuntimeClass and RC1 bare-metal ckx-dagger-shim isolation proof recorded; GA v1.0.0 bare-metal Linux re-qualification linked under POAM-2026-05.",
+            "description": "Kata Cloud Hypervisor microVM RuntimeClass and GA v1.0.0 bare-metal ckx-dagger-shim isolation proof verified (NoNewPrivs=1, Seccomp=2, CapEff=0, CapBnd=0, PR_GET_MDWE=1, RWX_MMAP=BLOCKED; POAM-2026-05 closed 2026-12-31).",
             "target": { "type": "objective-id", "target-id": "sc-39_obj", "status": { "state": "satisfied" } },
             "related-observations": [
               { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1004" },
               { "observation-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1005" }
-            ],
-            "related-risks": [
-              { "risk-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2005" }
             ]
           },
           {
@@ -474,12 +469,17 @@
         {
           "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9021",
           "title": "Cyber-Security Scrutiny Package",
-          "rlinks": [{ "href": "../../docs/security/CYBER-SECURITY-SCRUTINY-PACKAGE.md", "hashes": [{ "algorithm": "SHA-384", "value": "ae32c2757c6e1a038470342552a776dd467bd11a8453a6c5663f4af96fdd36d60339a168e0d04693b1769c3b2ecb6660" }] }]
+          "rlinks": [{ "href": "../../docs/security/CYBER-SECURITY-SCRUTINY-PACKAGE.md", "hashes": [{ "algorithm": "SHA-384", "value": "e1f6ad4a35f3d3790bf15a035e4daed3709831c80785097e247991edf60d73cf2d99667e71d76199bc7c98e9a80abbab" }] }]
         },
         {
           "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9022",
           "title": "SSDLC & SLSA Assurance Matrix",
-          "rlinks": [{ "href": "../../docs/security/SSDLC-SLSA-ASSURANCE-MATRIX.md", "hashes": [{ "algorithm": "SHA-384", "value": "f131692417f69085c37f107779887385abcf1b8aa1f9c235ef7277e43e834d6c554f649e7fc66968fa4e8a3b115c34d5" }] }]
+          "rlinks": [{ "href": "../../docs/security/SSDLC-SLSA-ASSURANCE-MATRIX.md", "hashes": [{ "algorithm": "SHA-384", "value": "ce31cd61e40cb1084bf0472762854b571a08ffca2bc6a700d6d438b74467ae4874f5a7183d5544ac7f7d882879c8137a" }] }]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9023",
+          "title": "Bare-Metal Linux GA v1.0.0 Qualification Evidence (POAM-2026-05 Closed)",
+          "rlinks": [{ "href": "../../compliance/assessment/bare-metal-v1.0.0-qualification.json", "hashes": [{ "algorithm": "SHA-384", "value": "ee66988bdc3107ec5d5572166425e3f80ab085519271fc4dfb98a89b8e0b3b9c0257f0023d702505d15b326cfc8c1a6b" }] }]
         }
       ]
     }

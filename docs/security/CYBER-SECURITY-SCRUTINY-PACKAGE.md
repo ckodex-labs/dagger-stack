@@ -1,13 +1,13 @@
 # Cyber Security Scrutiny & Red-Team Readiness Package
 
-> **Version Banner:** `1.0.0-rc.2 (Pre-GA)` — Offline & CI-verified release candidate; bare-metal Linux GA `v1.0.0` re-qualification is tracked under `POAM-2026-05`.
+> **Version Banner:** `1.0.0-rc.2 (Pre-GA)` — Offline, CI, and bare-metal Linux GA `v1.0.0` verified release candidate (`POAM-2026-05` closed 2026-12-31; `POAM-2026-01..04` remain open).
 
 **Platform:** `ckodex-dagger-platform` (`dagger-stack`)
 **Version:** `1.0.0-rc.2` (Pre-GA)
 **Assurance Profile:** CNSA 2.0 Sovereign Strict / FedRAMP High / NIST SP 800-53 Rev. 5 / SLSA Level 3 (target; `SLSA_SOURCE_LEVEL_2_BOOTSTRAP` currently enforced)
 **ABI Version:** `LIBDAGGER_1.2` (`0x00010200`, 34 C11 exports)
-**Date:** 2026-12-26
-**Status:** Offline & CI Verified (Pre-GA) — Ready for Independent External Assessment (`POAM-2026-01..05` open)
+**Date:** 2026-12-31
+**Status:** Offline, CI & Bare-Metal Linux `v1.0.0` GA Verified (Pre-GA) — Ready for Independent External Assessment (`POAM-2026-01..04` open; `POAM-2026-05` closed)
 
 This document provides an external cyber security assessor, penetration tester, or red team with the complete system boundary, Cryptographic Bill of Materials (CBOM), derogation register, closed findings ledger, adversarial test traceability matrix, and reproducible offline verification runbook.
 
@@ -67,7 +67,7 @@ Enforced by `deny.toml` and `ckx-verify audit-cnsa2` across all Rust workspaces,
 | `POAM-2026-02` | `ML-DSA-87` inside CMVP #5314 boundary | Receipt & DSSE SLSA v1.0 signing adapter (`ml-dsa 0.1.3`) | CKODEX Security Architecture Board | Zeroized 32-byte seed, domain-separated context strings, FIPS 204 conformance | `2027-09-30T00:00:00Z` | CMVP-validated `ML-DSA-87` in AWS-LC FIPS successor certificate |
 | `POAM-2026-03` | OpenSSL FIPS provider in Zig container images | `libdagger-zig` / `dagger-lb-zig` `-Dfips=true` runtime | CKODEX Security Architecture Board | Primary TLS termination runs on `dagger-lb-rs` (`--features fips`); Zig fails closed if provider absent | `2027-03-31T00:00:00Z` | Enclave image ships verified `openssl.cnf` FIPS provider |
 | `POAM-2026-04` | Live enclave registry-side `ML-DSA-87` image signature enforcement (`CM-14`) | Operator enclave registry admission hook | CKODEX Security Architecture Board | Offline build/manifest attestation verification via `ckx-verify` and `OciLayoutStore` | `2027-06-30T00:00:00Z` | Registry-side `ML-DSA-87` admission gate deployed and verified |
-| `POAM-2026-05` | Bare-metal Linux GA `v1.0.0` runtime re-qualification | Kata CLH + `ckx-dagger-shim` bare-metal proof | CKODEX Security Architecture Board | Historical RC1 proof ran on `v1.0.0-beta.32`; offline `v1.0.0` parity and `ckx-oci-contract` checks pass | Pre-GA | Live bare-metal Linux run against Dagger `v1.0.0` GA |
+| `POAM-2026-05` | Bare-metal Linux GA `v1.0.0` runtime re-qualification | Kata CLH + `ckx-dagger-shim` bare-metal proof | CKODEX Security Architecture Board | Closed 2026-12-31: Tiers 1-4 passed on Ubuntu 24.04.5 LTS (`kernel 7.0.0-44-generic`) against `engine:v1.0.0` (`compliance/assessment/bare-metal-v1.0.0-qualification.json`) | Closed (2026-12-31) | Live bare-metal Linux run against Dagger `v1.0.0` GA completed |
 
 ---
 
@@ -103,7 +103,7 @@ Every SDK consumes the identical `LIBDAGGER_1.2` C11 ABI (`specs/abi/dagger.h`) 
 | **Formal & Policy Proofs** | Lean 4 (`64/64` theorems), Z3 (`12/12` SMT checks), OPA/Rego (`27/27` policy tests), `buf lint` | `SA-11`, `SC-13`, `CM-7` |
 | **SDK Resilience & Sandbox Containment (`CKX-SBX-001`)** | `ckx-verify sdk-audit` (`31` checks across all 7 SDKs); `RetryPolicy` (`DAGGER_ERR_IO=12` only) + `CircuitBreaker`; `CKX-SBX-001` process containment regression verified on both Rust `1.100.1` and `1.101.0` | `SC-39`, `SI-16`, `CM-7` |
 | **Toolchain Qualification (`CKX-TSC-001` / `ADR-0011`)** | Side-by-side Rust `1.100.1` vs `1.101.0` across 12/12 workspaces (`+0` clippy warning delta), `git-fetch-with-cli = false`, dual-path `trim-paths = "object"` scan, standalone Go stdlib custodian verdict (`QUALIFIED_CANDIDATE`) | `CM-2`, `CM-14`, `SA-11` |
-| **Bare-Metal Linux Runtime Proof (Historical RC1 Baseline)** | Historical RC1 baseline (pending `v1.0.0` GA re-qualification): `linux-dev` (`kernel 7.0.0-44-generic`) live `engine:v1.0.0-beta.32` with `ckx-dagger-shim`, `CapEff=0`, `CapBnd=0`, `NoNewPrivs=1`, `Seccomp=2`, Dagger-in-Dagger blocked, `64/64` `MLKEM1024` mTLS, `64/64` sandbox + `8/8` breakouts quarantined, `16/16` revoke `403`s, `84/84` `ML-DSA-87` receipts verified | `AC-6(4)`, `SC-39`, `AU-12` |
+| **Bare-Metal Linux Runtime Proof (GA `v1.0.0`)** | `POAM-2026-05` closed 2026-12-31: Ubuntu 24.04.5 LTS (`kernel 7.0.0-44-generic`, `x86_64`) live `registry.dagger.io/engine:v1.0.0` with `ckx-oci 0.2.0` via `ckx-dagger-shim` and `AWS-LC FIPS 4.3.0` (CMVP #5314): `runtime/rust` `19/19`, default Dagger-in-Dagger mount denied, `--insecure-root-capabilities` denied, `NoNewPrivs=1`, `Seccomp=2`, `CapEff=0`, `CapBnd=0`, `PR_GET_MDWE=1`, `RWX_MMAP=BLOCKED`, `209/209` Rust FIPS workspace tests, `64/64` `MLKEM1024` mTLS, `64/64` sandbox steps + `8/8` breakout `403`s + `16/16` revoke `403`s, live `v1.0.0` parity (`Rust 18/18`, `Zig 18/18`, `Go 2/2`, `Python 2/2`, `C# 2/2`, `Blood 9/9`), `3/3` `ssdlc-pipeline` FIPS tests, `7` dogfood stage receipts, `101/101` `ML-DSA-87` receipts verified | `AC-6(4)`, `SC-39`, `AU-12` |
 
 ---
 
@@ -155,7 +155,8 @@ cargo run --offline --locked --manifest-path ci/ckx-verify/Cargo.toml -- dmz-sta
 - `compliance/ssp/ckodex-dagger-ssp-oscal.json` (System Security Plan, 22/22 controls mapped)
 - `compliance/assessment/ckodex-assessment-plan-oscal.json` (Assessment Plan)
 - `compliance/assessment/ckodex-assessment-results-oscal.json` (Assessment Results, truthful `not-satisfied` derogations)
-- `compliance/assessment/ckodex-poam-oscal.json` (POA&M, `POAM-2026-01..05`)
+- `compliance/assessment/ckodex-poam-oscal.json` (POA&M, `POAM-2026-01..04` open, `POAM-2026-05` closed)
+- `compliance/assessment/bare-metal-v1.0.0-qualification.json` (2026-12-31 bare-metal Linux GA `v1.0.0` Tiers 1-4 qualification evidence)
 
 Expected terminal signals:
 - `SDK SCHEMA COVERAGE PASSED` (`rust`, `zig`, `swift`, `csharp` 100%, `c_abi_header=EXACT`)
