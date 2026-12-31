@@ -3,6 +3,21 @@
 All notable changes to `ckodex-dagger-platform` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1-rc.1] - 2026-12-31
+
+Community feedback pre-release aligned with upstream Dagger `v1.0.1` (`ac669653c462624f8d14a656e209b40791fba451`).
+
+### Fixed
+
+- **Upstream `v1.0.*` Parity Watchdog:** Updated `ci/ckx-verify/src/schema.rs` and `.github/workflows/upstream-parity-watch.yml` from `v1.0.0*` to `v1.0.*` so patch releases are discovered automatically. Fixed `parity-sync` to read `/response/data/__schema` from `ckx-dagger query --json`, preserve `schema`, `non_builtin_types`, and `public_api_counts` in `UPSTREAM_PROVENANCE.json`, update `ci/modules/*/dagger-module.toml` with rollback on failure, and select Homebrew OpenSSL `curl` on macOS when present.
+
+### Changed
+
+- **Upstream Dagger `v1.0.1` Schema Parity:** Promoted `specs/upstream/dagger-v1.0.1-introspection.json` and `specs/upstream/UPSTREAM_PROVENANCE.json` (`161` total / `153` non-builtin types, `1058` total fields; `103` public objects, `30` enums, `5` inputs, `1006` public fields). Verified the diff vs `v1.0.0` is strictly additive: new types `ArtifactChange`, `ArtifactChangeKind`, `ArtifactChanges`, new fields on `Agent`, `Artifacts`, `LLM`, and `LLMMessage`, new enum values `AgentMessageDelivery.EXPIRED` and `LLMMessageRole.SUMMARY`, and nullable `Boolean` optional arguments on `Agent.{messages,send,transcript}`, `Container.withExec(reproducible)`, and `LLM.{messages,transcript}`. Zero removals, zero kind changes, and zero secret-scheme or `engine.json` key changes.
+- **8-SDK & Go CI Module Regeneration:** Regenerated Rust, Swift, C#, and Blood generated schemas, updated `sdks/zig/src/gen.zig` with the new `ArtifactChange*` types and `Artifacts.changes`, regenerated all 6 Go CI module bindings for `v1.0.1`, updated `EXPECTED_DAGGER_VERSION` handling across live SDK tests, and removed the superseded `specs/upstream/dagger-v1.0.0-introspection.json`.
+- **Version Synchronization & SBOM Refresh:** Synchronized `RELEASE_VERSION` (`1.0.1-rc.1`) across all Cargo/Zig manifests, deploy tags, and `third_party/vendor-*/VENDOR_MANIFEST.json`, re-froze `specs/formal/manifest.sha384.json` (11 pinned files), and refreshed `compliance/sbom/dagger-stack.cdx.json` and `compliance/oscal/*.json`.
+- **Documentation & Visual Reconciliation:** Reconciled stale `LIBDAGGER_1.1`, `32 exports`, `56/56`, `64/64`, `7-SDK`, `10 pinned`, and `POAM-2026-05` references across `README.md`, `SECURITY.md`, `docs/`, `compliance/`, `sdks/*/README.md`, and the 4 HTML architecture visuals to match the verified state (`LIBDAGGER_1.2`, `0x00010200`, `34` exports, Lean 4 `66/66`, Z3 `12/12`, OPA `27/27`, `11` pinned specs, `8` SDKs, `57` SDK audit checks, `POAM-2026-05` closed, `POAM-2026-01..04` open).
+
 ## [1.0.0-rc.2] - 2026-12-29
 
 ### Added

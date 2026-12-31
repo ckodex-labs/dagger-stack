@@ -18,3 +18,7 @@ Proving 100% parity with historical upstream Dagger `v1.0.0-beta.32` across ever
 
 - **Zero-Python Replacement:** `specs/upstream/verify_sdk_schema_coverage.py` and `sdks/wasm-browser/web/bridge.py` were replaced by `ci/ckx-verify sdk-coverage` and `services/ckx-dagger` (`ckx-dagger studio`), respectively.
 - **Dagger `v1.0.0` GA Schema Parity:** Pinned `specs/upstream/dagger-v1.0.0-introspection.json` (`specs/upstream/UPSTREAM_PROVENANCE.json`) now totals `158` types and `1034` fields, with `ckx-verify sdk-coverage` enforcing 100% parity across **`101` public objects**, **`29` enums**, `5` input objects, and **`982` public object fields**.
+
+## Update Note (`v1.0.1-rc.1`)
+
+- **Dagger `v1.0.1` Schema Parity (8 SDKs):** Promoted `specs/upstream/dagger-v1.0.1-introspection.json` (`161` total / `153` non-builtin types, `1058` total fields). `ckx-verify sdk-coverage` now enforces 100% parity across **`103` public objects**, **`30` enums**, `5` input objects, and **`1006` public object fields** across Rust, Swift, C#, and Blood (plus Zig objects and enums).

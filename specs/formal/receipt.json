@@ -9,7 +9,7 @@
     "differential_and_upstream_verified": [
       "39 OPA/Rego differential parity cases (CNSA 2.0 + 5x5 Trust-Zone matrix incl. Z0-specs self-edge denial)",
       "3-way C11 ABI conformance (Rust liblibdagger_ffi.a and Zig libdagger_zig.a; 34 LIBDAGGER_1.2 symbols verified in both Rust and Zig)",
-      "Full upstream Dagger v1.0.0 158-type / 1034-field introspection audit via dagger-cabi-gen",
+      "Full upstream Dagger v1.0.1 161-type / 1058-field introspection audit via dagger-cabi-gen",
       "Upstream config.go engine.json key validation and NDJSON v2 ci/dagger.lock validation",
       "14-point Dagger 1.0 parity feature matrix"
     ],
@@ -70,18 +70,18 @@
       "engine_json_keys_valid": true,
       "schema_audit": {
         "core_types_verified": 12,
-        "enum_types": 31,
+        "enum_types": 32,
         "input_object_types": 5,
         "interface_types": 4,
-        "object_types": 109,
+        "object_types": 111,
         "scalar_types": 9,
         "status": "PASS",
-        "total_fields": 1034,
-        "total_types": 158
+        "total_fields": 1058,
+        "total_types": 161
       },
       "secret_scheme_lockstep": "COHERENT",
       "status": "PASS",
-      "upstream_tag": "v1.0.0"
+      "upstream_tag": "v1.0.1"
     }
   },
   "lean4": {
@@ -304,13 +304,13 @@
       "specs/policy/leased_scope.rego": "8698429d423570b7bf27482358ba30479d2696b7df9c6a889b37a95141cfbd2e748c168c3d0ff5ad21140abb47f91cdf",
       "specs/policy/supply_chain.rego": "2dcf3bcdf89f9ad9da16c5972b02a4513a5ec1db1fb2efd737ed9670f1ecf5f92214f64bca5042b65fe33f2de415f085",
       "specs/policy/zone_boundaries.rego": "e4d8280706fd5be955650dbbc61d3d2ba9c8ea0fa064780fb719764c90639bc6823358a17c455f5a0575c6130cb7b3ca",
-      "specs/upstream/UPSTREAM_PROVENANCE.json": "051934b90941a55e55ac7c245d428162b8952f396454097f6907f324ccdb490773594643fce22c530851e4ce9ea6fd00",
-      "specs/upstream/dagger-v1.0.0-introspection.json": "9b9fd5b83ba4f3e3529a7f29cb96573f4508eb76561f36e83264ea7651d508678247d02c810a244cca7c2a3d7599a86e"
+      "specs/upstream/UPSTREAM_PROVENANCE.json": "0b31e9cd3579dc34eea1a28287ad3dbf4c730a283416a4e0aaffee224989711eeb088bdeff25d196c1f49f924f6364ac",
+      "specs/upstream/dagger-v1.0.1-introspection.json": "49481b40492bc8ae7784730e379e65fd58b323544cadada8506d340b9b9daef2d5ab87c1ebf3ac78e548655bb66897d6"
     },
     "files_verified": 11
   },
   "schema": "ckodex.formal.verification-receipt.v1",
-  "timestamp_unix_s": 1798500419,
+  "timestamp_unix_s": 1798699590,
   "z3_smt2": {
     "obligations_unsat": 12,
     "results": {

@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       target_tag:
-        description: "Optional specific upstream v1.0.0* tag to compare against"
+        description: "Optional specific upstream v1.0.* tag to compare against"
         required: false
         default: ""
 
@@ -100,13 +100,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check upstream Dagger v1.0.0* parity via ckx-verify
+      - name: Check upstream Dagger v1.0.* parity via ckx-verify
         env:
           TARGET_TAG: ${{ github.event.inputs.target_tag }}
         run: |
           if [ -n "$TARGET_TAG" ]; then
             case "$TARGET_TAG" in
-              v1.0.0*) ;;
+              *..*|*/*) echo "error: invalid target_tag" >&2; exit 2 ;;
+              v1.0.*) ;;
               *) echo "error: invalid target_tag" >&2; exit 2 ;;
             esac
             cargo run --offline --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- parity-sync --check-only --strict-up-to-date --tag "$TARGET_TAG"

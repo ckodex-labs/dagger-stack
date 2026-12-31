@@ -1,9 +1,9 @@
 # Cyber Security Scrutiny & Red-Team Readiness Package
 
-> **Version Banner:** `1.0.0-rc.2 (Pre-GA)` — Offline, CI, and bare-metal Linux GA `v1.0.0` verified release candidate (`POAM-2026-05` closed 2026-12-31; `POAM-2026-01..04` remain open).
+> **Version Banner:** `1.0.1-rc.1 (Pre-GA)`. Offline, CI, and bare-metal Linux GA `v1.0.0` verified release candidate aligned with Dagger `v1.0.1` (`POAM-2026-05` closed 2026-12-31; `POAM-2026-01..04` remain open).
 
 **Platform:** `ckodex-dagger-platform` (`dagger-stack`)
-**Version:** `1.0.0-rc.2` (Pre-GA)
+**Version:** `1.0.1-rc.1` (Pre-GA)
 **Assurance Profile:** CNSA 2.0 Sovereign Strict / FedRAMP High / NIST SP 800-53 Rev. 5 / SLSA Level 3 (target; `SLSA_SOURCE_LEVEL_2_BOOTSTRAP` currently enforced)
 **ABI Version:** `LIBDAGGER_1.2` (`0x00010200`, 34 C11 exports)
 **Date:** 2026-12-31
@@ -19,7 +19,7 @@ This document provides an external cyber security assessor, penetration tester, 
 Z0 Normative Contracts (specs/)        — C11 ABI, Protobufs, Lean 4 + Z3 proofs, OPA/Rego gates
 Z1 Runtime Substrate (ckx-zygote)      — runtime/rust/ckx-oci-contract + ckx-zygote (Linux shim: ckx-dagger-shim) + AF_UNIX
 Z2 FIPS Client Core (libdagger-rs/zig) — AWS-LC FIPS #5314, TLS 1.3 MLKEM1024, ML-DSA-87 receipts
-Z3 Polyglot SDKs & L7 Services         — Rust, Zig, Go, Swift, Python, WASM, C# (.NET) + L7 proxies
+Z3 Polyglot SDKs & L7 Services         — Rust, Zig, Go, Swift, Python, WASM, C# (.NET), Blood + L7 proxies
 Z4 Enclave Infrastructure & CI         — Kata CLH microVMs, SPIRE/Vault, 6 offline Go CI modules
 ```
 
@@ -92,16 +92,16 @@ Every SDK consumes the identical `LIBDAGGER_1.2` C11 ABI (`specs/abi/dagger.h`) 
 
 | Adversarial / Regression Class | Coverage | Control Mapping |
 | :--- | :--- | :--- |
-| **Universal C11 ABI Parity (2/2 backends)** | Rust `liblibdagger_ffi` + Zig `libdagger_zig` verified identically by C harness, Go (`purego`), Swift 6, Python (`cffi`), C# (`.NET` pure-BCL), and WASM | `SI-7`, `SC-13` |
-| **GraphQL Schema 100% Parity** | `dagger-cabi-gen` verified by `ckx-verify sdk-coverage` (`101/101` objects, `29/29` enums, `5/5` inputs, `982/982` fields across Rust, Swift, C#; Zig objects/enums) | `CM-7`, `SI-10` |
+| **Universal C11 ABI Parity (2/2 backends)** | Rust `liblibdagger_ffi` + Zig `libdagger_zig` verified identically by C harness, Go (`purego`), Swift 6, Python (`cffi`), C# (`.NET` pure-BCL), Blood (`0.0.27`), and WASM | `SI-7`, `SC-13` |
+| **GraphQL Schema 100% Parity** | `dagger-cabi-gen` verified by `ckx-verify sdk-coverage` (`103/103` objects, `30/30` enums, `5/5` inputs, `1006/1006` fields across Rust, Swift, C#, Blood; Zig objects/enums) | `CM-7`, `SI-10` |
 | **Crypto / Transport Downgrade Attacks** | FIPS POST failure fail-closed, `tcp://` & non-loopback `http://` rejection, `P-256`/`Ed25519` SPKI cert rejection, `Ed25519` SLSA & reset-evidence downgrade rejection | `SC-8(1)`, `SC-12`, `SC-13` |
 | **HTTP/1.1 Smuggling & Framing Attacks** | TE.0, duplicate `Content-Length`, malformed header CRLF/NUL, premature EOF, binary body preservation, chunked framing | `SC-8`, `SI-10` |
 | **Secret Boundaries & Memory Hygiene** | All 11 Dagger 1.0 schemes (`env://`..`llmconfig://`), `> 128000` B rejection, invalid/bare URI rejection, `Zeroizing` / `ZeroMemory` scrubbing | `IA-5`, `SC-28` |
 | **SLSA L3 Offline Supply-Chain Tampering** | Missing bundle, wrong `artifact_digest_ref`, mutated signature hex, `Ed25519` downgrade bundle (`ckx-verify negative-tamper` + C#/Python/Swift tests) | `CM-14`, `SI-7`, `SR-11` |
 | **Leased Scope `I1–I12` Adversarial Suite** | `I1` pool/network escalation, `I2` deadline extension, `I3` budget over-carve, `I4` derive-while-draining/closed, `I5` `heartbeat_missed > 3` & push revoke, `I6` first-cause + Quarantine severity escalation (no downgrade), `I9` Quarantine reboot without reset evidence & forged reset evidence, `I11` signed shutdown receipt | `AC-6`, `AU-12`, `SC-39` |
 | **FFI Boundary, Injection & Lifetime** | Corrupted `struct_size`, unknown `flags`, `NULL` pointers, embedded `\0` rejected before FFI, GraphQL injection escaping (`\r\n\u0007`, quotes), use-after-dispose (`ObjectDisposedException`), double-dispose idempotency, 16-task concurrency stress | `SI-10`, `SI-16` |
-| **Formal & Policy Proofs** | Lean 4 (`64/64` theorems), Z3 (`12/12` SMT checks), OPA/Rego (`27/27` policy tests), `buf lint` | `SA-11`, `SC-13`, `CM-7` |
-| **SDK Resilience & Sandbox Containment (`CKX-SBX-001`)** | `ckx-verify sdk-audit` (`31` checks across all 7 SDKs); `RetryPolicy` (`DAGGER_ERR_IO=12` only) + `CircuitBreaker`; `CKX-SBX-001` process containment regression verified on both Rust `1.100.1` and `1.101.0` | `SC-39`, `SI-16`, `CM-7` |
+| **Formal & Policy Proofs** | Lean 4 (`66/66` theorems), Z3 (`12/12` SMT checks), OPA/Rego (`27/27` policy tests), `buf lint` | `SA-11`, `SC-13`, `CM-7` |
+| **SDK Resilience & Sandbox Containment (`CKX-SBX-001`)** | `ckx-verify sdk-audit` (`57` checks across all 8 SDKs); `RetryPolicy` (`DAGGER_ERR_IO=12` only) + `CircuitBreaker`; `CKX-SBX-001` process containment regression verified on both Rust `1.100.1` and `1.101.0` | `SC-39`, `SI-16`, `CM-7` |
 | **Toolchain Qualification (`CKX-TSC-001` / `ADR-0011`)** | Side-by-side Rust `1.100.1` vs `1.101.0` across 12/12 workspaces (`+0` clippy warning delta), `git-fetch-with-cli = false`, dual-path `trim-paths = "object"` scan, standalone Go stdlib custodian verdict (`QUALIFIED_CANDIDATE`) | `CM-2`, `CM-14`, `SA-11` |
 | **Bare-Metal Linux Runtime Proof (GA `v1.0.0`)** | `POAM-2026-05` closed 2026-12-31: Ubuntu 24.04.5 LTS (`kernel 7.0.0-44-generic`, `x86_64`) live `registry.dagger.io/engine:v1.0.0` with `ckx-oci 0.2.0` via `ckx-dagger-shim` and `AWS-LC FIPS 4.3.0` (CMVP #5314): `runtime/rust` `19/19`, default Dagger-in-Dagger mount denied, `--insecure-root-capabilities` denied, `NoNewPrivs=1`, `Seccomp=2`, `CapEff=0`, `CapBnd=0`, `PR_GET_MDWE=1`, `RWX_MMAP=BLOCKED`, `209/209` Rust FIPS workspace tests, `64/64` `MLKEM1024` mTLS, `64/64` sandbox steps + `8/8` breakout `403`s + `16/16` revoke `403`s, live `v1.0.0` parity (`Rust 18/18`, `Zig 18/18`, `Go 2/2`, `Python 2/2`, `C# 2/2`, `Blood 9/9`), `3/3` `ssdlc-pipeline` FIPS tests, `7` dogfood stage receipts, `101/101` `ML-DSA-87` receipts verified | `AC-6(4)`, `SC-39`, `AU-12` |
 
@@ -112,7 +112,7 @@ Every SDK consumes the identical `LIBDAGGER_1.2` C11 ABI (`specs/abi/dagger.h`) 
 All core checks execute 100% **offline** with zero external network access:
 
 ```bash
-# 1. Full normative, formal, crypto, FIPS audit, SLSA L3, OSCAL 1.2.3, zero-debt, lint & 7-SDK suite
+# 1. Full normative, formal, crypto, FIPS audit, SLSA L3, OSCAL 1.2.3, zero-debt, lint & 8-SDK suite
 make test-all
 
 # 2. Live FIPS 140-3 (AWS-LC FIPS v3 CMVP #5314) tests across Rust crates/services, C# --require-live-fips, + isolated Zig -Dfips=true
@@ -159,13 +159,13 @@ cargo run --offline --locked --manifest-path ci/ckx-verify/Cargo.toml -- dmz-sta
 - `compliance/assessment/bare-metal-v1.0.0-qualification.json` (2026-12-31 bare-metal Linux GA `v1.0.0` Tiers 1-4 qualification evidence)
 
 Expected terminal signals:
-- `SDK SCHEMA COVERAGE PASSED` (`rust`, `zig`, `swift`, `csharp` 100%, `c_abi_header=EXACT`)
+- `SDK SCHEMA COVERAGE PASSED` (`rust`, `zig`, `swift`, `csharp`, `blood` 100%, `c_abi_header=EXACT`)
 - `FIPS 140-3 AUDIT PASSED` (`rust_crates=9, cmvp=5314, release_fail_closed=true`)
 - `SLSA VERIFICATION AUDIT PASSED` (`dsse_v1=enabled, slsa_v1=enabled, cbom=1.7`)
 - `SBOM-TOOLS AUDIT PASSED` (`cyclonedx=1.7, oscal=1.2.3, standards=cnsa2,pqc,cisa-2026,ntia,ssdf`)
 - `OSCAL 1.2.3 CHECK PASSED` (`documents=7/7, offline_catalog=verified, components=5/5, controls=22/22, dangling_refs=0`)
 - `CNSA 2.0 SUPPLY-CHAIN AUDIT PASSED` (`active_banned_deps=0, active_banned_primitives=0`)
 - `ZERO-DEBT AUDIT PASSED` (`0` debt markers, `0` prod Rust `unwrap/expect`, `0` lint allows)
-- `SDK ASSURANCE AUDIT PASSED: sdks=7, checks_passed=31`
+- `SDK ASSURANCE AUDIT PASSED: sdks=8, checks_passed=57`
 - `UNIVERSAL C# C ABI SUITE: passed=32, failed=0` (`2/2 IMPLEMENTATIONS PASSED`)
 - `ZONE Z4 DEPLOY & CI VALIDATION PASSED` (`ENCLAVE_READY`)

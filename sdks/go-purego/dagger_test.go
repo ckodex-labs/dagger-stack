@@ -478,8 +478,12 @@ func TestLiveDaggerEngine(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ExecuteGraphQL({version}): %v", err)
 			}
-			if !strings.Contains(string(vResp), "v1.0.0") {
-				t.Fatalf("unexpected live version response: %s", vResp)
+			expectedVer := os.Getenv("EXPECTED_DAGGER_VERSION")
+			if expectedVer == "" {
+				expectedVer = "v1.0."
+			}
+			if !strings.Contains(string(vResp), expectedVer) {
+				t.Fatalf("unexpected live version response: %s (expected %s)", vResp, expectedVer)
 			}
 
 			dResp, err := cli.ExecuteGraphQL(

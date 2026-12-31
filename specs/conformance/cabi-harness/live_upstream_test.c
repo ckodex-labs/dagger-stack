@@ -99,7 +99,7 @@ int main(void) {
     /* 1. Live {version} query */
     const char *expected_ver = getenv("EXPECTED_DAGGER_VERSION");
     if (!expected_ver || expected_ver[0] == '\0') {
-        expected_ver = "v1.0.0";
+        expected_ver = "v1.0.1";
     }
     static const char q_ver[] = "{version}";
     dagger_bytes_t resp_ver = {0};
@@ -109,7 +109,7 @@ int main(void) {
     );
     ASSERT_TRUE(
         bytes_contains(resp_ver.data, resp_ver.len, expected_ver),
-        "live engine reports expected Dagger v1.0.0 version"
+        "live engine reports expected Dagger v1.0.1 version"
     );
     dagger_bytes_free(&resp_ver);
     clear_err(&err);

@@ -662,7 +662,7 @@ fn testTmpPathZ(buf: []u8, comptime fmt: []const u8, args: anytype) ![:0]const u
 
 test "thin zig sdk reuses canonical dagger_sdk and runs over Zone Z2 cabi session" {
     try std.testing.expectEqual(@as(u32, (1 << 16) | (2 << 8)), dagger_abi_version());
-    try std.testing.expectEqualStrings("v1.0.0", sdk.core.version.engine_version);
+    try std.testing.expectEqualStrings("v1.0.1", sdk.core.version.engine_version);
     try std.testing.expectEqual(@as(usize, 11), sdk.core.secrets.allowed_secret_schemes.len);
     try std.testing.expect(@hasDecl(sdk.api, "Workspace"));
     try std.testing.expect(@hasDecl(sdk.api, "Changeset"));

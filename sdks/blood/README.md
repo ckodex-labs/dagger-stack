@@ -1,4 +1,4 @@
-# Blood Dagger v1.0.0 SDK (`sdks/blood`)
+# Blood Dagger v1.0.1 SDK (`sdks/blood`)
 
 Zone `Z3` zero-cryptography Blood (`0.0.27`) binding consuming the universal Zone `Z2` C11 ABI (`LIBDAGGER_1.2`, `0x00010200`, 34 exports) over both Rust (`liblibdagger_ffi`) and Zig (`libdagger_zig`) shared libraries.
 
@@ -9,7 +9,7 @@ Zone `Z3` zero-cryptography Blood (`0.0.27`) binding consuming the universal Zon
 - `src/types.blood` - status codes, option/output structs, enums, and `DaggerError` (preserving receipt JSON on failure).
 - `src/resilience.blood` - `is_retryable` (`STATUS_IO = 12` only), bounded `RetryPolicy` with splitmix64 jitter, and deterministic `CircuitBreaker` with single-probe half-open gating.
 - `src/client.blood` - `linear struct` handles (`Library`, `Client`, `QueryBuilder`, `CancelToken`, `SecretHandle`, `Scope`), `GraphQlTransport` effect service, and `execute_graphql_resilient`.
-- `src/schema.blood` - AOT-generated Dagger `v1.0.0` GraphQL schema (`101/101` objects, `29/29` enums, `5/5` inputs, `982/982` fields) using `std.json.Cursor`.
+- `src/schema.blood` - AOT-generated Dagger `v1.0.1` GraphQL schema (`103/103` objects, `30/30` enums, `5/5` inputs, `1006/1006` fields) using `std.json.Cursor`.
 
 ## Safety Guarantees
 
@@ -23,7 +23,7 @@ Zone `Z3` zero-cryptography Blood (`0.0.27`) binding consuming the universal Zon
 
 ```sh
 cargo run --locked --manifest-path client-core/codegen/dagger-cabi-gen/Cargo.toml -- \
-  --emit-blood specs/upstream/dagger-v1.0.0-introspection.json --out-dir sdks/blood/src
+  --emit-blood specs/upstream/dagger-v1.0.1-introspection.json --out-dir sdks/blood/src
 ```
 
 ## Build & Test

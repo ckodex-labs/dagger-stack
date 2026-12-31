@@ -1152,7 +1152,8 @@ namespace Ckodex.Dagger.Tests
             }
             using DaggerClient client = lib.OpenClient($"http://127.0.0.1:{port.Trim()}/query");
             string ver = client.Query().Version();
-            Assert(ver.Contains("v1.0.0"), $"unexpected live version: {ver}");
+            string expectedVer = Environment.GetEnvironmentVariable("EXPECTED_DAGGER_VERSION") ?? "v1.0.";
+            Assert(ver.Contains(expectedVer), $"unexpected live version: {ver} (expected {expectedVer})");
             string contents = client.Query()
                 .Directory()
                 .WithNewFile("cs.txt", "cs-cabi-live")

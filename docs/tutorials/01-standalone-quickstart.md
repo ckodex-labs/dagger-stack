@@ -1,4 +1,4 @@
-# Tutorial 1: Standalone Quickstart (`v1.0.0-rc.2`)
+# Tutorial 1: Standalone Quickstart (`v1.0.1-rc.1`)
 
 This tutorial walks through verifying a fresh clone of `ckodex-dagger-platform` from scratch, building and testing all Trust Zones (`Z0`–`Z4`), packaging standalone SDK tarballs, staging an offline air-gap bundle, and viewing the architecture visuals locally.
 
@@ -31,7 +31,7 @@ Run the full Zone `Z0`–`Z4` verification suite. Default `make` targets resolve
 make verify
 ```
 
-This builds `ci/ckx-verify` and runs schema diff tests, 100% SDK schema coverage (`101` public objects / `29` enums / `982` fields for Dagger `v1.0.0`), Lean 4 (`56/56` theorems) + Z3 (`12/12` obligations) + negative tamper drills, CNSA 2.0 & FIPS 140-3 audits, SLSA/SBOM/OSCAL `1.2.3` checks, publish-audit, zero-debt, sanity gates (`SC-01..SC-12`), `buf lint`, and `opa test -v specs/policy` (`27/27`).
+This builds `ci/ckx-verify` and runs schema diff tests, 100% SDK schema coverage (`103` public objects / `30` enums / `1006` fields for Dagger `v1.0.1`), Lean 4 (`66/66` theorems) + Z3 (`12/12` obligations) + negative tamper drills, CNSA 2.0 & FIPS 140-3 audits, SLSA/SBOM/OSCAL `1.2.3` checks, publish-audit, zero-debt, sanity gates (`SC-01..SC-12`), `buf lint`, and `opa test -v specs/policy` (`27/27`).
 
 ---
 
@@ -65,13 +65,13 @@ Generate reproducible, `ML-DSA-87`-signed per-SDK tarballs under `artifacts/sdk-
 make sdk-package
 ```
 
-Inspect `artifacts/sdk-packages/SHA384SUMS` and `artifacts/sdk-packages/SDK_RELEASE_MANIFEST.json` to confirm all 7 archives passed digest and signature verification.
+Inspect `artifacts/sdk-packages/SHA384SUMS` and `artifacts/sdk-packages/SDK_RELEASE_MANIFEST.json` to confirm all 8 archives passed digest and signature verification.
 
 ---
 
-## Step 5: Run Live Upstream Dagger `v1.0.0` Parity Tests (Optional)
+## Step 5: Run Live Upstream Dagger `v1.0.1` Parity Tests (Optional)
 
-If Docker and a pinned `.cache/dagger-v1.0.0/dagger` binary are available, validate live `dagger api with-session` parity across Rust, Zig, Go, Swift, C#, and Browser WASM:
+If Docker and a pinned `.cache/dagger-v1.0.1/dagger` binary are available, validate live `dagger api with-session` parity across Rust, Zig, Go, Swift, C#, and Browser WASM (Blood parity runs offline in `make test-blood-sdk`):
 
 ```sh
 make parity-live
@@ -119,5 +119,5 @@ Then open in your browser:
 | `rustc --version` is not `1.100.1` | `rustup` toolchain `1.100.1` or `wasm32-unknown-unknown` target not installed | Run `rustup show` in repo root to let `rustup` install from [rust-toolchain.toml](../../rust-toolchain.toml). |
 | `AIRGAP_OFFLINE=1 make verify` fails with missing crate cache | Offline mode enabled before staging vendors | Run `make airgap-bundle` online first, or omit `AIRGAP_OFFLINE=1` to use default `--locked` online resolution. |
 | `dagger-stack-3d-explainer.html` shows blank canvas on `file://` | Browser blocks ES module imports over `file://` | Serve locally via `python3 -m http.server -d docs/architecture 8080` and open `http://127.0.0.1:8080/dagger-stack-3d-explainer.html`. |
-| `make parity-live` fails on missing `.cache/dagger-v1.0.0/dagger` or socket | Docker daemon stopped or upstream Dagger `v1.0.0` CLI not cached | Start Docker and stage `.cache/dagger-v1.0.0/dagger`, or run offline `make test-all` instead. |
+| `make parity-live` fails on missing `.cache/dagger-v1.0.1/dagger` or socket | Docker daemon stopped or upstream Dagger `v1.0.1` CLI not cached | Start Docker and stage `.cache/dagger-v1.0.1/dagger`, or run offline `make test-all` instead. |
 | `make verify` fails on `opa` or `buf` | `opa` or `buf` CLI missing from `PATH` | Install `opa` (e.g., `/opt/homebrew/bin/opa` or on `PATH`) and `buf`, then re-run `make verify`. |

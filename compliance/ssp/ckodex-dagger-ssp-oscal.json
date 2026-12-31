@@ -3,8 +3,8 @@
     "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5ae001",
     "metadata": {
       "title": "ckodex-dagger-platform System Security Plan (FedRAMP High / CNSA 2.0)",
-      "last-modified": "2026-12-26T22:00:00-05:00",
-      "version": "1.0.0-rc.2",
+      "last-modified": "2026-12-31T06:41:29Z",
+      "version": "1.0.1-rc.1",
       "oscal-version": "1.2.3",
       "roles": [
         {
@@ -316,7 +316,7 @@
               "implementation-status": {
                 "state": "implemented"
               },
-              "description": "Lean 4 (66/66 theorems), Z3 (12/12 unsat), OPA (27/27 default-deny), negative tamper, and 7-SDK adversarial test suites.",
+              "description": "Lean 4 (66/66 theorems), Z3 (12/12 unsat), OPA (27/27 default-deny), negative tamper, and 8-SDK adversarial test suites.",
               "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0b01"
             }
           ]
