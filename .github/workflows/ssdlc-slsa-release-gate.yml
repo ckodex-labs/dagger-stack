@@ -47,6 +47,18 @@ jobs:
           key: rust-ws-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             rust-ws-${{ runner.os }}-
+      - name: Cache pinned sbom-tools 0.5.0 binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/sbom-tools
+          key: sbom-tools-0.5.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Ensure pinned sbom-tools 0.5.0 is installed
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/sbom-tools" ] || ! "$HOME/.cargo/bin/sbom-tools" --version | grep -q "0.5.0"; then
+            cargo install --locked sbom-tools --version 0.5.0
+          fi
+          sbom-tools --version
+          sbom-tools --version | grep -q "0.5.0"
       - name: Test standalone Rust runtime, codegen, core, services, and pipeline workspaces
         run: |
           (cd runtime/rust && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
