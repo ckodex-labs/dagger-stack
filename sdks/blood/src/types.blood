@@ -301,6 +301,12 @@ pub struct ScopeShutdownOptions {
 }
 
 @derive(Copy)
+pub struct HeartbeatSignal {
+    pub acked: bool = true
+    pub remote_revoked: bool = false
+}
+
+@derive(Copy)
 pub struct ScopeStatus {
     pub phase: ScopePhase
     pub first_cause: ScopeCancelCause

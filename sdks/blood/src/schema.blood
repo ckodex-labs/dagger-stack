@@ -1068,6 +1068,7 @@ pub fn PipelineLabel.to_graphql(v: PipelineLabel) -> GraphQLLiteral {
     GraphQLLiteral.InputObj(fields)
 }
 
+@derive(Copy)
 pub struct PortForward {
     pub frontend: Option<i64> = .None
     pub backend: i64
@@ -6805,7 +6806,6 @@ pub fn LLM.with_system_prompt(obj: LLM, prompt: str) -> LLM {
     LLM { chain: next_chain }
 }
 
-@derive(Copy)
 pub struct LLMWithResponseOpts {
     pub input_tokens: Option<i64> = .None
     pub output_tokens: Option<i64> = .None

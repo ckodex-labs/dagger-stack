@@ -927,6 +927,10 @@ pub fn write_h2_error_response<W: Write>(
 /// Stream abstraction supporting non-blocking bidirectional relaying across TCP & TLS 1.3.
 pub trait DuplexIo: Read + Write {
     fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()>;
+
+    fn has_pending_write(&self) -> bool {
+        false
+    }
 }
 
 impl DuplexIo for TcpStream {
@@ -939,11 +943,19 @@ impl DuplexIo for Cnsa2TlsServerStream {
     fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
         self.set_nonblocking(nonblocking)
     }
+
+    fn has_pending_write(&self) -> bool {
+        Cnsa2TlsServerStream::has_pending_write(self)
+    }
 }
 
 impl DuplexIo for Cnsa2TlsClientStream {
     fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
         self.set_nonblocking(nonblocking)
+    }
+
+    fn has_pending_write(&self) -> bool {
+        Cnsa2TlsClientStream::has_pending_write(self)
     }
 }
 
@@ -1002,7 +1014,10 @@ pub fn pump_bidirectional_with_deadline<C: DuplexIo, U: DuplexIo>(
                 }
                 Err(e)
                     if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
-                Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
+                Err(e)
+                    if e.kind() == ErrorKind::UnexpectedEof
+                        || e.kind() == ErrorKind::ConnectionReset =>
+                {
                     client_eof = true;
                     progressed = true;
                 }
@@ -1032,6 +1047,13 @@ pub fn pump_bidirectional_with_deadline<C: DuplexIo, U: DuplexIo>(
                     if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => break Err(e),
             }
+        } else if upstream.has_pending_write() {
+            match upstream.flush() {
+                Ok(()) => progressed = true,
+                Err(e)
+                    if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => break Err(e),
+            }
         }
 
         if !upstream_eof && u2c.len() < PUMP_BUF_CAP {
@@ -1046,7 +1068,10 @@ pub fn pump_bidirectional_with_deadline<C: DuplexIo, U: DuplexIo>(
                 }
                 Err(e)
                     if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
-                Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
+                Err(e)
+                    if e.kind() == ErrorKind::UnexpectedEof
+                        || e.kind() == ErrorKind::ConnectionReset =>
+                {
                     upstream_eof = true;
                     progressed = true;
                 }
@@ -1076,16 +1101,29 @@ pub fn pump_bidirectional_with_deadline<C: DuplexIo, U: DuplexIo>(
                     if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => break Err(e),
             }
+        } else if client.has_pending_write() {
+            match client.flush() {
+                Ok(()) => progressed = true,
+                Err(e)
+                    if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => break Err(e),
+            }
         }
 
         if progressed {
             last_activity = Instant::now();
             idle_sleep_ms = 1;
         }
-        if client_eof && c2u.is_empty() && upstream_eof && u2c.is_empty() {
+        if client_eof
+            && c2u.is_empty()
+            && !upstream.has_pending_write()
+            && upstream_eof
+            && u2c.is_empty()
+            && !client.has_pending_write()
+        {
             break Ok(());
         }
-        if upstream_eof && u2c.is_empty() && c2u.is_empty() {
+        if upstream_eof && u2c.is_empty() && c2u.is_empty() && !client.has_pending_write() {
             break Ok(());
         }
         if !progressed {
@@ -1103,7 +1141,12 @@ pub fn pump_bidirectional_with_deadline<C: DuplexIo, U: DuplexIo>(
 
     let restore_c = client.set_nonblocking_io(false);
     let restore_u = upstream.set_nonblocking_io(false);
-    loop_res.and(restore_c).and(restore_u)
+    let final_flush_c = if loop_res.is_ok() && client.has_pending_write() {
+        client.flush()
+    } else {
+        Ok(())
+    };
+    loop_res.and(restore_c).and(restore_u).and(final_flush_c)
 }
 
 #[cfg(test)]
