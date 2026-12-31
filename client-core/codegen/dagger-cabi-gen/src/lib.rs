@@ -2586,6 +2586,36 @@ fn blood_type_is_copy(ty: &TypeRef) -> bool {
     }
 }
 
+fn blood_estimated_field_size(ty: &TypeRef, optional: bool) -> usize {
+    let base = match unwrap_non_null(ty) {
+        TypeRef::List(_) => 24,
+        TypeRef::Named { kind, name } => match kind.as_str() {
+            "ENUM" => 8,
+            "INPUT_OBJECT" => 64,
+            _ => match name.as_str() {
+                "Int" | "Float" => 8,
+                "Boolean" => 8,
+                _ => 24,
+            },
+        },
+        TypeRef::NonNull(_) => 24,
+    };
+    if optional { base + 8 } else { base }
+}
+
+fn blood_struct_should_derive_copy<T>(
+    items: &[T],
+    ty_of: impl Fn(&T) -> &TypeRef,
+    optional_of: impl Fn(&T) -> bool,
+) -> bool {
+    let all_copy = items.iter().all(|item| blood_type_is_copy(ty_of(item)));
+    let est_size: usize = items
+        .iter()
+        .map(|item| blood_estimated_field_size(ty_of(item), optional_of(item)))
+        .sum();
+    all_copy && est_size <= 64
+}
+
 fn blood_value_type(ty: &TypeRef) -> String {
     match unwrap_non_null(ty) {
         TypeRef::List(inner) => format!("Vec<{}>", blood_value_type(inner)),
@@ -3017,6 +3047,13 @@ pub fn query() -> Query {
 
     // Emit all INPUT_OBJECTs
     for inp in &catalog.input_objects {
+        if blood_struct_should_derive_copy(
+            &inp.fields,
+            |f| &f.type_ref,
+            |f| !matches!(f.type_ref, TypeRef::NonNull(_)),
+        ) {
+            out.push_str("@derive(Copy)\n");
+        }
         out.push_str(&format!("pub struct {} {{\n", inp.name));
         for f in &inp.fields {
             let bname = blood_ident(&f.name);
@@ -3077,7 +3114,7 @@ pub fn query() -> Query {
                 None
             } else {
                 let sname = format!("{oname}{}Opts", to_pascal_case(&f.name));
-                if opt_args.iter().all(|a| blood_type_is_copy(&a.type_ref)) {
+                if blood_struct_should_derive_copy(&opt_args, |a| &a.type_ref, |_| true) {
                     out.push_str("@derive(Copy)\n");
                 }
                 out.push_str(&format!("pub struct {sname} {{\n"));

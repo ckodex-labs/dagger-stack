@@ -407,3 +407,157 @@ fn h2_grpc_bidirectional_streaming_and_multi_pool_governance() {
     gate.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn h2_bidirectional_immediate_upstream_close_stress() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "dagger-lb-h2-stress-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let ca_kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "CKODEX H2 Stress CA");
+    let ca_cert = ca_params.self_signed(&ca_kp).unwrap();
+    let ca_path = dir.join("ca.pem");
+    fs::write(&ca_path, ca_cert.pem()).unwrap();
+    let issuer = Issuer::new(ca_params, ca_kp);
+
+    let (lb_cert, lb_key) = issue_svid(
+        &dir,
+        "lb",
+        "spiffe://ckodex.internal/services/dagger-lb",
+        &issuer,
+    );
+    let (eng_cert, eng_key) = issue_svid(
+        &dir,
+        "eng",
+        "spiffe://ckodex.internal/engines/protected-rw",
+        &issuer,
+    );
+    let (prot_cert, prot_key) = issue_svid(
+        &dir,
+        "prot",
+        "spiffe://ckodex.internal/ci/protected/main",
+        &issuer,
+    );
+
+    let engine = H2EchoMtlsEngine::start(ca_path.clone(), eng_cert, eng_key);
+    let pool_cfg_path = dir.join("pools.json");
+    let cfg = PoolConfigFile {
+        max_cpu_bps: Some(8500),
+        max_mem_bps: Some(8500),
+        protected_rw: vec![PoolNodeSpec {
+            engine_id: "engine-rw-01".to_string(),
+            endpoint: engine.addr.to_string(),
+        }],
+        isolated_pr_ro: vec![],
+    };
+    fs::write(&pool_cfg_path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    let router: Arc<RwLock<RendezvousRouter>> = Arc::new(RwLock::new(
+        build_router_from_sources(Some(&pool_cfg_path), &[], &[]).unwrap(),
+    ));
+    router.write().unwrap().reconcile_pool_endpoints(
+        EnginePool::ProtectedRw,
+        &[("engine-rw-01".to_string(), engine.addr.to_string())],
+    );
+
+    let acceptor = Arc::new(
+        Cnsa2TlsAcceptor::from_spec(&TlsServerConfigSpec {
+            ca_path: ca_path.clone(),
+            cert_path: lb_cert.clone(),
+            key_path: lb_key.clone(),
+            profile: Cnsa2TlsProfile::TransitionalX509,
+            require_client_auth: true,
+        })
+        .unwrap(),
+    );
+    let audit = Arc::new(SignedMemoryAuditSink::new(Arc::new(
+        MlDsa87Signer::from_seed([0x77; 32]),
+    )));
+    let lb = DaggerLoadBalancerServer::start_tls_governed(
+        "127.0.0.1:0",
+        acceptor,
+        router,
+        audit,
+        ProxyGovernanceConfig {
+            gate_addr: None,
+            upstream: UpstreamTransport::Cnsa2Mtls(UpstreamTlsSpec {
+                ca_path: ca_path.clone(),
+                cert_path: lb_cert,
+                key_path: lb_key,
+                profile: Cnsa2TlsProfile::TransitionalX509,
+                server_name_override: Some("localhost".to_string()),
+            }),
+            ..ProxyGovernanceConfig::default()
+        },
+        64,
+    )
+    .unwrap();
+
+    let prot_client = TlsSessionClient {
+        config: TlsEngineConfig {
+            host_port: lb.local_addr().to_string(),
+            server_name: "localhost".to_string(),
+            path: "/moby.buildkit.v1.Control/Session".to_string(),
+            ca_path: Some(ca_path),
+            cert_path: Some(prot_cert),
+            key_path: Some(prot_key),
+        },
+        profile: Cnsa2TlsProfile::TransitionalX509,
+        session_token: String::new().into(),
+        timeout: Duration::from_secs(5),
+    };
+
+    for i in 0..20usize {
+        let (mut stream, _) = prot_client.connect_verified_with_alpn(&[b"h2"]).unwrap();
+        stream.write_all(HTTP2_PREFACE).unwrap();
+        write_frame(&mut stream, 0x04, 0x00, 0, &[]);
+        let mut hblock = Vec::new();
+        encode_hpack_literal_without_indexing(&mut hblock, ":method", "POST");
+        encode_hpack_literal_without_indexing(
+            &mut hblock,
+            ":path",
+            "/moby.buildkit.v1.Control/Session",
+        );
+        encode_hpack_literal_without_indexing(&mut hblock, "content-type", "application/grpc");
+        encode_hpack_literal_without_indexing(&mut hblock, "x-ckodex-branch-tier", "protected");
+        encode_hpack_literal_without_indexing(
+            &mut hblock,
+            "x-docker-expose-session-uuid",
+            &format!("h2-stress-{i}"),
+        );
+        write_frame(&mut stream, 0x01, 0x04, 1, &hblock);
+        stream.flush().unwrap();
+
+        let (ftype, _, _, _) = read_frame(&mut stream).unwrap();
+        assert_eq!(ftype, 0x04, "iter {i}");
+        write_frame(&mut stream, 0x00, 0x00, 1, b"chunk-1");
+        let (f1, _, s1, p1) = read_frame(&mut stream).unwrap();
+        assert_eq!(
+            (f1, s1, p1.as_slice()),
+            (0x00, 1, b"echo:chunk-1".as_slice()),
+            "iter {i}"
+        );
+        write_frame(&mut stream, 0x00, 0x01, 1, b"chunk-2");
+        let (f2, flags2, s2, p2) = read_frame(&mut stream).unwrap();
+        assert_eq!(
+            (f2, s2, flags2, p2.as_slice()),
+            (0x00, 1, 0x01, b"echo:chunk-2".as_slice()),
+            "iter {i}"
+        );
+        drop(stream);
+    }
+    assert_eq!(engine.hits.load(Ordering::SeqCst), 20);
+    lb.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}

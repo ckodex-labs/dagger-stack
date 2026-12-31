@@ -791,6 +791,83 @@ impl Write for BoundedTlsStream<'_> {
     }
 }
 
+fn stream_flush_pending_tls<D>(
+    conn: &mut ConnectionCommon<D>,
+    sock: &mut TcpStream,
+) -> std::io::Result<()> {
+    while conn.wants_write() {
+        match conn.write_tls(sock) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    ErrorKind::WriteZero,
+                    "TLS write returned 0 bytes",
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn stream_read_nonblocking_safe<D>(
+    conn: &mut ConnectionCommon<D>,
+    sock: &mut TcpStream,
+    buf: &mut [u8],
+) -> std::io::Result<usize> {
+    loop {
+        match conn.reader().read(buf) {
+            Ok(n) => return Ok(n),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e),
+        }
+        // Best-effort flush of queued TLS handshake/ticket/alert bytes without failing reads.
+        if conn.wants_write() {
+            let _ = stream_flush_pending_tls(conn, sock);
+        }
+        match conn.read_tls(sock) {
+            Ok(0) => {
+                let _ = conn.process_new_packets();
+                return conn.reader().read(buf);
+            }
+            Ok(_) => {
+                conn.process_new_packets()
+                    .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn stream_write_nonblocking_safe<D>(
+    conn: &mut ConnectionCommon<D>,
+    sock: &mut TcpStream,
+    buf: &[u8],
+) -> std::io::Result<usize> {
+    // Drain previously buffered ciphertext before accepting new plaintext so a retry
+    // after WouldBlock never duplicates records already inside `conn`.
+    stream_flush_pending_tls(conn, sock)?;
+    let n = conn.writer().write(buf)?;
+    if let Err(e) = stream_flush_pending_tls(conn, sock)
+        && !matches!(
+            e.kind(),
+            ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+        )
+    {
+        return Err(e);
+    }
+    Ok(n)
+}
+
+fn stream_flush_nonblocking_safe<D>(
+    conn: &mut ConnectionCommon<D>,
+    sock: &mut TcpStream,
+) -> std::io::Result<()> {
+    conn.writer().flush()?;
+    stream_flush_pending_tls(conn, sock)?;
+    sock.flush()
+}
+
 /// Verified server-side CNSA 2.0 TLS 1.3 mTLS stream carrying negotiated parameters
 /// and the single authenticated SPIFFE X.509-SVID URI SAN (if client auth presented one).
 pub struct Cnsa2TlsServerStream {
@@ -827,6 +904,10 @@ impl Cnsa2TlsServerStream {
         self.inner.sock.set_write_timeout(dur)
     }
 
+    pub fn has_pending_write(&self) -> bool {
+        self.inner.conn.wants_write()
+    }
+
     pub fn close_gracefully(&mut self) {
         flush_close_notify_bounded(&mut self.inner.conn, &mut self.inner.sock);
     }
@@ -834,17 +915,17 @@ impl Cnsa2TlsServerStream {
 
 impl Read for Cnsa2TlsServerStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.inner.read(buf)
+        stream_read_nonblocking_safe(&mut self.inner.conn, &mut self.inner.sock, buf)
     }
 }
 
 impl Write for Cnsa2TlsServerStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.inner.write(buf)
+        stream_write_nonblocking_safe(&mut self.inner.conn, &mut self.inner.sock, buf)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
+        stream_flush_nonblocking_safe(&mut self.inner.conn, &mut self.inner.sock)
     }
 }
 
@@ -1008,6 +1089,10 @@ impl Cnsa2TlsClientStream {
         self.inner.sock.set_nonblocking(nonblocking)
     }
 
+    pub fn has_pending_write(&self) -> bool {
+        self.inner.conn.wants_write()
+    }
+
     pub fn close_gracefully(&mut self) {
         flush_close_notify_bounded(&mut self.inner.conn, &mut self.inner.sock);
     }
@@ -1015,17 +1100,17 @@ impl Cnsa2TlsClientStream {
 
 impl Read for Cnsa2TlsClientStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.inner.read(buf)
+        stream_read_nonblocking_safe(&mut self.inner.conn, &mut self.inner.sock, buf)
     }
 }
 
 impl Write for Cnsa2TlsClientStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.inner.write(buf)
+        stream_write_nonblocking_safe(&mut self.inner.conn, &mut self.inner.sock, buf)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
+        stream_flush_nonblocking_safe(&mut self.inner.conn, &mut self.inner.sock)
     }
 }
 
@@ -2238,5 +2323,68 @@ mod tests {
             "TLS handshake timeout took too long: {elapsed2:?}"
         );
         srv2.join().unwrap();
+    }
+
+    #[test]
+    fn nonblocking_cnsa2_tls_duplex_flushes_without_duplication_or_eof_loss() {
+        let pki = generate_test_pki("nb-duplex", &rcgen::PKCS_ECDSA_P384_SHA384);
+        let acceptor = Cnsa2TlsAcceptor::from_der(
+            load_certs(&pki.ca_path).unwrap(),
+            vec![pki.srv_cert.clone()],
+            pki.srv_key.clone_key(),
+            Cnsa2TlsProfile::TransitionalX509,
+            false,
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let expected: Vec<u8> = (0..64 * 1024usize).map(|i| (i % 251) as u8).collect();
+        let expected_srv = expected.clone();
+
+        let srv = thread::spawn(move || {
+            let (sock, _) = listener.accept().unwrap();
+            let mut tls = acceptor.accept(sock).unwrap();
+            tls.set_nonblocking(true).unwrap();
+            let mut written = 0usize;
+            while written < expected_srv.len() {
+                match tls.write(&expected_srv[written..]) {
+                    Ok(n) => written += n,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(e) => panic!("server nonblocking write failed: {e}"),
+                }
+            }
+            tls.set_nonblocking(false).unwrap();
+            tls.flush().unwrap();
+            tls.close_gracefully();
+        });
+
+        let uri = format!(
+            "tls://{addr}?ca_path={}&server_name=localhost",
+            pki.ca_path.display()
+        );
+        let client =
+            TlsSessionClient::from_uri(&uri, None, Cnsa2TlsProfile::TransitionalX509, "tok")
+                .unwrap();
+        let mut tls = client.connect_verified_duplex_with_alpn(&[b"h2"]).unwrap();
+        tls.set_nonblocking(true).unwrap();
+        let mut received = Vec::with_capacity(expected.len());
+        let mut buf = [0u8; 4096];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while received.len() < expected.len() && Instant::now() < deadline {
+            match tls.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => received.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof => break,
+                Err(e) => panic!("client nonblocking read failed: {e}"),
+            }
+        }
+        assert_eq!(received.len(), expected.len());
+        assert_eq!(received, expected);
+        srv.join().unwrap();
     }
 }

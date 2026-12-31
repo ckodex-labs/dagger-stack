@@ -1,0 +1,6 @@
+{
+  "affine": [
+    "dagger.CircuitBreaker",
+    "dagger.LLMWithResponseOpts"
+  ]
+}

@@ -693,9 +693,9 @@ pub fn Scope.cancel(
     drop_if_nonzero(err_buf)
 }
 
-pub fn Scope.heartbeat(scope: Scope, acked: bool, remote_revoked: bool) needs { Sys } fails { DaggerError } {
-    let ack: u32 = if acked { 1u32 } else { 0u32 }
-    let rev: u32 = if remote_revoked { 1u32 } else { 0u32 }
+pub fn Scope.heartbeat(scope: Scope, signal: HeartbeatSignal) needs { Sys } fails { DaggerError } {
+    let ack: u32 = if signal.acked { 1u32 } else { 0u32 }
+    let rev: u32 = if signal.remote_revoked { 1u32 } else { 0u32 }
     let err_buf: u64 = 0u64
     let err_len: u64 = 0u64
     let st = Sys.scope_heartbeat(scope.id, ack, rev, mut err_buf, mut err_len)

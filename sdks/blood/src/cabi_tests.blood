@@ -292,7 +292,7 @@ priv fn verify_backend_parity(backend: BackendKind) needs { Sys, std.sys.Net, st
             child_scope_urn: "urn:ckx:scope:blood-child",
         })?
         defer child_scope.free()
-        root_scope.heartbeat(true, false)?
+        root_scope.heartbeat(HeartbeatSignal { acked: true, remote_revoked: false })?
         let st = root_scope.status()?
         assert !st.cancelled
         assert st.open_children >= 1u32
