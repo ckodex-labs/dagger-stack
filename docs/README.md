@@ -36,11 +36,11 @@ Authoritative matrices, status tables, security controls, compliance mappings, a
 
 | Document | Scope |
 | :--- | :--- |
-| [sdks/README.md](sdks/README.md) | 7-SDK matrix, `LIBDAGGER_1.1` status table (`0..17`), copy-paste quickstarts |
+| [sdks/README.md](sdks/README.md) | 8-SDK matrix, `LIBDAGGER_1.2` status table (`0..17`), copy-paste quickstarts |
 | [sdks/RESILIENCE-AND-MEMORY-SAFETY.md](sdks/RESILIENCE-AND-MEMORY-SAFETY.md) | `RetryPolicy` (`DAGGER_ERR_IO=12` only), `CircuitBreaker`, FFI/WASM memory-safety matrix |
 | [sdks/BENCHMARKS.md](sdks/BENCHMARKS.md) | `WARMUP=100` / `SAMPLES=1000` methodology and measured ARM64 Darwin Workstation results |
 
-Per-SDK READMEs: [Rust](../sdks/rust/README.md) | [Zig](../sdks/zig/README.md) | [Go `purego`](../sdks/go-purego/README.md) | [Swift 6](../sdks/swift/README.md) | [C# (.NET)](../sdks/csharp/README.md) | [Python (CFFI)](../sdks/python-cffi/README.md) | [WASM (Browser/Node)](../sdks/wasm-browser/README.md)
+Per-SDK READMEs: [Rust](../sdks/rust/README.md) | [Zig](../sdks/zig/README.md) | [Go `purego`](../sdks/go-purego/README.md) | [Swift 6](../sdks/swift/README.md) | [C# (.NET)](../sdks/csharp/README.md) | [Python (CFFI)](../sdks/python-cffi/README.md) | [WASM (Browser/Node)](../sdks/wasm-browser/README.md) | [Blood](../sdks/blood/README.md)
 
 ### Security, Compliance & Scrutiny
 
@@ -56,7 +56,7 @@ Per-SDK READMEs: [Rust](../sdks/rust/README.md) | [Zig](../sdks/zig/README.md) |
 ```sh
 make verify           # Offline formal, Rego, CNSA 2.0, FIPS, SLSA, sbom-tools, OSCAL 1.2.3 & zero-debt gates
 make sbom-audit       # Offline sbom-tools CycloneDX 1.7 + CBOM -> OSCAL 1.2.3 validation & quality gate
-make sdk-audit        # Resilience, memory-safety & Git CLI hardening audit across all 7 SDKs
+make sdk-audit        # Resilience, memory-safety & Git CLI hardening audit across all 8 SDKs
 make sdk-bench        # Cross-SDK benchmark sweep -> ci/bench/results/sdk-benchmarks.json
 make sdk-package      # Deterministic ML-DSA-87 signed SDK archives + CDX 1.7 + OSCAL 1.2.3 -> artifacts/sdk-packages/
 make scrutiny-bundle  # Self-contained OSCAL 1.2.3 + CDX 1.7 assessor bundle -> artifacts/scrutiny-bundle/

@@ -1,6 +1,6 @@
 # Polyglot SDKs (`sdks/`)
 
-Zone `Z3` ships seven thin, zero-cryptography Dagger 1.0 SDKs bound to the single Zone `Z2` C11 ABI (`LIBDAGGER_1.1`, `0x00010100`, 32 exports defined in [dagger.h](../../specs/abi/dagger.h) and [libdagger.map](../../specs/abi/libdagger.map)) or, for the browser, the zero-network `wasm32-unknown-unknown` verification kernel.
+Zone `Z3` ships eight thin, zero-cryptography Dagger 1.0 SDKs bound to the single Zone `Z2` C11 ABI (`LIBDAGGER_1.2`, `0x00010200`, 34 exports defined in [dagger.h](../../specs/abi/dagger.h) and [libdagger.map](../../specs/abi/libdagger.map), adding `dagger_eval_submit` and `dagger_client_wait_handle`) or, for the browser, the zero-network `wasm32-unknown-unknown` verification kernel.
 
 ## Zero-Crypto Zone Z3 Discipline
 
@@ -9,7 +9,7 @@ Zone `Z3` ships seven thin, zero-cryptography Dagger 1.0 SDKs bound to the singl
 - **No C-to-host callback requirement for async event loops.** Go `purego` and Python CFFI integrate via `dagger_client_poll_fd()` + `dagger_client_drain_events()`.
 - **Offline locked dependencies.** Every SDK builds and tests offline without fetching external packages.
 
-## 7-SDK Capability Matrix
+## 8-SDK Capability Matrix
 
 | SDK | Path | Backend Pairing | Leased Scope (I1–I12) | Resilience Primitives | Memory-Safety Model |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -20,6 +20,7 @@ Zone `Z3` ships seven thin, zero-cryptography Dagger 1.0 SDKs bound to the singl
 | **C# (.NET)** | [sdks/csharp](../../sdks/csharp) | Pure-BCL `NativeLibrary` (`zero NuGet`) over `rust-ffi` & `zig-cabi` | `DaggerScope` (full I1–I12) | `RetryPolicy`, `CircuitBreaker`, `IsRetryableStatus`, `ExecuteGraphQlResilient` (`Resilience.cs`) | `SafeHandle` + `DangerousAddRef`/`DangerousRelease` in `try/finally`, `ObjectDisposedException.ThrowIf`, `CryptographicOperations.ZeroMemory` |
 | **Python (CFFI/ctypes)** | [sdks/python-cffi](../../sdks/python-cffi) | Dynamic `ctypes` loader over `rust-ffi` & `zig-cabi` (optional user SDK) | `DaggerScope` (full I1–I12) | `RetryPolicy`, `CircuitBreaker`, `is_retryable_status`, `execute_graphql_resilient` (`libdagger_client.py`) | `weakref.finalize` + `threading.Lock` + idempotent `close()`, strong library ref, `bytearray` scrubbing in `finally` |
 | **WASM (Browser/Node)** | [sdks/wasm-browser](../../sdks/wasm-browser) | Standalone `wasm32-unknown-unknown` kernel (`regorus 0.15.0` + `ml-dsa 0.1.3`) | `leased_scope.rego` embedded + `inspect_leased_scope_trace` | `RetryPolicy`, `CircuitBreaker`, `MAX_RESPONSE_BYTES`, `AbortSignal`, `executeWithResilience` (`dagger-wasm.mjs`) | `#![forbid(unsafe_code)]` kernel, `MAX_WASM_INPUT_BYTES` (2 MiB), `MAX_JSON_DEPTH` (64), explicit `wasm_alloc`/`wasm_dealloc` in `finally` |
+| **Blood (`0.0.27`)** | [sdks/blood](../../sdks/blood) | C11 shim (`csrc/cabi_shim.c`, 35 `blood_dagger_*` exports) over `rust-ffi` & `zig-cabi` | `linear struct Scope` (full I1–I12) | `RetryPolicy`, `CircuitBreaker`, `is_retryable`, `execute_graphql_resilient` (`src/resilience.blood`, `src/client.blood`) | Zero `std.Unsafe`, `linear struct` handles, deferred `dlclose`/`FreeLibrary`, `D-02` cross-library affinity, `std.mem.volatile_zero` + `dagger_secure_zero` |
 
 ## Shared C11 Status Codes (`dagger_status_t`)
 
@@ -61,7 +62,7 @@ cd client-core/zig/libdagger-zig && zig build
 use dagger_client::{CryptoProfile, DaggerRuntime};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(DaggerRuntime::abi_version(), 0x0001_0100);
+    assert_eq!(DaggerRuntime::abi_version(), 0x0001_0200);
     DaggerRuntime::init(CryptoProfile::Cnsa2Strict)?;
     let fips = DaggerRuntime::fips_status()?;
     println!("module={} post_verified={}", fips.module_name, fips.post_verified);
@@ -130,6 +131,20 @@ Run tests:
 cd sdks/wasm-browser/kernel && cargo test --offline --locked && cargo build --offline --locked --target wasm32-unknown-unknown --release --target-dir target-wasm
 node sdks/wasm-browser/web/test_wasm_browser.mjs
 ```
+
+### 8. Blood `0.0.27` (`sdks/blood`)
+
+```sh
+make test-blood-sdk
+```
+
+Or run directly inside `sdks/blood/`:
+
+```sh
+cd sdks/blood && blood check && blood lint && DAGGER_REPO_ROOT="$(git rev-parse --show-toplevel)" DAGGER_SESSION_TOKEN=loopback-fixture blood test
+```
+
+`sdks/blood/csrc/cabi_shim.c` compiles with `-std=c11 -Wall -Wextra -Werror -O2` and dynamically loads `liblibdagger_ffi` or `libdagger_zig`. Blood source code uses `linear struct` handles, zero `std.Unsafe`, and zero cryptographic logic.
 
 ## Further Reading
 

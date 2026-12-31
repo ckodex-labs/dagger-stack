@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Promoted Anti-Trap Sanity Gates (`SC-01..SC-12`):** New `ckx-verify sanity-gates` subcommand wired into `make verify` and GitHub Actions.
 - **Go CI Module Wire-Capture Tests:** Added `ci/modules/rust-ci/internal/dagger/dagger_gen_test.go` verifying balanced GraphQL braces, resolved `DirectoryID`/`CacheVolumeID`, empty-token rejection, and HTTP 200 GraphQL error propagation.
 - **Typed Swift C VTable Loader:** Added `sdks/swift/Sources/CDaggerABI/{include/dagger_loader.h,dagger_loader.c}`, eliminating `unsafeBitCast` from `DaggerClient.swift`.
+- **Blood (`0.0.27`) Dagger `v1.0.0` SDK:** Added `sdks/blood/` with `csrc/cabi_shim.c` (35 `blood_dagger_*` exports over `LIBDAGGER_1.2`, generation-tagged handle tables, deferred `dlclose`/`FreeLibrary`, `D-02` cross-library affinity, `dagger_secure_zero`), `linear struct` handles (`Library`, `Client`, `QueryBuilder`, `CancelToken`, `SecretHandle`, `Scope`), `GraphQlTransport` effect service, `RetryPolicy`/`CircuitBreaker`, `dagger-cabi-gen --emit-blood` (101 objects, 29 enums, 5 inputs, 982 fields), 8-SDK coverage in `ci/ckx-verify`, and `make test-blood-sdk`. Verified on macOS arm64 and bare-metal Ubuntu 24.04 Linux x86_64 (`9/9` passed against both `liblibdagger_ffi` and `libdagger_zig`).
 
 ### Changed
 

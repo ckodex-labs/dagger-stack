@@ -1,6 +1,6 @@
 # Offline Deterministic SDK Release Packaging
 
-This document describes the air-gap-ready packaging, cryptographic signing, SBOM/provenance integration, path hygiene, and independent consumer verification workflow for all seven `dagger-stack` SDKs and the Zone `Z0` C11 ABI headers.
+This document describes the air-gap-ready packaging, cryptographic signing, SBOM/provenance integration, path hygiene, and independent consumer verification workflow for all eight `dagger-stack` SDKs and the Zone `Z0` C11 ABI headers.
 
 ---
 
@@ -9,7 +9,7 @@ This document describes the air-gap-ready packaging, cryptographic signing, SBOM
 Implemented in `ci/ckx-verify` ([sdk_assurance.rs](../../ci/ckx-verify/src/sdk_assurance.rs)) and exposed through the root [Makefile](../../Makefile):
 
 ```sh
-# 1. Run static resilience, memory-safety, and Git CLI hardening audit across all 7 SDKs
+# 1. Run static resilience, memory-safety, and Git CLI hardening audit across all 8 SDKs
 make sdk-audit
 
 # 2. Build deterministic per-SDK tarballs, generate SDK_RELEASE_MANIFEST.json,
@@ -33,7 +33,7 @@ cargo run --offline --locked --manifest-path ci/ckx-verify/Cargo.toml -- \
 
 ## 2. Deterministic Archive Format
 
-`ckx-verify sdk-package --out <dir>` packages all seven SDKs (`rust`, `zig`, `go-purego`, `swift`, `csharp`, `python-cffi`, `wasm-browser`) plus the Zone `Z0` C11 ABI headers (`specs/abi/dagger.h`, `specs/abi/libdagger.map`) into reproducible per-SDK `.tar.gz` archives:
+`ckx-verify sdk-package --out <dir>` packages all eight SDKs (`rust`, `zig`, `go-purego`, `swift`, `csharp`, `python-cffi`, `wasm-browser`, `blood`) plus the Zone `Z0` C11 ABI headers (`specs/abi/dagger.h`, `specs/abi/libdagger.map`) into reproducible per-SDK `.tar.gz` archives:
 
 - **Timestamp pinning:** `SOURCE_DATE_EPOCH` fixes archive header modification times.
 - **Canonical ordering:** Directory entries are sorted lexicographically prior to insertion.
@@ -112,7 +112,7 @@ On a disconnected enclave workstation importing `artifacts/sdk-packages`:
 # 2. Verify archive digests + ML-DSA-87 signature against pinned trusted-root.json
 ckx-verify sdk-package --verify sdk-packages
 
-# 3. Verify unpacked ABI header matches LIBDAGGER_1.1 (0x00010100) and legal files are bundled
+# 3. Verify unpacked ABI header matches LIBDAGGER_1.2 (0x00010200) and legal files are bundled
 tar -tzf sdk-packages/ckodex-dagger-sdk-rust-1.0.0-rc.2.tar.gz | grep -E 'dagger\.h|LICENSE|NOTICE'
 
 # 4. Verify repository release signatures with the published SSH allowed_signers file
