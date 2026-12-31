@@ -73,14 +73,10 @@ lint:
 		echo "zig fmt --check $$zp"; \
 		(cd "$$zp" && zig fmt --check build.zig src/) || exit 1; \
 	done
-	@unfmt="$$(gofmt -l sdks/go-purego ci/modules)"; test -z "$$unfmt" || { echo "gofmt drift: $$unfmt" >&2; exit 1; }
+	@unfmt="$$(gofmt -l sdks/go-purego)"; test -z "$$unfmt" || { echo "gofmt drift: $$unfmt" >&2; exit 1; }
 	(cd sdks/go-purego && $(GO_PROXY_ENV) CGO_ENABLED=0 GOWORK=off go vet ./...)
 	(cd sdks/go-purego && GOOS=windows GOARCH=amd64 $(GO_PROXY_ENV) CGO_ENABLED=0 GOWORK=off go vet ./...)
 	(cd sdks/go-purego && tmpbin="$$(mktemp -t ckx-gopurego-win.XXXXXX)" && trap 'rm -f "$$tmpbin"' EXIT && GOOS=windows GOARCH=amd64 $(GO_PROXY_ENV) CGO_ENABLED=0 GOWORK=off go test -c -o "$$tmpbin" ./...)
-	@for mod in ci/modules/*; do \
-		echo "go vet+test $$mod"; \
-		(cd "$$mod" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./... && GOOS=windows GOARCH=amd64 GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go test ./...) || exit 1; \
-	done
 	GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ci/qualify/rust-1.101/custodian-verify.go
 	@for f in sdks/wasm-browser/web/dagger-wasm.mjs sdks/wasm-browser/web/cockpit.mjs sdks/wasm-browser/web/test_wasm_browser.mjs; do \
 		node --check "$$f" || exit 1; \
@@ -127,7 +123,7 @@ test-python-sdk:
 test-csharp-sdk:
 	DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release
 
-# Live FIPS 140-3 (AWS-LC FIPS v3 CMVP #5314) tests and isolated Zig -Dfips=true builds
+# Live FIPS 140-3 (AWS-LC FIPS 4.3.0; NIST CMVP #5596 static, OE applicability under audit) tests and isolated Zig -Dfips=true builds
 test-fips:
 	cd client-core/rust && cargo test $(CARGO_OFFLINE_FLAG) --locked --features fips
 	cd client-core/rust && cargo build $(CARGO_OFFLINE_FLAG) --locked -p libdagger-ffi --features fips --target-dir target-cabi-fips

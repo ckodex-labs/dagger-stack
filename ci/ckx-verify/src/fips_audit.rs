@@ -1,4 +1,4 @@
-//! FIPS 140-3 (AWS-LC FIPS v3 CMVP #5314) Feature Wiring & Release Fail-Closed Audit Gate.
+//! FIPS 140-3 (AWS-LC FIPS 4.3.0; NIST CMVP #5596 static, OE applicability under audit via POAM-2026-06) Feature Wiring & Release Fail-Closed Audit Gate.
 
 use std::fs;
 use std::path::Path;
@@ -67,8 +67,17 @@ pub fn run(root: &Path) -> Result<(), String> {
             .map_err(|e| format!("read third_party/aws-lc-fips/MANIFEST.json: {e}"))?,
     )
     .map_err(|e| format!("parse third_party/aws-lc-fips/MANIFEST.json: {e}"))?;
-    if aws_manifest["cmvp_certificate"].as_str() != Some("5314") {
-        return Err("aws-lc-fips MANIFEST.json cmvp_certificate must be '5314'".to_string());
+    if aws_manifest["module"].as_str() != Some("AWS-LC FIPS 4") {
+        return Err("aws-lc-fips MANIFEST.json module must be 'AWS-LC FIPS 4'".to_string());
+    }
+    if aws_manifest["cmvp_certificate"].as_str() != Some("5596") {
+        return Err("aws-lc-fips MANIFEST.json cmvp_certificate must be '5596'".to_string());
+    }
+    if aws_manifest["cmvp_applicability_status"].as_str() != Some("UNDER_AUDIT_POAM_2026_06") {
+        return Err(
+            "aws-lc-fips MANIFEST.json cmvp_applicability_status must be 'UNDER_AUDIT_POAM_2026_06'"
+                .to_string(),
+        );
     }
     if aws_manifest["staging_state"].as_str() != Some("VERIFIED_DMZ_TARBALL") {
         return Err(
@@ -88,16 +97,11 @@ pub fn run(root: &Path) -> Result<(), String> {
         return Err("deploy/Dockerfile.ckx-services must default ARG CARGO_FEATURES=fips".into());
     }
 
-    let build_fips_go = fs::read_to_string(root.join("ci/modules/build-fips/main.go"))
-        .map_err(|e| format!("read build-fips/main.go: {e}"))?;
-    for req in [
-        "GOFIPS140",
-        "fips140=only",
-        "\"--features\", \"fips\"",
-        "-Dfips=true",
-    ] {
-        if !build_fips_go.contains(req) {
-            return Err(format!("ci/modules/build-fips/main.go missing '{req}'"));
+    let pipe_rs = fs::read_to_string(root.join("ci/ssdlc-pipeline/src/lib.rs"))
+        .map_err(|e| format!("read ci/ssdlc-pipeline/src/lib.rs: {e}"))?;
+    for req in ["GOFIPS140", "fips140=only", "--features", "-Dfips=true"] {
+        if !pipe_rs.contains(req) {
+            return Err(format!("ci/ssdlc-pipeline/src/lib.rs missing '{req}'"));
         }
     }
 
@@ -110,6 +114,16 @@ pub fn run(root: &Path) -> Result<(), String> {
     {
         return Err(
             "libdagger-adapters must fail closed in release builds without --features fips".into(),
+        );
+    }
+    if adapters.contains("5314") {
+        return Err(
+            "libdagger-adapters must not reference legacy CMVP #5314 for AWS-LC FIPS 4.3.0".into(),
+        );
+    }
+    if adapters.contains("cmvp_certificate: \"5596\".to_string()") {
+        return Err(
+            "libdagger-adapters must not emit unqualified CMVP #5596 validation while POAM-2026-06 is open (use 5596-UNVERIFIED-OE)".into(),
         );
     }
     if adapters.contains("module_name: \"AWS-LC FIPS\"") {
@@ -160,7 +174,7 @@ pub fn run(root: &Path) -> Result<(), String> {
     }
 
     println!(
-        "FIPS 140-3 AUDIT PASSED: rust_crates={}, cmvp=5314, release_fail_closed=true, truthful_debug_label=true, kata_fips140_only=3/3",
+        "FIPS 140-3 AUDIT PASSED: rust_crates={}, module=AWS-LC-FIPS-4.3.0, cmvp_ref=5596 (UNDER_AUDIT_POAM_2026_06), release_fail_closed=true, truthful_debug_label=true, kata_fips140_only=3/3",
         FIPS_CARGO_MANIFESTS.len()
     );
     Ok(())

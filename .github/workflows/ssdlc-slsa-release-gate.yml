@@ -150,12 +150,9 @@ jobs:
           make -C specs/conformance/cabi-harness test-zig
       - name: Run Linux C ABI regression and SONAME version-script gates
         run: make -C client-core/conformance test-rust test-zig linux-soname-rust linux-soname-zig
-      - name: Verify and test offline Go CI modules and Go purego SDK
+      - name: Verify and test offline Go purego SDK (polyglot compatibility)
         run: |
-          for mod in rust-ci zig-ci build-fips verify-parity release-bundle parity-watch; do
-            (cd "ci/modules/$mod" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go build ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go test -v ./...)
-          done
-          unfmt="$(gofmt -l sdks/go-purego ci/modules)"
+          unfmt="$(gofmt -l sdks/go-purego)"
           test -z "$unfmt" || { echo "gofmt drift: $unfmt" >&2; exit 1; }
           (cd sdks/go-purego && CGO_ENABLED=0 GOWORK=off go vet ./... && CGO_ENABLED=0 GOWORK=off DAGGER_SESSION_TOKEN=loopback-fixture go test ./...)
       - name: Run Python universal C ABI suite (Rust and Zig)
@@ -267,7 +264,7 @@ jobs:
           key: gov-cargo-${{ runner.os }}-${{ hashFiles('ci/ckx-verify/Cargo.lock', 'client-core/rust/Cargo.lock') }}
           restore-keys: |
             gov-cargo-${{ runner.os }}-
-      - name: Run ckx-verify governance, CNSA 2.0, FIPS, SLSA, OSCAL, manifest, DMZ, zero-debt, SDK audit, and sanity gates
+      - name: Run ckx-verify governance, CNSA 2.0, FIPS, SLSA, OSCAL, manifest, DMZ, zero-debt, SDK audit, scrutiny bundle, and publish audit
         run: |
           cargo build --locked --manifest-path ci/ckx-verify/Cargo.toml
           cargo test --locked --manifest-path ci/ckx-verify/Cargo.toml
@@ -283,15 +280,122 @@ jobs:
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- zero-debt
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sdk-audit
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sanity-gates
-          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- publish-audit
+          make scrutiny-bundle
+          REQUIRE_GITLEAKS=0 make publish-audit
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- json-check
+      - name: Upload public release assurance artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-release-assurance
+          path: |
+            artifacts/publish-readiness
+            artifacts/scrutiny-bundle
+
+  public-fips-and-release-assurance:
+    name: Public Linux FIPS, Release Bundles & Fresh-Consumer SDKs
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      DO_NOT_TRACK: "1"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+      CARGO_TARGET_DIR: /tmp/ckx-ci-fips-target
+      CGO_ENABLED: "0"
+      GOWORK: "off"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DAGGER_SESSION_TOKEN: loopback-fixture
+      ZIG_CRYPTO_PREFIX: /home/linuxbrew/.linuxbrew/opt/openssl@4
+      LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@4/lib
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup pinned Go 1.27 toolchain
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          cache: false
+      - name: Install pinned Rust 1.100.1 with wasm32 target
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown
+          rustc --version | grep -q "1.100.1"
+      - name: Install Zig and OpenSSL 4 via Linuxbrew
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          /home/linuxbrew/.linuxbrew/bin/brew install zig openssl@4
+          echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+      - name: Cache Cargo registry and FIPS build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            /tmp/ckx-ci-fips-target
+          key: fips-rel-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            fips-rel-${{ runner.os }}-
+      - name: Cache pinned sbom-tools 0.5.0 binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/sbom-tools
+          key: sbom-tools-0.5.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Ensure pinned sbom-tools 0.5.0 is installed
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/sbom-tools" ] || ! "$HOME/.cargo/bin/sbom-tools" --version | grep -q "0.5.0"; then
+            cargo install --locked sbom-tools --version 0.5.0
+          fi
+          sbom-tools --version | grep -q "0.5.0"
+      - name: Run Linux AWS-LC FIPS 4.3.0 workspace tests and Zig -Dfips=true builds
+        run: |
+          (cd client-core/rust && cargo test --locked --features fips)
+          (cd sdks/rust/dagger-client && cargo test --locked --features fips)
+          (cd services/ckodex-gate && cargo test --locked --features fips)
+          (cd services/dagger-lb-rs && cargo test --locked --features fips)
+          (cd services/ckx-cas-proxy && cargo test --locked --features fips)
+          (cd services/ckx-agent-sandbox && cargo test --locked --features fips)
+          (cd services/ckx-dagger && cargo test --locked --features fips)
+          (cd ci/ssdlc-pipeline && cargo test --locked --features fips)
+          (cd client-core/zig/libdagger-zig && zig build -Dfips=true --prefix zig-out-fips && rm -rf zig-out-fips)
+          (cd services/dagger-lb-zig && zig build -Dfips=true --prefix zig-out-fips && rm -rf zig-out-fips)
+      - name: Package SDKs and run fresh-consumer standalone builds outside repo
+        run: |
+          set -eu
+          VER="$(tr -d '[:space:]' < RELEASE_VERSION)"
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sdk-package --out artifacts/sdk-packages --require-clean-tree
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sdk-package --verify artifacts/sdk-packages --require-clean-tree
+          (cd artifacts/sdk-packages && sha384sum -c SHA384SUMS >/dev/null)
+          TMP="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ckx-fresh-sdks.XXXXXX")"
+          trap 'rm -rf "$TMP"' EXIT
+          for sdk in rust zig go-purego swift csharp python-cffi wasm-browser blood; do
+            mkdir -p "$TMP/$sdk"
+            tar -xzf "artifacts/sdk-packages/ckodex-dagger-sdk-${sdk}-${VER}.tar.gz" -C "$TMP/$sdk"
+          done
+          (cd "$TMP/rust/rust/dagger-client" && cargo test --locked --lib --target-dir "$TMP/t-dom")
+          (cd "$TMP/zig/zig" && zig build test)
+          (cd "$TMP/go-purego/go-purego" && CGO_ENABLED=0 GOWORK=off go vet ./... && CGO_ENABLED=0 GOWORK=off go test -c -o "$TMP/go.test" ./...)
+          dotnet build "$TMP/csharp/csharp/src/Ckodex.Dagger/Ckodex.Dagger.csproj" -c Release --verbosity quiet
+          python3 -m py_compile "$TMP/python-cffi/python-cffi/libdagger_client.py"
+          (cd "$TMP/wasm-browser/wasm-browser/kernel" && cargo test --locked --target-dir "$TMP/t-wasm")
+          node --check "$TMP/wasm-browser/wasm-browser/web/dagger-wasm.mjs"
+          test -f "$TMP/blood/blood/package.blood"
+      - name: Run dogfood CI and source module catalog verification
+        run: |
+          make dogfood-ci
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- module-package --source-only --out artifacts/module-catalog --require-clean-tree
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- module-package --verify artifacts/module-catalog --require-clean-tree
 
   public-offline-standalone-gate:
-    name: Public Standalone Gate (Rust 1.100.1, Go 1.27, C11 ABI, C#, WASM, Sanity)
+    name: Public Standalone Gate (Rust 1.100.1, Go 1.27, C11 ABI, C#, WASM, FIPS, Sanity)
     needs:
       - public-rust-workspaces
       - public-cabi-zig-and-sdks
       - public-governance-and-ckx-verify
+      - public-fips-and-release-assurance
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -300,7 +404,7 @@ jobs:
         run: echo "All parallel public standalone assurance jobs succeeded."
 
   enclave-supplemental-assurance:
-    name: Enclave Supplemental Gate (Formal, DMZ Lockstep, Air-Gap Bundles)
+    name: Enclave Air-Gap Container Gate (Private Registry Only)
     if: github.event_name == 'workflow_dispatch' && (vars.CKX_TOOLCHAIN_REGISTRY != '' || vars.CKX_ENCLAVE_RUNNER == 'true')
     runs-on: ubuntu-24.04
     permissions:

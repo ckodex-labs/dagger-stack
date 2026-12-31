@@ -1,6 +1,0 @@
-name = "rust-ci"
-engineVersion = "v1.0.1"
-source = "."
-
-[runtime]
-source = "go"

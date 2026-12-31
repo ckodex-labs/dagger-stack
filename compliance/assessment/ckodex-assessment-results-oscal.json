@@ -4,7 +4,7 @@
     "metadata": {
       "title": "ckodex-dagger-platform Security Assessment Results",
       "last-modified": "2026-12-31T06:41:29Z",
-      "version": "1.0.1-rc.1",
+      "version": "1.0.1-rc.2",
       "oscal-version": "1.2.3"
     },
     "import-ap": {
@@ -107,7 +107,7 @@
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c1004",
             "title": "Bare-Metal Linux Runtime Stress Proof (GA v1.0.0)",
-            "description": "POAM-2026-05 closed 2026-12-31: Tiers 1-4 passed on Ubuntu 24.04.5 LTS (kernel 7.0.0-44-generic, x86_64) against live registry.dagger.io/engine:v1.0.0 with ckx-oci 0.2.0 via ckx-dagger-shim and AWS-LC FIPS 4.3.0 (CMVP #5314): runtime/rust 19/19, default Dagger-in-Dagger mount denied, --insecure-root-capabilities denied, NoNewPrivs=1, Seccomp=2, CapEff=0, CapBnd=0, PR_GET_MDWE=1, RWX_MMAP=BLOCKED, 209/209 Rust FIPS workspace tests, 64/64 MLKEM1024 mTLS, 64/64 sandbox steps, 8/8 breakout 403s, 16/16 revoke 403s, live v1.0.0 parity (Rust 18/18, Zig 18/18, Go 2/2, Python 2/2, C# 2/2, Blood 9/9), 3/3 ssdlc-pipeline FIPS tests, 7 dogfood stage receipts, and 101/101 ML-DSA-87 receipts verified.",
+            "description": "POAM-2026-05 closed 2026-12-31: Tiers 1-4 passed on Ubuntu 24.04.5 LTS (kernel 7.0.0-44-generic, x86_64) against live registry.dagger.io/engine:v1.0.0 with ckx-oci 0.2.0 via ckx-dagger-shim and AWS-LC FIPS 4.3.0 (historical v1.0.0 record printed CMVP #5314 prior to the awslcfips4 / CMVP #5596 correction tracked by POAM-2026-06): runtime/rust 19/19, default Dagger-in-Dagger mount denied, --insecure-root-capabilities denied, NoNewPrivs=1, Seccomp=2, CapEff=0, CapBnd=0, PR_GET_MDWE=1, RWX_MMAP=BLOCKED, 209/209 Rust FIPS workspace tests, 64/64 MLKEM1024 mTLS, 64/64 sandbox steps, 8/8 breakout 403s, 16/16 revoke 403s, live v1.0.0 parity (Rust 18/18, Zig 18/18, Go 2/2, Python 2/2, C# 2/2, Blood 9/9), 3/3 ssdlc-pipeline FIPS tests, 7 dogfood stage receipts, and 101/101 ML-DSA-87 receipts verified.",
             "methods": [
               "TEST"
             ],
@@ -132,6 +132,10 @@
               {
                 "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9014",
                 "description": "Untrusted-sandbox engine pool StatefulSet manifest."
+              },
+              {
+                "href": "#bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9024",
+                "description": "Bare-metal Linux Dagger v1.0.1 qualification evidence (Tier 1 containment, Tier 2 FIPS 4.3.0 workspace + self-checks, Tier 4 live 6-language parity)."
               }
             ]
           },
@@ -191,13 +195,13 @@
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2001",
             "title": "POAM-2026-01 (DER-2026-01): Transitional X.509/OIDC ECDSA-P384 / RSA>=3072 Derogation",
-            "description": "Native ML-DSA-87 X.509 certificate OID verification is not yet universally available in AWS-LC FIPS #5314 or external IdPs. Compensated by ECDSA-P384-SHA384/RSA>=3072 roots in offline HSM, ML-DSA-87 dual-signed receipts, and TLS 1.3 + MLKEM1024/SecP384r1MLKEM1024 KEX. Expires 2027-12-31.",
+            "description": "Native ML-DSA-87 X.509 certificate OID verification is not yet universally available in AWS-LC FIPS 4.3.0 (CMVP #5596) or external IdPs. Compensated by ECDSA-P384-SHA384/RSA>=3072 roots in offline HSM, ML-DSA-87 dual-signed receipts, and TLS 1.3 + MLKEM1024/SecP384r1MLKEM1024 KEX. Expires 2027-12-31.",
             "statement": "Transitional X.509 authentication relies on P-384/RSA>=3072 until native ML-DSA-87 X.509 GA.",
             "status": "open"
           },
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2002",
-            "title": "POAM-2026-02: ML-DSA-87 Outside Legacy CMVP #5314 Boundary",
+            "title": "POAM-2026-02: ML-DSA-87 Outside AWS-LC FIPS 4.3.0 (CMVP #5596) Boundary",
             "description": "FIPS 204 ML-DSA-87 receipt/SLSA signing currently uses zeroized RustCrypto ml-dsa 0.1.3 until AWS-LC FIPS CMVP includes ML-DSA-87 natively.",
             "statement": "Track CMVP-validated ML-DSA-87 module availability and migrate signer adapter when GA.",
             "status": "open"
@@ -219,9 +223,16 @@
           {
             "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2005",
             "title": "POAM-2026-05: GA v1.0.0 Bare-Metal Linux Re-Qualification",
-            "description": "Closed 2026-12-31 after executing Tiers 1-4 bare-metal Linux qualification against official Dagger v1.0.0 GA with ckx-oci 0.2.0 via ckx-dagger-shim and AWS-LC FIPS 4.3.0 (CMVP #5314). Evidence pinned at compliance/assessment/bare-metal-v1.0.0-qualification.json.",
+            "description": "Closed 2026-12-31 after executing Tiers 1-4 bare-metal Linux qualification against official Dagger v1.0.0 GA with ckx-oci 0.2.0 via ckx-dagger-shim and AWS-LC FIPS 4.3.0 (historical v1.0.0 record printed CMVP #5314 prior to the awslcfips4 / CMVP #5596 correction tracked by POAM-2026-06). Evidence pinned at compliance/assessment/bare-metal-v1.0.0-qualification.json.",
             "statement": "Closed 2026-12-31: GA v1.0.0 bare-metal Linux Tiers 1-4 passed (101/101 ML-DSA-87 receipts verified).",
             "status": "closed"
+          },
+          {
+            "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2006",
+            "title": "POAM-2026-06: AWS-LC FIPS 4.3.0 / NIST CMVP #5596 OE & Build-Flag Applicability Audit",
+            "description": "aws-lc-fips-sys 0.14.6 compiles awslcfips4 4.3.0 (NIST CMVP #5596 static, #5595 dynamic), not AWS-LC 3 (#5314). Runtime builds emit 5596-UNVERIFIED-OE until exact Security Policy OE, static build flags, and algorithm boundaries (ML-KEM/ML-DSA outside 4.3.0 fips.c) are established.",
+            "statement": "Open until NIST CMVP #5596 Security Policy OE and static Linux build-flag applicability are verified.",
+            "status": "open"
           }
         ],
         "findings": [
@@ -273,6 +284,9 @@
               },
               {
                 "risk-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2003"
+              },
+              {
+                "risk-uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c2006"
               }
             ]
           },
@@ -889,7 +903,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "195cdf32098590cbfa58ac9fe58fa1360b3eab9d3cd4798aa37ec8fde57ef180031811a13efafafdd042228e2d57585d"
+                  "value": "7d217b96de653ad5f2edacb1a824c7ed917d0bdc667c1c441bd8cf91fecd81ac43dbc5146be0bd8ee30ecf9a7d667a7b"
                 }
               ]
             }
@@ -919,7 +933,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "25703b568eeb4386bf101aff1a683396437bc4efa1f31bc70c53bd487a4c9a9d85d75315abb22a1418cc0992a7a71386"
+                  "value": "a4fd617cde86f34816fb0914f9a778e8349a3bd7ef5e115d5d14201f7c173dcd15dfc8a0109c3104a17435d06b6cde4e"
                 }
               ]
             }
@@ -949,7 +963,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "c1669be947f365705e3a16cacf186976563826d1c8054abc489e99a901abe243f6fe0c66c84016cf57f571c8e113810d"
+                  "value": "fc78c77574c0e928714565de044e49bef9becda842b2cfd0cf4e4f0303f2aa125f043b1379f8306635286944039c6752"
                 }
               ]
             }
@@ -964,7 +978,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "d8854939e5e3a0a09817443057b4e16112807e276d15776d60acc6a72be6cb8332825c2c6f5ab0ca984b57cb0578b643"
+                  "value": "43e4c95564b805de93ab34e922e4335ae55dbf9b5f9ddc0a4cae20c81fe845ce215c4c136f3ede904291a28d0f5c733e"
                 }
               ]
             }
@@ -979,7 +993,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "5d682d77dd7ad250694a9b04de23a5b4359d924f72c3ca34dfadf50907a64ffa64eafe89286fcbe24662eb9df3acaafa"
+                  "value": "2279a7b81ba1e81abc5de65a9f6e408c3bf49dafdc56a97beb53feb3b30a093daaeb1fb0394d660a0c700b415bb4caa6"
                 }
               ]
             }
@@ -994,7 +1008,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "ec00ef9998302c9df008b71607146cad2a93aa647efcc06dbcbcab974742b0745548d5c432fc98606a768f14ed5121ed"
+                  "value": "b2349246d78c4587d295c81004687c16e1ad378aa1884ff0df7a626afd6f39af0533f7b579d08c576e1d26497465afeb"
                 }
               ]
             }
@@ -1010,6 +1024,21 @@
                 {
                   "algorithm": "SHA-384",
                   "value": "ee66988bdc3107ec5d5572166425e3f80ab085519271fc4dfb98a89b8e0b3b9c0257f0023d702505d15b326cfc8c1a6b"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9024",
+          "title": "Bare-Metal Linux Dagger v1.0.1 Qualification Evidence",
+          "rlinks": [
+            {
+              "href": "../../compliance/assessment/bare-metal-v1.0.1-qualification.json",
+              "hashes": [
+                {
+                  "algorithm": "SHA-384",
+                  "value": "b57c23b820b4cf386836975dc9a3bca6acc427c03a3096529dcb6706eed6aea9342c0159aa9a5a1329328d943dd45a74"
                 }
               ]
             }

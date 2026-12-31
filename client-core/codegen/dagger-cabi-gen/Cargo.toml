@@ -1,6 +1,6 @@
 [package]
 name = "dagger-cabi-gen"
-version = "1.0.1-rc.1"
+version = "1.0.1-rc.2"
 edition = "2024"
 license = "Apache-2.0"
 

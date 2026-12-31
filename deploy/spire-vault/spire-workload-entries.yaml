@@ -32,7 +32,7 @@ entries:
       - "k8s:ns:dagger-lb-system"
       - "k8s:sa:dagger-lb"
       - "k8s:container-name:dagger-lb-rs"
-      - "k8s:container-image:registry.internal.corp/ckodex/dagger-lb-rs:1.0.1-rc.1@sha256:ea541a92c9de57aadd173599c26b1ca49e9ffceee559502fbc5082a642f85f30"
+      - "k8s:container-image:registry.internal.corp/ckodex/dagger-lb-rs:1.0.1-rc.2@sha256:ea541a92c9de57aadd173599c26b1ca49e9ffceee559502fbc5082a642f85f30"
 
   - spiffe_id: "spiffe://ckodex.internal/engines/protected-rw"
     parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
@@ -62,7 +62,7 @@ entries:
       - "k8s:ns:dagger-lb-system"
       - "k8s:sa:dagger-lb"
       - "k8s:container-name:ckodex-gate"
-      - "k8s:container-image:registry.internal.corp/ckodex/ckodex-gate:1.0.1-rc.1@sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646"
+      - "k8s:container-image:registry.internal.corp/ckodex/ckodex-gate:1.0.1-rc.2@sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646"
 
   - spiffe_id: "spiffe://ckodex.internal/services/ckodex-gate"
     parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
@@ -72,7 +72,7 @@ entries:
       - "k8s:ns:dagger-lb-system"
       - "k8s:sa:ckx-cas-proxy"
       - "k8s:container-name:ckodex-gate"
-      - "k8s:container-image:registry.internal.corp/ckodex/ckodex-gate:1.0.1-rc.1@sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646"
+      - "k8s:container-image:registry.internal.corp/ckodex/ckodex-gate:1.0.1-rc.2@sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646"
 
   - spiffe_id: "spiffe://ckodex.internal/services/ckodex-gate"
     parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
@@ -82,7 +82,7 @@ entries:
       - "k8s:ns:dagger-lb-system"
       - "k8s:sa:ckx-agent-sandbox"
       - "k8s:container-name:ckodex-gate"
-      - "k8s:container-image:registry.internal.corp/ckodex/ckodex-gate:1.0.1-rc.1@sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646"
+      - "k8s:container-image:registry.internal.corp/ckodex/ckodex-gate:1.0.1-rc.2@sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646"
 
   - spiffe_id: "spiffe://ckodex.internal/services/ckx-cas-proxy"
     parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
@@ -92,7 +92,7 @@ entries:
       - "k8s:ns:dagger-lb-system"
       - "k8s:sa:ckx-cas-proxy"
       - "k8s:container-name:ckx-cas-proxy"
-      - "k8s:container-image:registry.internal.corp/ckodex/ckx-cas-proxy:1.0.1-rc.1@sha256:d781af0b42dc4c446047d8fd9fc5655a05473cadfdd16e7cb81e9503f88c3e84"
+      - "k8s:container-image:registry.internal.corp/ckodex/ckx-cas-proxy:1.0.1-rc.2@sha256:d781af0b42dc4c446047d8fd9fc5655a05473cadfdd16e7cb81e9503f88c3e84"
 
   - spiffe_id: "spiffe://ckodex.internal/services/ckx-agent-sandbox"
     parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
@@ -102,7 +102,7 @@ entries:
       - "k8s:ns:dagger-lb-system"
       - "k8s:sa:ckx-agent-sandbox"
       - "k8s:container-name:ckx-agent-sandbox"
-      - "k8s:container-image:registry.internal.corp/ckodex/ckx-agent-sandbox:1.0.1-rc.1@sha256:ae08d6d5dde898795a62018b328684024b4014afe2f17e7dc4e078ff0cc057a5"
+      - "k8s:container-image:registry.internal.corp/ckodex/ckx-agent-sandbox:1.0.1-rc.2@sha256:ae08d6d5dde898795a62018b328684024b4014afe2f17e7dc4e078ff0cc057a5"
 
   - spiffe_id: "spiffe://ckodex.internal/engines/untrusted-sandbox"
     parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"
@@ -122,7 +122,7 @@ entries:
       - "k8s:ns:agent-runners"
       - "k8s:sa:agent-coder"
       - "k8s:container-name:ckx-dagger"
-      - "k8s:container-image:registry.internal.corp/ckodex/ckx-dagger:1.0.1-rc.1@sha256:94b1480b661316cf46adf0b0db17e1eae86ec39a6be94357d3207277653e2593"
+      - "k8s:container-image:registry.internal.corp/ckodex/ckx-dagger:1.0.1-rc.2@sha256:94b1480b661316cf46adf0b0db17e1eae86ec39a6be94357d3207277653e2593"
 
   - spiffe_id: "spiffe://ckodex.internal/ci/signer/specs"
     parent_id: "spiffe://ckodex.internal/spire/agent/k8s_psat"

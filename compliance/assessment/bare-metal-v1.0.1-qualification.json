@@ -1,0 +1,106 @@
+{
+  "schema": "ckodex.qualification.bare-metal-linux.v1",
+  "scope": "Exact runtime qualification against upstream Dagger v1.0.1 (ac669653)",
+  "status": "verified",
+  "collected_at": "2026-12-31T23:03:00Z",
+  "base_commit": "a83c62db0f63259be888605c26a1a5d24bbaf408",
+  "branch": "fix/rc2-pre-adoption-closure",
+  "release_version": "1.0.1-rc.2",
+  "environment": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64",
+    "rust_toolchain": "1.100.1",
+    "zig_toolchain": "0.16.0 (libdagger-zig; dagger-lb-zig verified on 0.17.1 in CI)",
+    "openssl": "4.1.1",
+    "blood_toolchain": "0.0.27",
+    "dagger_cli_version": "v1.0.1",
+    "dagger_cli_commit": "ac669653",
+    "dagger_cli_archive_sha256": "786a1e168683b44cbd98f7a1a53f22d5ee8883cdcfcf0bf99b62af702d80349f",
+    "dagger_engine_image": "registry.dagger.io/engine:v1.0.1",
+    "dagger_engine_index_digest": "sha256:cf36530e20fcc60306aaaeb2c77506ea72ceb8d630e4862506f7e03f91a57a3f",
+    "dagger_engine_amd64_digest": "sha256:050a0bb39a472cce8c676a2a00e14fdd2b402190baa84e1e9f2664241ac26665",
+    "oci_runtime": "ckx-oci 0.2.0 via ckx-dagger-shim (mounted over /usr/local/bin/runc and /usr/bin/crun)",
+    "fips_module": "AWS-LC FIPS 4.3.0",
+    "fips_cmvp_reference": "5596",
+    "fips_cmvp_runtime_label": "5596-UNVERIFIED-OE",
+    "fips_cmvp_applicability_status": "UNDER_AUDIT_POAM_2026_06",
+    "fips_version": 4,
+    "fips_post_verified": true
+  },
+  "tiers": {
+    "tier_1_runtime_containment": {
+      "status": "pass",
+      "runtime_rust_tests": "19/19",
+      "dagger_in_dagger_default_mount_denied": true,
+      "dagger_in_dagger_denial_reason": "forbidden host mount source '/usr/local/bin/dagger' (resolved '/usr/local/bin/dagger')",
+      "functional_pipeline_disable_dind": "pass",
+      "in_container_probe_ckx_oci": {
+        "NoNewPrivs": 1,
+        "Seccomp": 2,
+        "CapEff": "0000000000000000",
+        "CapBnd": "0000000000000000",
+        "PR_GET_MDWE": 1,
+        "RWX_MMAP": "BLOCKED(Permission denied)"
+      },
+      "in_container_probe_vanilla_crun": {
+        "NoNewPrivs": 0,
+        "Seccomp": 2,
+        "CapEff": "00000000a80425fb",
+        "CapBnd": "00000000a80425fb",
+        "PR_GET_MDWE": 0,
+        "RWX_MMAP": "ALLOWED"
+      },
+      "insecure_root_capabilities_denied": true,
+      "insecure_root_capabilities_denial_reason": "Dagger escalation capability 'MAC_ADMIN' is prohibited under governed CriPodSandbox",
+      "ledger_mldsa87_receipts_verified": "2/2",
+      "ledger_merkle_root_sha384": "bda67f53db71ca24b0a4318921ffacd4adc6571b87e8e2b8d20eaca5cc2244a28e88bd9426b23cd2802f53dbeb278b0c",
+      "uncached_step_latency_ms": {
+        "samples": 5,
+        "ckx_oci": { "min": 1247.9, "p50": 1299.0, "max": 1878.9 },
+        "crun": { "min": 1267.6, "p50": 1384.3, "max": 1499.2 }
+      }
+    },
+    "tier_2_fips_workspace_and_self_checks": {
+      "status": "pass",
+      "rust_fips_tests_passed_without_git": 234,
+      "rust_fips_tests_failed_without_git": 0,
+      "rust_fips_tests_ignored": 1,
+      "workspaces_passed": [
+        "client-core/rust (117/117)",
+        "sdks/rust/dagger-client (21/21)",
+        "services/ckodex-gate (32/32)",
+        "services/dagger-lb-rs (26/26)",
+        "services/ckx-cas-proxy (9/9)",
+        "services/ckx-agent-sandbox (10/10, 1 ignored)",
+        "services/ckx-dagger (19/19)"
+      ],
+      "git_dependent_tests_note": "ci/ssdlc-pipeline's 2 dogfood tests require .git (excluded from rsync); verified against full git repo in local make test-fips and GitHub Actions public-fips-and-release-assurance.",
+      "libdagger_zig_tests": "38/38",
+      "libdagger_zig_fips_build": "pass",
+      "self_checks_fips_label": "AWS-LC FIPS 4.3.0 (CMVP #5596-UNVERIFIED-OE)",
+      "self_checks_passed": [
+        "ckodex-gate",
+        "dagger-lb-rs",
+        "ckx-agent-sandbox",
+        "ckx-cas-proxy",
+        "ckx-dagger"
+      ]
+    },
+    "tier_4_live_v1_0_1_parity": {
+      "status": "pass",
+      "upstream_engine_version": "v1.0.1+ac669653",
+      "live_upstream_rust": "18/18",
+      "live_upstream_zig": "18/18",
+      "go_purego_live": "2/2",
+      "python_cffi_live": "2/2",
+      "csharp_dotnet_live": "2/2",
+      "blood_sdk_parity": "9/9"
+    }
+  },
+  "notes": [
+    "Historical compliance/assessment/bare-metal-v1.0.0-qualification.json is preserved verbatim as v1.0.0 evidence.",
+    "The v1.0.0 record historically printed CMVP #5314 (AWS-LC 3) prior to the awslcfips4 4.3.0 / NIST CMVP #5596 correction tracked by POAM-2026-06.",
+    "POAM-2026-01 (DER-2026-01), POAM-2026-02, POAM-2026-03, POAM-2026-04, and POAM-2026-06 remain truthfully open."
+  ]
+}

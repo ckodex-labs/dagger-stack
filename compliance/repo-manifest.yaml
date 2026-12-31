@@ -30,8 +30,10 @@ zones:
     cryptoReviewRequired: true
     allowedDependencies: ["Z0-specs"]
     fipsBoundary:
-      clientModule: "AWS-LC-FIPS-3"
-      cmvpCertificate: "5314"
+      clientModule: "AWS-LC-FIPS-4"
+      moduleVersion: "4.3.0"
+      cmvpCertificate: "5596"
+      cmvpApplicabilityStatus: "UNDER_AUDIT_POAM_2026_06"
       postRequired: true
       tlsVersion: "TLSv1.3"
       tlsCipher: "TLS_AES_256_GCM_SHA384"

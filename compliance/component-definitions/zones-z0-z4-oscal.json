@@ -4,7 +4,7 @@
     "metadata": {
       "title": "ckodex-dagger-platform Trust Zones Z0-Z4 Component Definition",
       "last-modified": "2026-12-31T06:41:29Z",
-      "version": "1.0.1-rc.1",
+      "version": "1.0.1-rc.2",
       "oscal-version": "1.2.3",
       "roles": [
         {
@@ -123,7 +123,7 @@
         "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d002",
         "type": "software",
         "title": "Zone Z2 FIPS Client Core (libdagger-rs & libdagger-zig)",
-        "description": "Audited FIPS 140-3 C ABI core (AWS-LC FIPS v3 CMVP #5314 via --features fips) implementing CNSA 2.0 (TLSv1.3, TLS_AES_256_GCM_SHA384, MLKEM1024/SecP384r1MLKEM1024, ML-DSA-87 receipts), verify_cert_spki_cnsa2 SPKI enforcement, DSSE v1 SLSA L3 verification, SPIFFE X.509-SVID hot rotation, RFC 8615 OIDC, SHA-384 CachePartition, RFC 9162 MerkleFlightRecorder, and fail-closed offline verification.",
+        "description": "Audited FIPS 140-3 C ABI core (AWS-LC FIPS 4.3.0; NIST CMVP #5596 static, OE applicability under audit via POAM-2026-06 via --features fips) implementing CNSA 2.0 (TLSv1.3, TLS_AES_256_GCM_SHA384, MLKEM1024/SecP384r1MLKEM1024, ML-DSA-87 receipts), verify_cert_spki_cnsa2 SPKI enforcement, DSSE v1 SLSA L3 verification, SPIFFE X.509-SVID hot rotation, RFC 8615 OIDC, SHA-384 CachePartition, RFC 9162 MerkleFlightRecorder, and fail-closed offline verification.",
         "props": [
           {
             "name": "zone-id",
@@ -143,7 +143,7 @@
           {
             "name": "fips-cmvp-certificate",
             "ns": "https://ckodex.internal/ns/oscal",
-            "value": "5314"
+            "value": "5596-UNVERIFIED-OE"
           },
           {
             "name": "slsa-build-level",
@@ -299,7 +299,7 @@
         },
         {
           "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38e002",
-          "title": "AWS-LC FIPS v3 DMZ Manifest (CMVP #5314)",
+          "title": "AWS-LC FIPS 4.3.0 DMZ Manifest (CMVP #5596, OE Under Audit)",
           "rlinks": [
             {
               "href": "../../third_party/aws-lc-fips/MANIFEST.json"

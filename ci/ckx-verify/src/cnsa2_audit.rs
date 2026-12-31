@@ -169,10 +169,9 @@ fn audit_cargo_lockfiles(root: &Path) -> Result<usize, String> {
 fn audit_go_sources(root: &Path) -> Result<usize, String> {
     let mut go_files = Vec::new();
     walk_files(&root.join("sdks/go-purego"), SKIP_DIRS, &mut go_files)?;
-    walk_files(&root.join("ci/modules"), SKIP_DIRS, &mut go_files)?;
     walk_files(&root.join("ci/qualify"), SKIP_DIRS, &mut go_files)?;
     walk_files(&root.join("ci/bench"), SKIP_DIRS, &mut go_files)?;
-    let mut ci_count = 0usize;
+    let mut go_count = 0usize;
     for gf in go_files {
         if gf.extension().and_then(|e| e.to_str()) != Some("go") {
             continue;
@@ -186,15 +185,11 @@ fn audit_go_sources(root: &Path) -> Result<usize, String> {
                 return Err(format!("banned Go crypto identifier '{pat}' in {rel}"));
             }
         }
-        if rel.starts_with("ci/modules/")
-            && gf.file_name().and_then(|n| n.to_str()) == Some("main.go")
-        {
-            ci_count += 1;
-        }
+        go_count += 1;
         let gf_str = gf.to_string_lossy().into_owned();
         run_cmd_checked("gofmt", &["-e", &gf_str], root, &[])?;
     }
-    Ok(ci_count)
+    Ok(go_count)
 }
 
 fn audit_active_sources(root: &Path) -> Result<usize, String> {
@@ -302,7 +297,7 @@ pub fn run(root: &Path) -> Result<(), String> {
     let active_src = audit_active_sources(root)?;
     let poly_src = audit_polyglot_active_sources(root)?;
     println!(
-        "CNSA 2.0 SUPPLY-CHAIN AUDIT PASSED: rust_workspaces={ws}, lockfiles={locks}, go_ci_modules={ci_mods}, active_sources_checked={active_src}, polyglot_sources_checked={poly_src}, active_banned_deps=0, active_banned_primitives=0"
+        "CNSA 2.0 SUPPLY-CHAIN AUDIT PASSED: rust_workspaces={ws}, lockfiles={locks}, go_sources_checked={ci_mods}, active_sources_checked={active_src}, polyglot_sources_checked={poly_src}, active_banned_deps=0, active_banned_primitives=0"
     );
     Ok(())
 }

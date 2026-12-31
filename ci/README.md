@@ -1,22 +1,33 @@
-# Zone Z4: Hermetic Dagger 1.0 CI Workspace (`ci/`)
+# Zone Z4: Hermetic Dagger 1.0 Rust CI Workspace (`ci/`)
 
-This directory defines the Dagger 1.0 workspace (`dagger.toml`, `dagger.lock`) and six air-gapped Go CI modules.
+Active CI in this repository is Rust SDK-only. The six legacy Go CI modules under
+`ci/modules/` were retired in favor of `ci/ssdlc-pipeline` and `ci/ckx-verify`
+(see [ADR-0013](../docs/adr/ADR-0013-rust-only-active-ci-pipelines.md)).
+Polyglot SDK compatibility, including `sdks/go-purego`, remains intact and tested.
 
-## Registered Modules
+## Registered Rust Pipelines
 
-| Module | Path | Toolchain Image | Methods |
-|---|---|---|---|
-| `rust-ci` (main) | `ci/modules/rust-ci` | `rust-hardened:1.100-bookworm` | `Build`, `SecurityGate`, `GenerateSbom`, `QualifyToolchain` |
-| `zig-ci` | `ci/modules/zig-ci` | `zig-hardened:0.17.1` | `Build`, `Test`, `ReleaseMatrix` |
-| `build-fips` | `ci/modules/build-fips` | `fips-builder:1.0.0` | `BuildFipsEngine`, `BuildCabiLibs`, `BuildServices` |
-| `verify-parity` | `ci/modules/verify-parity` | `verify-formal:1.0.0` | `VerifyAll` |
-| `release-bundle` | `ci/modules/release-bundle` | `supply-chain:1.0.0` | `GenerateDualSboms`, `PackageAndAttest` |
-| `parity-watch` | `ci/modules/parity-watch` | `dmz-watchdog:1.0.0` | `CheckDrift` |
+| Pipeline | Path | Role |
+|---|---|---|
+| `ssdlc-pipeline` (main) | `ci/ssdlc-pipeline` | Self-hosting SSDLC, SLSA Build Level 3, FIPS builds, hermetic env pins, and dogfood lifecycle CI |
+| `ckx-verify` | `ci/ckx-verify` | Governance, CNSA 2.0, FIPS audit, OSCAL 1.2.3, SBOM, manifest, sanity gates, and deterministic packager |
 
-## Ahead-of-Time SDK Generation (`check-generated = true`)
+## Pinned Toolchain Images
 
-In Dagger 1.0, `dagger-module.toml` modules do **not** run SDK codegen at runtime. Before crossing into the air-gapped enclave:
+`ci/dagger.toml` pins all enclave toolchain container images by immutable SHA-256 digest
+in 1:1 lockstep with `ci/dagger.lock` and `deploy/image-digests.lock.json`:
 
-1. In DMZ staging, run `dagger generate` inside `ci/` (or `dagger-cabi-gen --emit-go-module specs/upstream/dagger-v1.0.1-introspection.json --module <name> --provenance specs/upstream/UPSTREAM_PROVENANCE.json --out-dir ci/modules/<name>`) to emit `go.mod`, `dagger.gen.go`, and `internal/dagger/dagger.gen.go` for all six Go-hosted modules (`rust-ci`, `zig-ci`, `build-fips`, `verify-parity`, `release-bundle`, `parity-watch`).
-2. Commit the generated bindings and updated `ci/dagger.lock` to Git.
-3. Inside the enclave, `dagger check` enforces `check-generated = true` and fails closed on drift or missing bindings.
+| Toolchain | Image |
+|---|---|
+| `rust-ci` | `registry.internal.corp/toolchains/rust-hardened:1.100-bookworm` |
+| `zig-ci` | `registry.internal.corp/toolchains/zig-hardened:0.17.1` |
+| `build-fips` | `registry.internal.corp/toolchains/fips-builder:1.0.0` |
+| `verify-parity` | `registry.internal.corp/toolchains/verify-formal:1.0.0` |
+| `release-bundle` | `registry.internal.corp/toolchains/supply-chain:1.0.0` |
+| `parity-watch` | `registry.internal.corp/toolchains/dmz-watchdog:1.0.0` |
+
+## Anti-Trap Enforcement
+
+`ckx-verify sanity-gates` (`SC-02`) fails closed if `ci/modules/` is reintroduced, if
+`ci/dagger.toml` declares `[sdks.go]` or omits `[pipelines.ssdlc-pipeline]`, or if
+`sdks/go-purego/go.mod` is removed.

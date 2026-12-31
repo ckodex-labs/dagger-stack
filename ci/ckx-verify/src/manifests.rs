@@ -6,7 +6,7 @@ use std::path::Path;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::{CI_MODULES, parse_sha384sums, rel_posix, run_cmd_checked, walk_files};
+use crate::{RUST_CI_PIPELINES, parse_sha384sums, rel_posix, walk_files};
 
 const FORBIDDEN_PATTERNS: &[&str] = &[
     "ed25519",
@@ -368,7 +368,18 @@ pub fn validate_with_options(
         }
     }
 
-    // 6 Dagger 1.0 Go CI modules offline vet + build
+    // Rust SDK-only active CI pipelines (ADR-0013; Go CI modules retired)
+    if ci_dir.join("modules").exists() {
+        return Err(
+            "legacy ci/modules/ directory must not exist (ADR-0013 Rust-only active CI)"
+                .to_string(),
+        );
+    }
+    if dagger_toml.contains("[sdks.go]") {
+        return Err(
+            "ci/dagger.toml must not declare [sdks.go] (ADR-0013 Rust-only active CI)".to_string(),
+        );
+    }
     let prov: Value = serde_json::from_str(
         &fs::read_to_string(root.join("specs/upstream/UPSTREAM_PROVENANCE.json"))
             .map_err(|e| format!("read provenance: {e}"))?,
@@ -376,32 +387,22 @@ pub fn validate_with_options(
     .map_err(|e| format!("parse provenance: {e}"))?;
     let upstream_tag = prov["upstream_tag"].as_str().unwrap_or("");
     let expected_engine_ver = format!("engineVersion = \"{upstream_tag}\"");
-    let schema_sha384 = prov["schema_sha384"].as_str().unwrap_or("");
-    let stamp = format!("schema_sha384={schema_sha384}");
-    let go_env = [("GOPROXY", "off"), ("CGO_ENABLED", "0"), ("GOWORK", "off")];
-    for mod_name in CI_MODULES {
-        if !dagger_toml.contains(&format!("[modules.{mod_name}]")) {
-            return Err(format!("ci/dagger.toml missing [modules.{mod_name}]"));
+    if upstream_tag.is_empty() || !dagger_toml.contains(&expected_engine_ver) {
+        return Err(format!(
+            "ci/dagger.toml engineVersion mismatch (expected {expected_engine_ver})"
+        ));
+    }
+    for pipe_name in RUST_CI_PIPELINES {
+        if !dagger_toml.contains(&format!("[pipelines.{pipe_name}]")) {
+            return Err(format!("ci/dagger.toml missing [pipelines.{pipe_name}]"));
         }
-        let mod_dir = ci_dir.join("modules").join(mod_name);
-        let mod_toml = fs::read_to_string(mod_dir.join("dagger-module.toml"))
-            .map_err(|e| format!("read {mod_name}/dagger-module.toml: {e}"))?;
-        if upstream_tag.is_empty() || !mod_toml.contains(&expected_engine_ver) {
+        let pipe_manifest = ci_dir.join(pipe_name).join("Cargo.toml");
+        if !pipe_manifest.is_file() {
             return Err(format!(
-                "{mod_name}/dagger-module.toml engineVersion mismatch (expected {expected_engine_ver})"
+                "missing Rust CI pipeline manifest '{}'",
+                pipe_manifest.display()
             ));
         }
-        for gen_rel in ["dagger.gen.go", "internal/dagger/dagger.gen.go"] {
-            let gen_txt = fs::read_to_string(mod_dir.join(gen_rel))
-                .map_err(|e| format!("read {mod_name}/{gen_rel}: {e}"))?;
-            if !gen_txt.contains(&stamp) {
-                return Err(format!(
-                    "{mod_name}/{gen_rel} missing provenance stamp {stamp}"
-                ));
-            }
-        }
-        run_cmd_checked("go", &["vet", "./..."], &mod_dir, &go_env)?;
-        run_cmd_checked("go", &["build", "./..."], &mod_dir, &go_env)?;
     }
 
     // BuildKit GC policy
@@ -579,9 +580,9 @@ pub fn validate_with_options(
     }
 
     println!(
-        "ZONE Z4 DEPLOY & CI VALIDATION PASSED: pinned_images={pinned_images}, engine_pools=['protected-rw', 'isolated-pr-ro', 'untrusted-sandbox'], spiffe_entries={}, ci_modules={}, oscal_components={comps}",
+        "ZONE Z4 DEPLOY & CI VALIDATION PASSED: pinned_images={pinned_images}, engine_pools=['protected-rw', 'isolated-pr-ro', 'untrusted-sandbox'], spiffe_entries={}, rust_ci_pipelines={}, oscal_components={comps}",
         REQUIRED_SPIFFE_IDS.len(),
-        CI_MODULES.len()
+        RUST_CI_PIPELINES.len()
     );
     Ok(())
 }

@@ -859,9 +859,7 @@ fn check_dagger_1_0_parity_matrix(root: &Path) -> Result<Value, String> {
     let expected_mod_ver = format!("engineVersion = \"{upstream_tag}\"");
     let dagger_toml = rd("ci/dagger.toml")?;
     let dagger_lock = rd("ci/dagger.lock")?;
-    let rust_mod_toml = rd("ci/modules/rust-ci/dagger-module.toml")?;
-    let rust_main_go = rd("ci/modules/rust-ci/main.go")?;
-    let zig_main_go = rd("ci/modules/zig-ci/main.go")?;
+    let ssdlc_pipe = rd("ci/ssdlc-pipeline/src/lib.rs")?;
     let engine_json: Value = serde_json::from_str(&rd("deploy/dagger-engine/engine.json")?)
         .map_err(|e| format!("parse engine.json: {e}"))?;
     let engine_toml = rd("deploy/dagger-engine/engine.toml")?;
@@ -876,8 +874,11 @@ fn check_dagger_1_0_parity_matrix(root: &Path) -> Result<Value, String> {
             dagger_toml.contains("[[include]]") && dagger_lock.contains("[[\"version\",\"2\"]]"),
         ),
         (
-            "split_module_manifest_dagger_module_toml",
-            !upstream_tag.is_empty() && rust_mod_toml.contains(&expected_mod_ver),
+            "rust_only_active_ci_pipelines",
+            !upstream_tag.is_empty()
+                && dagger_toml.contains(&expected_mod_ver)
+                && dagger_toml.contains("sdk = \"rust\"")
+                && !dagger_toml.contains("[sdks.go]"),
         ),
         (
             "aot_codegen_check_generated_true",
@@ -890,13 +891,11 @@ fn check_dagger_1_0_parity_matrix(root: &Path) -> Result<Value, String> {
         ),
         (
             "workspace_directory_opts_cache_filtering",
-            rust_main_go.contains("WorkspaceDirectoryOpts")
-                && zig_main_go.contains("WorkspaceDirectoryOpts"),
+            ssdlc_pipe.contains("WorkspaceDirectoryOpts"),
         ),
         (
             "locked_cache_volume_sharing_mode",
-            rust_main_go.contains("CacheSharingModeLocked")
-                && zig_main_go.contains("CacheSharingModeLocked"),
+            ssdlc_pipe.contains("CacheSharingModeLocked"),
         ),
         (
             "engine_json_no_root_caps",
@@ -1032,7 +1031,7 @@ pub fn run_all(root: &Path, manifest_path: &Path, receipt_path: &Path) -> Result
                 ),
             ],
             "assumed_external_boundaries": [
-                "AWS-LC FIPS v3 (CMVP #5314) binary cryptographic implementation & ELF HMAC POST",
+                "AWS-LC FIPS 4 (4.3.0; NIST CMVP #5596 static, OE applicability under audit via POAM-2026-06) binary cryptographic implementation & ELF HMAC POST",
                 "Linux 6.x-7.0 kernel syscall semantics (openat2, clone3, fsopen, OPEN_TREE_NAMESPACE)",
                 "Kata Containers + Cloud Hypervisor KVM guest kernel hardware isolation (SC-39)",
                 "Air-gapped Kubernetes / SPIRE / Vault enclave cluster deployment runtime",

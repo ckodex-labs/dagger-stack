@@ -1,7 +1,7 @@
 # Air-Gap DMZ Transfer & Zero-Cache Verification Runbook
 
-**Platform:** `ckodex-dagger-platform` (`v1.0.1-rc.1`)  
-**Assurance Profile:** CNSA 2.0 Sovereign Strict / FIPS 140-3 CMVP #5314 / OSCAL `1.2.3` / CycloneDX `1.7`  
+**Platform:** `ckodex-dagger-platform` (`v1.0.1-rc.2`)  
+**Assurance Profile:** CNSA 2.0 Sovereign Strict / AWS-LC FIPS 4.3.0 (CMVP #5596 OE under audit) / OSCAL `1.2.3` / CycloneDX `1.7`  
 **Primary Commands:** `make airgap-bundle`, `make publish-audit`, `make module-package`, `make scrutiny-bundle`
 
 This runbook defines the repeatable procedure for staging, verifying, transferring across an optical diode, and rebuilding `ckodex-dagger-platform` in a fully disconnected sovereign enclave with zero public network egress.
@@ -16,7 +16,7 @@ This runbook defines the repeatable procedure for staging, verifying, transferri
 | 2 | **Rust Vendored Crates** | `artifacts/airgap-bundle/vendors/vendor-rust/` + portable `*.cargo-config.toml` | `third_party/vendor-rust/VENDOR_MANIFEST.json`, `SHA384SUMS` |
 | 3 | **Go Vendored Modules** | `artifacts/airgap-bundle/vendors/vendor-go/go-purego/vendor/` (`GOPROXY=off`) | `third_party/vendor-go/VENDOR_MANIFEST.json`, `vendor/modules.txt` |
 | 4 | **Zig Toolchain & Packages** | Exact Zig `0.17.1` tarball + `$ZIG_GLOBAL_CACHE_DIR/p` | `third_party/vendor-zig/VENDOR_MANIFEST.json` |
-| 5 | **AWS-LC FIPS Source** | Exact CMVP #5314 source crate/tarball | `third_party/aws-lc-fips/MANIFEST.json` (`SHA-384`) |
+| 5 | **AWS-LC FIPS Source** | Exact `awslcfips4` `4.3.0` source crate/tarball (CMVP #5596 ref, OE under audit) | `third_party/aws-lc-fips/MANIFEST.json` (`SHA-384`) |
 | 6 | **Signed Assurance Bundles** | `artifacts/module-catalog/`, `artifacts/sdk-packages/`, `artifacts/scrutiny-bundle/`, `artifacts/publish-readiness/` | `ML-DSA-87` DSSE envelopes, `vsa.intoto.jsonl`, `SHA384SUMS`, OCI 1.1 layouts |
 
 ## 2. Online `--locked` Default vs. `AIRGAP_OFFLINE=1` & `make airgap-bundle`

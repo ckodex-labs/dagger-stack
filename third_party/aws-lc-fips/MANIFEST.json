@@ -1,13 +1,16 @@
 {
   "approved_cnsa2_primitives": [
-    "ML-KEM-1024",
     "AES-256-GCM",
     "SHA-384",
     "SHA-512",
+    "HMAC-SHA384",
+    "HKDF-SHA384",
     "ECDSA-P384-SHA384 (transitional X.509/OIDC derogation)",
     "RSA-3072/4096 (transitional X.509/OIDC derogation)"
   ],
-  "cmvp_certificate": "5314",
+  "cmvp_applicability_status": "UNDER_AUDIT_POAM_2026_06",
+  "cmvp_certificate": "5596",
+  "cmvp_dynamic_certificate": "5595",
   "dev_crate_versions": {
     "aws-lc-fips-sys": "0.14.6",
     "aws-lc-rs": "1.20.0",
@@ -23,8 +26,17 @@
     "TLSv1.2"
   ],
   "linux_verified_module_version": "AWS-LC FIPS 4.3.0",
-  "module": "AWS-LC FIPS v3",
-  "operating_environment": "Static Linux (x86_64 / aarch64) with ELF .fipsco/.fipsda/.fipsbs HMAC injection via inject_hash.go",
+  "module": "AWS-LC FIPS 4",
+  "non_fips_boundary_pqc_primitives": [
+    "ML-KEM-1024",
+    "ML-DSA-87"
+  ],
+  "notes": [
+    "aws-lc-fips-sys 0.14.6 compiles awslcfips4 4.3.0 (NIST CMVP #5596 static, #5595 dynamic).",
+    "Exact Security Policy Operating Environment and static build-flag applicability remain under audit via POAM-2026-06.",
+    "ML-KEM-1024 and ML-DSA-87 are not yet listed in aws-lc-fips-sys 0.14.6 fips.c kApprovedAlgorithms (tracked by POAM-2026-02 and POAM-2026-06)."
+  ],
+  "operating_environment": "Static Linux (x86_64 / aarch64) with ELF .fipsco/.fipsda/.fipsbs HMAC injection via inject_hash.go (OE applicability under audit via POAM-2026-06)",
   "promotion_command": "cargo run --offline --locked --manifest-path ci/ckx-verify/Cargo.toml -- dmz-stage --promote-aws-lc-fips <tarball_path>",
   "staging_state": "VERIFIED_DMZ_TARBALL",
   "status": "VERIFIED_SHA384",

@@ -146,7 +146,6 @@ fn dmz_stage_strict_reject_and_atomic_promotion_to_enclave_ready() {
             for item in ["dagger.toml", "dagger.lock", "Dockerfile.verify-toolchain"] {
                 fs::copy(repo_root.join("ci").join(item), root.join("ci").join(item)).unwrap();
             }
-            copy_dir_recursive(&repo_root.join("ci/modules"), &root.join("ci/modules")).unwrap();
         } else {
             copy_dir_recursive(&repo_root.join(sub), &root.join(sub)).unwrap();
         }

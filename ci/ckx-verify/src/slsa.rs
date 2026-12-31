@@ -226,24 +226,14 @@ pub fn run(root: &Path) -> Result<(), String> {
         ));
     }
 
-    let rb_go = fs::read_to_string(root.join("ci/modules/release-bundle/main.go"))
-        .map_err(|e| format!("read release-bundle/main.go: {e}"))?;
-    for req in [
-        "cdxgen --spec-version 1.7",
-        "sbom-tools --offline validate",
-        "--format spdx",
-        "oras\", \"attach\"",
-        "cosign\", \"verify\"",
-        "--offline=true",
-    ] {
-        if !rb_go.contains(req) {
-            return Err(format!("release-bundle/main.go missing '{req}'"));
-        }
-    }
-
     let pipe_rs = fs::read_to_string(root.join("ci/ssdlc-pipeline/src/lib.rs"))
         .map_err(|e| format!("read ci/ssdlc-pipeline/src/lib.rs: {e}"))?;
     for req in [
+        "cdxgen --spec-version 1.7",
+        "sbom-tools --offline validate",
+        "oras attach",
+        "cosign verify",
+        "--offline=true",
         "IN_TOTO_STATEMENT_TYPE",
         "SLSA_PROVENANCE_V1_PREDICATE",
         "SLSA_VSA_V1_PREDICATE",

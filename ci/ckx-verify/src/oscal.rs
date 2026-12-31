@@ -396,10 +396,13 @@ pub fn run(root: &Path) -> Result<(), String> {
         "POAM-2026-02",
         "POAM-2026-03",
         "POAM-2026-04",
+        "POAM-2026-06",
     ];
     const CLOSED_QUALIFICATION_ID: &str = "POAM-2026-05";
     const CLOSED_QUALIFICATION_HREF: &str =
         "../../compliance/assessment/bare-metal-v1.0.0-qualification.json";
+    const QUALIFICATION_V101_HREF: &str =
+        "../../compliance/assessment/bare-metal-v1.0.1-qualification.json";
     let ar_dir = root
         .join("compliance/assessment/ckodex-assessment-results-oscal.json")
         .parent()
@@ -410,6 +413,7 @@ pub fn run(root: &Path) -> Result<(), String> {
         .map_err(|e| format!("canonicalize repo root: {e}"))?;
     let mut ar_verified_resources = BTreeSet::new();
     let mut ar_has_pinned_qualification = false;
+    let mut ar_has_pinned_qualification_v101 = false;
     for res_entry in ar["back-matter"]["resources"]
         .as_array()
         .into_iter()
@@ -485,11 +489,19 @@ pub fn run(root: &Path) -> Result<(), String> {
             if rel_href == CLOSED_QUALIFICATION_HREF {
                 ar_has_pinned_qualification = true;
             }
+            if rel_href == QUALIFICATION_V101_HREF {
+                ar_has_pinned_qualification_v101 = true;
+            }
         }
     }
     if !ar_has_pinned_qualification {
         return Err(format!(
             "assessment-results back-matter missing SHA-384-pinned '{CLOSED_QUALIFICATION_HREF}' for closed {CLOSED_QUALIFICATION_ID}"
+        ));
+    }
+    if !ar_has_pinned_qualification_v101 {
+        return Err(format!(
+            "assessment-results back-matter missing SHA-384-pinned '{QUALIFICATION_V101_HREF}'"
         ));
     }
 
@@ -718,7 +730,12 @@ pub fn run(root: &Path) -> Result<(), String> {
             let required_risks: &[&str] = match cid.as_str() {
                 "cm-14" => &["POAM-2026-04"],
                 "sc-12" => &["POAM-2026-01"],
-                "sc-13" => &["POAM-2026-01", "POAM-2026-02", "POAM-2026-03"],
+                "sc-13" => &[
+                    "POAM-2026-01",
+                    "POAM-2026-02",
+                    "POAM-2026-03",
+                    "POAM-2026-06",
+                ],
                 _ => &[],
             };
             for req_risk in required_risks {

@@ -1,7 +1,7 @@
 {
   "dependency_boundary_dag": {
     "assumed_external_boundaries": [
-      "AWS-LC FIPS v3 (CMVP #5314) binary cryptographic implementation & ELF HMAC POST",
+      "AWS-LC FIPS 4 (4.3.0; NIST CMVP #5596 static, OE applicability under audit via POAM-2026-06) binary cryptographic implementation & ELF HMAC POST",
       "Linux 6.x-7.0 kernel syscall semantics (openat2, clone3, fsopen, OPEN_TREE_NAMESPACE)",
       "Kata Containers + Cloud Hypervisor KVM guest kernel hardware isolation (SC-39)",
       "Air-gapped Kubernetes / SPIRE / Vault enclave cluster deployment runtime"
@@ -22,7 +22,7 @@
     "dagger_1_0_parity_matrix": {
       "controls": [
         "split_workspace_dagger_toml_and_ndjson_v2_lock",
-        "split_module_manifest_dagger_module_toml",
+        "rust_only_active_ci_pipelines",
         "aot_codegen_check_generated_true",
         "eleven_secret_uri_schemes_and_128k_cap",
         "workspace_directory_opts_cache_filtering",
@@ -310,7 +310,7 @@
     "files_verified": 11
   },
   "schema": "ckodex.formal.verification-receipt.v1",
-  "timestamp_unix_s": 1798699590,
+  "timestamp_unix_s": 1798758603,
   "z3_smt2": {
     "obligations_unsat": 12,
     "results": {

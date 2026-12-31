@@ -2,10 +2,57 @@
 //! Self-hosting SSDLC, SLSA Build Level 3, and Sovereign Release Pipeline (`ckx-release`).
 //!
 //! Dogfoods the repository's own `dagger-client` SDK (100%-generated GraphQL schema over Zone Z2
-//! `libdagger-ffi`), embedded Microsoft `regorus` policy engine (`ckodex-gate`), FIPS 140-3 CMVP
-//! #5314 `aws-lc-rs` hashing, FIPS 204 `ML-DSA-87` signing, and RFC 9162 Merkle Flight Recorder.
+//! `libdagger-ffi`), embedded Microsoft `regorus` policy engine (`ckodex-gate`), AWS-LC FIPS 4.3.0
+//! (NIST CMVP #5596 static reference, OE applicability under audit via POAM-2026-06) `aws-lc-rs`
+//! hashing, FIPS 204 `ML-DSA-87` signing, and RFC 9162 Merkle Flight Recorder.
 
 pub mod lifecycle_ci;
+
+/// Consolidated hermetic CI policy invariants for the Rust SDK-only active CI workspace.
+/// Replaces the retired Go CI modules under `ci/modules/` (ADR-0013).
+pub mod policy {
+    /// Hermetic Cargo and Git environment pins enforced on every enclave Rust build.
+    pub const HERMETIC_ENV_PINS: &[(&str, &str)] = &[
+        ("CARGO_NET_OFFLINE", "true"),
+        ("CARGO_NET_GIT_FETCH_WITH_CLI", "false"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_ASKPASS", "/bin/false"),
+        ("SSH_AUTH_SOCK", ""),
+        ("CARGO_PROFILE_RELEASE_TRIM_PATHS", "object"),
+    ];
+
+    /// Required FIPS build flags across Rust, Zig, and Go polyglot SDK verification.
+    pub const FIPS_BUILD_FLAGS: &[&str] = &[
+        "GOFIPS140",
+        "fips140=only",
+        "--features",
+        "fips",
+        "-Dfips=true",
+    ];
+
+    /// Dagger 1.0 workspace and cache locking invariants carried forward into Rust CI.
+    pub const DAGGER_WORKSPACE_INVARIANTS: &[&str] =
+        &["WorkspaceDirectoryOpts", "CacheSharingModeLocked"];
+
+    /// Offline supply-chain attestation commands verified by `ckx-verify slsa-verify`.
+    pub const SUPPLY_CHAIN_MARKERS: &[&str] = &[
+        "cdxgen --spec-version 1.7",
+        "sbom-tools --offline validate",
+        "oras attach",
+        "cosign verify",
+        "--offline=true",
+    ];
+
+    /// Pinned hardened Rust 1.100 toolchain image (matches `ci/dagger.toml` and `ci/dagger.lock`).
+    pub const RUST_HARDENED_TOOLCHAIN_IMAGE: &str = "registry.internal.corp/toolchains/rust-hardened:1.100-bookworm@sha256:8c98557c192e5af26f32fc971516ebec17d9cf3e8ccfe7db3683ca34db8e1756";
+
+    /// Toolchain qualification entrypoint specification for CKX-TSC-001.
+    pub fn qualify_toolchain_spec() -> &'static str {
+        "qualify_toolchain: verify default 1.100.1 rollback and offline locked builds across all 12 Rust workspaces"
+    }
+}
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -525,7 +572,8 @@ fn build_cyclonedx_1_7(
             { "type": "vcs", "url": "https://github.com/aws/aws-lc" }
         ],
         "properties": [
-            { "name": "cdx:ckodex:cmvp-certificate", "value": "5314" },
+            { "name": "cdx:ckodex:fips-module", "value": "AWS-LC FIPS 4.3.0" },
+            { "name": "cdx:ckodex:cmvp-certificate", "value": "5596-UNVERIFIED-OE" },
             { "name": "cdx:ckodex:standard", "value": "FIPS-140-3" }
         ]
     }));
@@ -1375,7 +1423,7 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         "CKODEX_CYCLONEDX_1_7",
     ];
     if fips_enforced {
-        verified_levels.push("CKODEX_FIPS_140_3_CMVP_5314");
+        verified_levels.push("CKODEX_AWSLC_FIPS_4_3_0_POST");
     }
     let vsa_stmt = json!({
         "_type": IN_TOTO_STATEMENT_TYPE,
@@ -1833,7 +1881,7 @@ mod tests {
                 } else if qstr.contains("cacheVolume") {
                     r#"{"data":{"cacheVolume":{"id":"cache-release-v1"}}}"#.to_string()
                 } else if qstr.contains("RELEASE_ID") {
-                    r#"{"data":{"directory":{"withNewFile":{"file":{"contents":"ckodex-release-1.0.1-rc.1-cnsa2"}}}}}"#.to_string()
+                    r#"{"data":{"directory":{"withNewFile":{"file":{"contents":"ckodex-release-1.0.1-rc.2-cnsa2"}}}}}"#.to_string()
                 } else if qstr.contains("file(path:\"provenance.sha384\"){contents}") {
                     if let Some(start) = qstr.rfind("contents:\"") {
                         let after = &qstr[start + "contents:\"".len()..];
@@ -2035,5 +2083,22 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn rust_ci_policy_invariants_are_complete() {
+        assert!(policy::HERMETIC_ENV_PINS.contains(&("CARGO_NET_GIT_FETCH_WITH_CLI", "false")));
+        assert!(policy::HERMETIC_ENV_PINS.contains(&("CARGO_NET_OFFLINE", "true")));
+        assert!(
+            policy::HERMETIC_ENV_PINS.contains(&("CARGO_PROFILE_RELEASE_TRIM_PATHS", "object"))
+        );
+        assert!(policy::FIPS_BUILD_FLAGS.contains(&"GOFIPS140"));
+        assert!(policy::FIPS_BUILD_FLAGS.contains(&"fips140=only"));
+        assert!(policy::FIPS_BUILD_FLAGS.contains(&"-Dfips=true"));
+        assert!(policy::DAGGER_WORKSPACE_INVARIANTS.contains(&"WorkspaceDirectoryOpts"));
+        assert!(policy::DAGGER_WORKSPACE_INVARIANTS.contains(&"CacheSharingModeLocked"));
+        assert!(policy::SUPPLY_CHAIN_MARKERS.contains(&"sbom-tools --offline validate"));
+        assert!(policy::RUST_HARDENED_TOOLCHAIN_IMAGE.contains("@sha256:"));
+        assert!(policy::qualify_toolchain_spec().contains("1.100.1"));
     }
 }

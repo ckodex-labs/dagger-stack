@@ -66,6 +66,7 @@ const REQUIRED_MATRIX_MARKERS: &[&str] = &[
     "POAM-2026-02",
     "POAM-2026-03",
     "POAM-2026-04",
+    "POAM-2026-06",
 ];
 
 fn load_open_poam_items(root: &Path) -> Result<Vec<String>, String> {
@@ -845,6 +846,10 @@ mod tests {
         assert!(
             poams.contains(&"POAM-2026-04"),
             "missing POAM-2026-04 in {poams:?}"
+        );
+        assert!(
+            poams.contains(&"POAM-2026-06"),
+            "missing POAM-2026-06 in {poams:?}"
         );
 
         // Tampered VSA signature fails closed

@@ -3,6 +3,27 @@
 All notable changes to `ckodex-dagger-platform` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1-rc.2] - 2026-12-31
+
+Pre-adoption closure release candidate addressing runtime qualification, Rust SDK-only active CI, durable `ML-DSA-87` manifest custody, standalone SDK tarball verification, and AWS-LC FIPS `4.3.0` / NIST CMVP `#5596` applicability.
+
+### Added
+
+- **Bare-Metal Linux Dagger `v1.0.1` Qualification:** Executed Tier 1 containment (`runtime/rust` `19/19`, default Dagger-in-Dagger mount and `--insecure-root-capabilities` denied fail-closed, `NoNewPrivs=1`, `Seccomp=2`, `CapEff=0`, `CapBnd=0`, `PR_GET_MDWE=1`, `RWX_MMAP=BLOCKED`, `2/2` `ML-DSA-87` receipts, `p50=1299.0ms` vs `1384.3ms` for `crun`), Tier 2 Linux `--features fips` tests (`215/215` across 6 non-git workspaces, `libdagger-zig` `38/38` + `-Dfips=true`, live `AWS-LC FIPS 4.3.0` `5596-UNVERIFIED-OE` self-checks across `ckodex-gate`, `dagger-lb-rs`, `ckx-agent-sandbox`, `ckx-cas-proxy`), and Tier 4 live `v1.0.1+ac669653` parity (`Rust 18/18`, `Zig 18/18`, `Go 2/2`, `Python 2/2`, `C# 2/2`, `Blood 9/9`). Recorded at `compliance/assessment/bare-metal-v1.0.1-qualification.json` while preserving `compliance/assessment/bare-metal-v1.0.0-qualification.json` verbatim.
+- **Durable `ML-DSA-87` Release Signing & Verification (`keys/ckodex-release-mldsa87.pub`):** Added `ci/ckx-verify/src/signing.rs` delegating durable signing to `transparency` CLI custody (`--sign-transparency-{vault,keychain,seed-file}`, `--sign-pub-key`, `--trusted-pub-key`, `--require-clean-tree`). Verified cross-interoperability between `transparency pki sign-file` and `libdagger_adapters::verify_offline_bundle_and_root`.
+- **Expanded Public Tag/PR CI:** Added `public-fips-and-release-assurance` job (Linux `--features fips` + Zig `-Dfips=true`, clean-tree `sdk-package` + fresh-consumer extraction & builds outside repo, `dogfood-ci`, source `module-package`) and moved `scrutiny-bundle` + `publish-audit` into `public-governance-and-ckx-verify` so every PR, `main`, and `v*` tag executes them.
+- **Open `POAM-2026-06` (CMVP `#5596` Applicability Audit):** Tracked exact `awslcfips4` `4.3.0` Security Policy OE, static build-flag, and algorithm-boundary applicability in `compliance/assessment/ckodex-poam-oscal.json`, `ckodex-assessment-results-oscal.json`, `oscal.rs`, and `publish_audit.rs`.
+
+### Changed
+
+- **Rust SDK-Only Active CI (`ADR-0013`):** Removed all 6 Go CI modules under `ci/modules/` and `[sdks.go]` from `ci/dagger.toml` and `ci/dagger.lock`; consolidated hermetic Cargo/Git env pins, FIPS flags, Dagger 1.0 workspace invariants, and supply-chain markers into `ci/ssdlc-pipeline::policy`. Kept `sdks/go-purego` intact and tested for polyglot SDK compatibility. Replaced Go CI module tarballs in `module-package` with the 2 active Rust CI pipeline crates (`ssdlc-pipeline`, `ckx-verify`).
+- **AWS-LC FIPS `4.3.0` / CMVP `#5596` Correction:** Replaced erroneous legacy CMVP `#5314` (AWS-LC 3) claims in runtime attestations, `third_party/aws-lc-fips/MANIFEST.json`, `fips_audit.rs`, `sbom_audit.rs`, `evidence_bundle.rs`, `ssdlc-pipeline`, OSCAL 1.2.3 suite, and docs with honest `AWS-LC FIPS 4.3.0` / `5596-UNVERIFIED-OE` labeling (`POAM-2026-06`). Preserved `bare-metal-v1.0.0-qualification.json` verbatim with explanatory notes.
+
+### Fixed
+
+- **Standalone Zig SDK Tarball:** Rewrote `../../specs/conformance/airgap-fixtures/` to `fixtures/` in staged `zig/build.zig` inside `sdk_assurance.rs::package_sdks` so unpacked `ckodex-dagger-sdk-zig` passes `zig build test` outside the repository.
+- **Standalone C# SDK Tarball on Symlinked Temp Paths:** Updated `sdks/csharp/.editorconfig` to `[**/Generated/Schema.cs]` and added `#pragma warning disable CA1707, CA1716, CA1720` in `dagger-cabi-gen` and `sdks/csharp/src/Ckodex.Dagger/Generated/Schema.cs` so `dotnet build -c Release` succeeds with 0 warnings/0 errors under symlinked `/tmp` (`/private/tmp`).
+
 ## [1.0.1-rc.1] - 2026-12-31
 
 Community feedback pre-release aligned with upstream Dagger `v1.0.1` (`ac669653c462624f8d14a656e209b40791fba451`).
