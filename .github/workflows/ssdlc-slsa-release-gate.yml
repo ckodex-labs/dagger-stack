@@ -9,59 +9,57 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: ssdlc-slsa-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
-  public-offline-standalone-gate:
-    name: Public Standalone Gate (Rust 1.100.1, Go 1.27, C11 ABI, C#, WASM, Sanity)
+  public-rust-workspaces:
+    name: Public Rust Workspaces & WASM
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
       DO_NOT_TRACK: "1"
       CARGO_NET_GIT_FETCH_WITH_CLI: "false"
-      CGO_ENABLED: "0"
-      GOWORK: "off"
-      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
-      DOTNET_NOLOGO: "1"
+      CARGO_TARGET_DIR: /tmp/ckx-ci-cargo-target
+      DAGGER_SESSION_TOKEN: loopback-fixture
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Setup pinned Go 1.27 toolchain
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.27"
-          cache: false
-      - name: Install and verify pinned Rust toolchain (1.100.1) and Go 1.27
+      - name: Install and verify pinned Rust toolchain (1.100.1)
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown
           rustup show active-toolchain
           rustc --version
           rustc --version | grep -q "1.100.1"
           cargo --version
-          go version
-      - name: Install Zig, OpenSSL 4, Lean 4 (elan), Z3, and OPA via Linuxbrew
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            /tmp/ckx-ci-cargo-target
+            sdks/wasm-browser/kernel/target-wasm
+          key: rust-ws-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            rust-ws-${{ runner.os }}-
+      - name: Cache pinned sbom-tools 0.5.0 binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/sbom-tools
+          key: sbom-tools-0.5.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Ensure pinned sbom-tools 0.5.0 is installed
         run: |
-          /home/linuxbrew/.linuxbrew/bin/brew install zig openssl@4 elan-init z3 opa
-          echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
-          /home/linuxbrew/.linuxbrew/bin/zig version
-          /home/linuxbrew/.linuxbrew/opt/openssl@4/bin/openssl version
-          /home/linuxbrew/.linuxbrew/bin/z3 --version
-          /home/linuxbrew/.linuxbrew/bin/opa version
-          LEAN_TC="$(tr -d '[:space:]' < specs/formal/lean/lean-toolchain)"
-          /home/linuxbrew/.linuxbrew/bin/elan toolchain install "$LEAN_TC"
-          /home/linuxbrew/.linuxbrew/bin/elan default "$LEAN_TC"
-          /home/linuxbrew/.linuxbrew/bin/lake --version
-      - name: Install pinned sbom-tools 0.5.0
-        run: |
-          cargo install --locked sbom-tools --version 0.5.0
+          if [ ! -x "$HOME/.cargo/bin/sbom-tools" ] || ! "$HOME/.cargo/bin/sbom-tools" --version | grep -q "0.5.0"; then
+            cargo install --locked sbom-tools --version 0.5.0
+          fi
           sbom-tools --version
+          sbom-tools --version | grep -q "0.5.0"
       - name: Test standalone Rust runtime, codegen, core, services, and pipeline workspaces
-        env:
-          DAGGER_SESSION_TOKEN: loopback-fixture
-          CARGO_TARGET_DIR: /tmp/ckx-ci-cargo-target
         run: |
           (cd runtime/rust && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
           (cd client-core/codegen/dagger-cabi-gen && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
@@ -73,21 +71,84 @@ jobs:
           (cd services/ckx-agent-sandbox && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo run --locked -- --self-check)
           (cd services/ckx-dagger && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo run --locked -- --self-check)
           (cd ci/ssdlc-pipeline && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
+      - name: Build and test browser WASM kernel and JS runtime
+        run: |
+          (cd sdks/wasm-browser/kernel && cargo test --locked && cargo build --locked --target wasm32-unknown-unknown --release --target-dir target-wasm)
+          for f in sdks/wasm-browser/web/dagger-wasm.mjs sdks/wasm-browser/web/cockpit.mjs sdks/wasm-browser/web/test_wasm_browser.mjs; do
+            node --check "$f"
+          done
+          node sdks/wasm-browser/web/test_wasm_browser.mjs
+
+  public-cabi-zig-and-sdks:
+    name: Public C11 ABI, Zig, Go, Python, C# & Blood SDKs
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      DO_NOT_TRACK: "1"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+      CGO_ENABLED: "0"
+      GOWORK: "off"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DAGGER_SESSION_TOKEN: loopback-fixture
+      ZIG_CRYPTO_PREFIX: /home/linuxbrew/.linuxbrew/opt/openssl@4
+      LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@4/lib
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup pinned Go 1.27 toolchain
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          cache: false
+      - name: Install and verify pinned Rust toolchain (1.100.1) and Go 1.27
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustc --version | grep -q "1.100.1"
+          cargo --version
+          go version
+      - name: Install Zig and OpenSSL 4 via Linuxbrew
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          /home/linuxbrew/.linuxbrew/bin/brew install zig openssl@4
+          echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+          /home/linuxbrew/.linuxbrew/bin/zig version
+          /home/linuxbrew/.linuxbrew/opt/openssl@4/bin/openssl version
+      - name: Cache Cargo registry and libdagger-ffi target-cabi
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            client-core/rust/target-cabi
+          key: cabi-rust-${{ runner.os }}-${{ hashFiles('client-core/rust/Cargo.lock') }}
+          restore-keys: |
+            cabi-rust-${{ runner.os }}-
+      - name: Cache Zig build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            client-core/zig/libdagger-zig/.zig-cache
+            sdks/zig/.zig-cache
+            services/dagger-lb-zig/.zig-cache
+            ~/.cache/zig
+          key: cabi-zig-${{ runner.os }}-${{ hashFiles('client-core/zig/libdagger-zig/build.zig.zon', 'sdks/zig/build.zig.zon', 'services/dagger-lb-zig/build.zig.zon') }}
+          restore-keys: |
+            cabi-zig-${{ runner.os }}-
       - name: Run pure C11 ABI stub and Rust conformance harness
         run: make -C specs/conformance/cabi-harness test test-rust
       - name: Build and test Zig workspaces and Zig conformance harness
-        env:
-          DAGGER_SESSION_TOKEN: loopback-fixture
-          ZIG_CRYPTO_PREFIX: /home/linuxbrew/.linuxbrew/opt/openssl@4
         run: |
           (cd client-core/zig/libdagger-zig && zig fmt --check build.zig src/ && zig build && zig build test --summary all)
           (cd sdks/zig && zig fmt --check build.zig src/ && zig build test --summary all)
           (cd services/dagger-lb-zig && zig fmt --check build.zig src/ && zig build && zig build test --summary all && ./zig-out/bin/dagger-lb-zig --self-check)
           make -C specs/conformance/cabi-harness test-zig
       - name: Run Linux C ABI regression and SONAME version-script gates
-        env:
-          DAGGER_SESSION_TOKEN: loopback-fixture
-          ZIG_CRYPTO_PREFIX: /home/linuxbrew/.linuxbrew/opt/openssl@4
         run: make -C client-core/conformance test-rust test-zig linux-soname-rust linux-soname-zig
       - name: Verify and test offline Go CI modules and Go purego SDK
         run: |
@@ -98,30 +159,15 @@ jobs:
           test -z "$unfmt" || { echo "gofmt drift: $unfmt" >&2; exit 1; }
           (cd sdks/go-purego && CGO_ENABLED=0 GOWORK=off go vet ./... && CGO_ENABLED=0 GOWORK=off DAGGER_SESSION_TOKEN=loopback-fixture go test ./...)
       - name: Run Python universal C ABI suite (Rust and Zig)
-        env:
-          DAGGER_SESSION_TOKEN: loopback-fixture
-          LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@4/lib
         run: python3 sdks/python-cffi/test_universal_cabi.py
       - name: Build and test pure-BCL C# SDK offline (zero NuGet)
-        env:
-          DAGGER_SESSION_TOKEN: loopback-fixture
-          LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@4/lib
         run: dotnet run --project sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj -c Release
-      - name: Build and test browser WASM kernel and JS runtime
-        run: |
-          (cd sdks/wasm-browser/kernel && cargo test --locked && cargo build --locked --target wasm32-unknown-unknown --release --target-dir target-wasm)
-          for f in sdks/wasm-browser/web/dagger-wasm.mjs sdks/wasm-browser/web/cockpit.mjs sdks/wasm-browser/web/test_wasm_browser.mjs; do
-            node --check "$f"
-          done
-          node sdks/wasm-browser/web/test_wasm_browser.mjs
       - name: Install SHA-256-pinned Blood 0.0.27 and test Blood SDK (Rust and Zig)
         env:
           GH_TOKEN: ${{ github.token }}
           BLOOD_VERSION: "0.0.27"
           BLOOD_ARCHIVE: "blood-0.0.27-linux-x86_64.tar.gz"
           BLOOD_SHA256: "cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a"
-          DAGGER_SESSION_TOKEN: loopback-fixture
-          LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@4/lib
         run: |
           set -eu
           clang --version | head -n 2
@@ -137,11 +183,91 @@ jobs:
           ln -sfn "../default/blood" "$HOME/.blood/bin/blood"
           "$HOME/.blood/bin/blood" --version
           make test-blood-sdk
-      - name: Run ckx-verify governance, CNSA 2.0, FIPS, SLSA, OSCAL, manifest, DMZ, zero-debt, SDK audit, and sanity gates
+
+  public-governance-and-ckx-verify:
+    name: Public Governance, Formal & ckx-verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      DO_NOT_TRACK: "1"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+      CARGO_TARGET_DIR: /tmp/ckx-ci-cargo-target
+      CGO_ENABLED: "0"
+      GOWORK: "off"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@4/lib
+      ZIG_CRYPTO_PREFIX: /home/linuxbrew/.linuxbrew/opt/openssl@4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup pinned Go 1.27 toolchain
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          cache: false
+      - name: Install and verify pinned Rust toolchain (1.100.1) and Go 1.27
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustc --version | grep -q "1.100.1"
+          cargo --version
+          go version
+      - name: Install Zig, OpenSSL 4, Lean 4 (elan), Z3, and OPA via Linuxbrew
         env:
-          CARGO_TARGET_DIR: /tmp/ckx-ci-cargo-target
-          LD_LIBRARY_PATH: /home/linuxbrew/.linuxbrew/opt/openssl@4/lib
-          ZIG_CRYPTO_PREFIX: /home/linuxbrew/.linuxbrew/opt/openssl@4
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          /home/linuxbrew/.linuxbrew/bin/brew install zig openssl@4 elan-init z3 opa
+          echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+          /home/linuxbrew/.linuxbrew/bin/zig version
+          /home/linuxbrew/.linuxbrew/opt/openssl@4/bin/openssl version
+          /home/linuxbrew/.linuxbrew/bin/z3 --version
+          /home/linuxbrew/.linuxbrew/bin/opa version
+      - name: Cache Lean 4 toolchain and Lake build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.elan
+            specs/formal/lean/.lake/build
+          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('specs/formal/lean/lean-toolchain', 'specs/formal/lean/**') }}
+          restore-keys: |
+            lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('specs/formal/lean/lean-toolchain') }}
+      - name: Ensure pinned Lean 4 toolchain is active
+        run: |
+          LEAN_TC="$(tr -d '[:space:]' < specs/formal/lean/lean-toolchain)"
+          if ! /home/linuxbrew/.linuxbrew/bin/elan toolchain list | grep -Fq "$LEAN_TC"; then
+            /home/linuxbrew/.linuxbrew/bin/elan toolchain install "$LEAN_TC"
+          fi
+          /home/linuxbrew/.linuxbrew/bin/elan default "$LEAN_TC"
+          /home/linuxbrew/.linuxbrew/bin/lake --version
+      - name: Cache pinned sbom-tools 0.5.0 binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/sbom-tools
+          key: sbom-tools-0.5.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Ensure pinned sbom-tools 0.5.0 is installed
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/sbom-tools" ] || ! "$HOME/.cargo/bin/sbom-tools" --version | grep -q "0.5.0"; then
+            cargo install --locked sbom-tools --version 0.5.0
+          fi
+          sbom-tools --version
+          sbom-tools --version | grep -q "0.5.0"
+      - name: Cache Cargo registry and ckx-verify build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            /tmp/ckx-ci-cargo-target
+            client-core/rust/target-cabi
+            client-core/zig/libdagger-zig/.zig-cache
+          key: gov-cargo-${{ runner.os }}-${{ hashFiles('ci/ckx-verify/Cargo.lock', 'client-core/rust/Cargo.lock') }}
+          restore-keys: |
+            gov-cargo-${{ runner.os }}-
+      - name: Run ckx-verify governance, CNSA 2.0, FIPS, SLSA, OSCAL, manifest, DMZ, zero-debt, SDK audit, and sanity gates
         run: |
           cargo build --locked --manifest-path ci/ckx-verify/Cargo.toml
           cargo test --locked --manifest-path ci/ckx-verify/Cargo.toml
@@ -159,6 +285,19 @@ jobs:
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sanity-gates
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- publish-audit
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- json-check
+
+  public-offline-standalone-gate:
+    name: Public Standalone Gate (Rust 1.100.1, Go 1.27, C11 ABI, C#, WASM, Sanity)
+    needs:
+      - public-rust-workspaces
+      - public-cabi-zig-and-sdks
+      - public-governance-and-ckx-verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Confirm all parallel public assurance jobs succeeded
+        run: echo "All parallel public standalone assurance jobs succeeded."
 
   enclave-supplemental-assurance:
     name: Enclave Supplemental Gate (Formal, DMZ Lockstep, Air-Gap Bundles)
