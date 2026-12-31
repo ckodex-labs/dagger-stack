@@ -375,7 +375,7 @@ jobs:
             mkdir -p "$TMP/$sdk"
             tar -xzf "artifacts/sdk-packages/ckodex-dagger-sdk-${sdk}-${VER}.tar.gz" -C "$TMP/$sdk"
           done
-          (cd "$TMP/rust/rust/client-core/rust/libdagger-domain" && cargo test --locked --target-dir "$TMP/t-dom")
+          (cd "$TMP/rust/rust/dagger-client" && cargo test --locked --lib --target-dir "$TMP/t-dom")
           (cd "$TMP/zig/zig" && zig build test)
           (cd "$TMP/go-purego/go-purego" && CGO_ENABLED=0 GOWORK=off go vet ./... && CGO_ENABLED=0 GOWORK=off go test -c -o "$TMP/go.test" ./...)
           dotnet build "$TMP/csharp/csharp/src/Ckodex.Dagger/Ckodex.Dagger.csproj" -c Release --verbosity quiet

@@ -40,3 +40,5 @@ specs/upstream/drift-report.json
 third_party/vendor-*/vendor/
 !specs/proto/ckx/evidence/
 !specs/proto/ckx/evidence/**
+!keys/*.pub
+!keys/*.pub.hex
