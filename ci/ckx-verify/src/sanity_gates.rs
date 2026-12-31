@@ -207,6 +207,12 @@ fn check_sc10_ci_runs_real_tests(root: &Path) -> Result<(), String> {
         .iter()
         .any(|c| c.contains("node sdks/wasm-browser") && c.contains("test_wasm_browser.mjs"));
     let has_go_test = run_cmds.iter().any(|c| c.contains("go test"));
+    let has_blood_test = run_cmds
+        .iter()
+        .any(|c| c.contains("make test-blood-sdk") || c.contains("blood test"));
+    let has_blood_sha256 = run_cmds
+        .iter()
+        .any(|c| c.contains("BLOOD_ARCHIVE") && c.contains("sha256sum -c"));
     if !has_dotnet {
         return Err("SC-10: workflow steps must execute C# tests via dotnet run".to_string());
     }
@@ -215,6 +221,17 @@ fn check_sc10_ci_runs_real_tests(root: &Path) -> Result<(), String> {
     }
     if !has_go_test {
         return Err("SC-10: workflow steps must execute Go CI module tests".to_string());
+    }
+    if !has_blood_test {
+        return Err(
+            "SC-10: workflow steps must execute Blood SDK tests via make test-blood-sdk"
+                .to_string(),
+        );
+    }
+    if !has_blood_sha256 {
+        return Err(
+            "SC-10: workflow steps must verify the Blood archive via sha256sum -c".to_string(),
+        );
     }
     Ok(())
 }
