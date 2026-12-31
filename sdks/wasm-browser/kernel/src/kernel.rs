@@ -82,11 +82,10 @@ fn eval_rego_rule(rule_path: &str, input_json: &str) -> Result<Vec<String>, Stri
             .as_set()
             .map_err(|e| format!("regorus rule '{rule_path}' did not yield a set: {e}"))?;
         let mut denies = Vec::with_capacity(set.len());
-        for item in set.iter() {
+        for item in set {
             let msg = item
                 .as_string()
-                .map(|s| s.to_string())
-                .unwrap_or_else(|_| item.to_string());
+                .map_or_else(|_| item.to_string(), ToString::to_string);
             denies.push(msg);
         }
         denies.sort();
@@ -95,6 +94,10 @@ fn eval_rego_rule(rule_path: &str, input_json: &str) -> Result<Vec<String>, Stri
 }
 
 /// Evaluates the frozen `leased_scope.rego` policy (`I1-I12`) against JSON input.
+///
+/// # Errors
+/// Returns an error string if the input exceeds `MAX_WASM_INPUT_BYTES`, exceeds
+/// `MAX_JSON_DEPTH`, fails JSON parsing, or fails Rego rule evaluation.
 pub fn eval_leased_scope_policy(input_json: &str) -> Result<Vec<String>, String> {
     if input_json.len() > MAX_WASM_INPUT_BYTES {
         return Err(format!(
@@ -162,6 +165,10 @@ fn escape_gql_str(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }
@@ -351,7 +358,485 @@ struct StateVectorSummary {
     evidence_status: &'static str,
 }
 
-/// Dispatches a JSON request for one of the 6 supported WASM browser kernel operations.
+fn handle_kernel_info() -> String {
+    json!({
+        "ok": true,
+        "name": "dagger-browser-kernel",
+        "target": "wasm32-unknown-unknown",
+        "crypto_profile": "CNSA-2.0-STRICT",
+        "algorithms": ["ML-DSA-87", "SHA-384", "RFC9162-MERKLE"],
+        "rego_engine": "microsoft/regorus-0.15.0",
+        "upstream_dagger_tag": "v1.0.0",
+        "zero_network_in_wasm": true
+    })
+    .to_string()
+}
+
+fn handle_eval_rego(input_json: &str) -> String {
+    let req: EvalRegoReq = match serde_json::from_str(input_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(&format!("invalid eval_rego JSON: {e}")),
+    };
+    let rule_path = match req.policy.as_str() {
+        "crypto" | "fips_crypto" => "data.ckodex.monorepo.crypto.deny",
+        "zones" | "zone_boundaries" => "data.ckodex.monorepo.zones.deny",
+        "supply_chain" => "data.ckodex.monorepo.supply_chain.deny",
+        "leased_scope" | "scope" => "data.ckodex.monorepo.leased_scope.deny",
+        other => return err_json(&format!("unknown rego policy '{other}'")),
+    };
+    let raw_input = req.input.to_string();
+    let eval_res = if matches!(req.policy.as_str(), "leased_scope" | "scope") {
+        eval_leased_scope_policy(&raw_input)
+    } else {
+        eval_rego_rule(rule_path, &raw_input)
+    };
+    match eval_res {
+        Ok(denies) => {
+            let admitted = denies.is_empty();
+            let sv = StateVectorSummary {
+                presence: "Present",
+                valence: if admitted { "Positive" } else { "Negative" },
+                coherence: if admitted { "Coherent" } else { "Decoherent" },
+                evidence_status: "Verified",
+            };
+            json!({
+                "ok": true,
+                "policy": req.policy,
+                "rule_path": rule_path,
+                "admitted": admitted,
+                "denies": denies,
+                "state_vector": sv
+            })
+            .to_string()
+        }
+        Err(e) => err_json(&e),
+    }
+}
+
+fn handle_verify_mldsa87_bundle(input_json: &str) -> String {
+    let req: VerifyBundleReq = match serde_json::from_str(input_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(&format!("invalid verify_mldsa87_bundle JSON: {e}")),
+    };
+    if let Err(e) = validate_immutable_digest_ref(&req.expected_digest_ref) {
+        return err_json(&e.to_string());
+    }
+    if let Err(e) = validate_immutable_digest_ref(&req.bundle.artifact_digest_ref) {
+        return err_json(&e.to_string());
+    }
+    if req.bundle.artifact_digest_ref != req.expected_digest_ref {
+        return err_json(&format!(
+            "bundle artifact_digest_ref '{}' != expected '{}'",
+            req.bundle.artifact_digest_ref, req.expected_digest_ref
+        ));
+    }
+    if req.bundle.algorithm != "ML-DSA-87" {
+        return err_json(&format!(
+            "FORBIDDEN_SIGNATURE_ALGORITHM: '{}', only ML-DSA-87 is permitted in strict CNSA 2.0 browser mode",
+            req.bundle.algorithm
+        ));
+    }
+    if req.bundle.payload_sha384.len() != 96
+        || !req
+            .bundle
+            .payload_sha384
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit())
+    {
+        return err_json("payload_sha384 must be a 96-character hexadecimal SHA-384 digest");
+    }
+    let Some(root_val) = req.trusted_root else {
+        return err_json(
+            "trusted_root.json with pinned trustedSigners is required in offline browser mode",
+        );
+    };
+    let root_raw = root_val.to_string();
+    if let Err(e) = validate_trusted_root_json(&root_raw) {
+        return err_json(&e.to_string());
+    }
+    let pk_bytes = match hex::decode(&req.bundle.verifying_key_hex) {
+        Ok(b) => b,
+        Err(e) => return err_json(&format!("bad verifying_key_hex: {e}")),
+    };
+    let pk_sha384 = sha384_hex(&pk_bytes);
+    let pinned = root_val
+        .get("trustedSigners")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter().any(|s| {
+                s.get("algorithm").and_then(Value::as_str) == Some("ML-DSA-87")
+                    && s.get("verifyingKeySha384")
+                        .and_then(Value::as_str)
+                        .is_some_and(|exp| exp.eq_ignore_ascii_case(&pk_sha384))
+            })
+        });
+    if !pinned {
+        return err_json(&format!(
+            "bundle signer key sha384:{pk_sha384} is not pinned in trusted_root.json trustedSigners"
+        ));
+    }
+    let sig_bytes = match hex::decode(&req.bundle.signature_hex) {
+        Ok(b) => b,
+        Err(e) => return err_json(&format!("bad signature_hex: {e}")),
+    };
+    let Ok(encoded_vk) = EncodedVerifyingKey::<MlDsa87>::try_from(pk_bytes.as_slice()) else {
+        return err_json(&format!(
+            "ML-DSA-87 public key must be 2592 bytes, got {}",
+            pk_bytes.len()
+        ));
+    };
+    let vk = VerifyingKey::<MlDsa87>::decode(&encoded_vk);
+    let Ok(sig) = Signature::<MlDsa87>::try_from(sig_bytes.as_slice()) else {
+        return err_json(&format!(
+            "ML-DSA-87 signature must be 4627 bytes, got {}",
+            sig_bytes.len()
+        ));
+    };
+    let msg = format!(
+        "{}|{}",
+        req.bundle.artifact_digest_ref, req.bundle.payload_sha384
+    );
+    if !vk.verify_with_context(msg.as_bytes(), OFFLINE_BUNDLE_CONTEXT, &sig) {
+        return err_json("ML-DSA-87 signature verification failed (tampered bundle or key)");
+    }
+    json!({
+        "ok": true,
+        "verified": true,
+        "algorithm": "ML-DSA-87",
+        "artifact_digest_ref": req.bundle.artifact_digest_ref,
+        "payload_sha384": req.bundle.payload_sha384
+    })
+    .to_string()
+}
+
+fn handle_verify_merkle_proof(input_json: &str) -> String {
+    let req: VerifyMerkleReq = match serde_json::from_str(input_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(&format!("invalid verify_merkle_proof JSON: {e}")),
+    };
+    let proof = MerkleInclusionProof {
+        leaf_index: req.proof.leaf_index,
+        tree_size: req.proof.tree_size,
+        leaf_hash_hex: req.proof.leaf_hash_hex,
+        audit_path_hex: req.proof.audit_path_hex,
+        root_hex: req.proof.root_hex.clone(),
+    };
+    match verify_merkle_inclusion_proof(req.leaf_text.as_bytes(), &proof) {
+        Ok(()) => json!({
+            "ok": true,
+            "verified": true,
+            "leaf_index": proof.leaf_index,
+            "tree_size": proof.tree_size,
+            "root_hex": req.proof.root_hex
+        })
+        .to_string(),
+        Err(e) => err_json(&e.to_string()),
+    }
+}
+
+fn handle_build_dagger_query(input_json: &str) -> String {
+    let req: BuildQueryReq = match serde_json::from_str(input_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(&format!("invalid build_dagger_query JSON: {e}")),
+    };
+    let gql_res: Result<String, String> = match req {
+        BuildQueryReq::Version => (|| {
+            let mut qb = QueryBuilder::new();
+            qb.select("version").map_err(|e| e.to_string())?;
+            qb.build().map_err(|e| e.to_string())
+        })(),
+        BuildQueryReq::CacheVolume { key } => (|| {
+            let mut qb = QueryBuilder::new();
+            qb.select("cacheVolume").map_err(|e| e.to_string())?;
+            qb.arg_str("key", &key).map_err(|e| e.to_string())?;
+            qb.select("id").map_err(|e| e.to_string())?;
+            qb.build().map_err(|e| e.to_string())
+        })(),
+        BuildQueryReq::DirectoryWriteRead { path, contents } => (|| {
+            let mut qb = QueryBuilder::new();
+            qb.select("directory").map_err(|e| e.to_string())?;
+            qb.select("withNewFile").map_err(|e| e.to_string())?;
+            qb.arg_str("path", &path).map_err(|e| e.to_string())?;
+            qb.arg_str("contents", &contents)
+                .map_err(|e| e.to_string())?;
+            qb.select("file").map_err(|e| e.to_string())?;
+            qb.arg_str("path", &path).map_err(|e| e.to_string())?;
+            qb.select("contents").map_err(|e| e.to_string())?;
+            qb.build().map_err(|e| e.to_string())
+        })(),
+        BuildQueryReq::HardenedContainerPlan {
+            image,
+            cmd,
+            cache_key,
+        } => {
+            if let Err(e) = validate_immutable_digest_ref(&image) {
+                return err_json(&e.to_string());
+            }
+            if cmd.is_empty() {
+                return err_json("cmd array must not be empty");
+            }
+            if cache_key.trim().is_empty()
+                || !cache_key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return err_json("cache_key must be non-empty alphanumeric/hyphen/underscore");
+            }
+            let cmd_list = cmd
+                .iter()
+                .map(|s| escape_gql_str(s))
+                .collect::<Vec<_>>()
+                .join(",");
+            Ok(format!(
+                "{{container{{from(address:{}){{withMountedCache(path:\"/root/.cache/ckodex\",cache:{},sharing:LOCKED){{withExec(args:[{}],disableDaggerInDagger:true,insecureRootCapabilities:false){{stdout}}}}}}}}}}",
+                escape_gql_str(&image),
+                escape_gql_str(&cache_key),
+                cmd_list
+            ))
+        }
+    };
+    match gql_res {
+        Ok(graphql) => {
+            let query_sha384 = sha384_hex(graphql.as_bytes());
+            json!({
+                "ok": true,
+                "graphql": graphql,
+                "query_sha384": query_sha384
+            })
+            .to_string()
+        }
+        Err(e) => err_json(&e),
+    }
+}
+
+fn handle_validate_policy_uri(input_json: &str) -> String {
+    let req: ValidateUriReq = match serde_json::from_str(input_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(&format!("invalid validate_policy_uri JSON: {e}")),
+    };
+    match req {
+        ValidateUriReq::Secret { uri, byte_len } => match validate_secret_spec(&uri, byte_len) {
+            Ok(()) => {
+                json!({ "ok": true, "valid": true, "kind": "secret", "uri": uri }).to_string()
+            }
+            Err(e) => err_json(&e.to_string()),
+        },
+        ValidateUriReq::Engine { uri } => {
+            let ok = uri.starts_with("tls://")
+                || uri.starts_with("https://")
+                || uri.starts_with("unix://")
+                || uri.starts_with("http://127.0.0.1:")
+                || uri.starts_with("http://localhost:");
+            if ok {
+                json!({ "ok": true, "valid": true, "kind": "engine", "uri": uri }).to_string()
+            } else {
+                err_json(&format!(
+                    "CRYPTO_POLICY_VIOLATION: engine URI '{uri}' is rejected in strict CNSA 2.0 mode (tcp:// and non-loopback http:// forbidden)"
+                ))
+            }
+        }
+    }
+}
+
+fn handle_analyze_trace(input_json: &str) -> String {
+    let dto: TraceRunDto = match serde_json::from_str(input_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(&format!("invalid analyze_trace JSON: {e}")),
+    };
+    let run = match parse_trace_run(dto) {
+        Ok(r) => r,
+        Err(e) => return err_json(&e),
+    };
+    match analyze_trace_critical_path(&run) {
+        Ok(summary) => json!({
+            "ok": true,
+            "summary": summary_to_json(&summary)
+        })
+        .to_string(),
+        Err(e) => err_json(&e.to_string()),
+    }
+}
+
+fn handle_diff_traces(input_json: &str) -> String {
+    let req: DiffTracesReq = match serde_json::from_str(input_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(&format!("invalid diff_traces JSON: {e}")),
+    };
+    let base = match parse_trace_run(req.baseline) {
+        Ok(r) => r,
+        Err(e) => return err_json(&e),
+    };
+    let cand = match parse_trace_run(req.candidate) {
+        Ok(r) => r,
+        Err(e) => return err_json(&e),
+    };
+    match diff_trace_runs(&base, &cand) {
+        Ok(report) => json!({
+            "ok": true,
+            "report": {
+                "baseline_run_id": report.baseline_run_id,
+                "candidate_run_id": report.candidate_run_id,
+                "baseline_summary": summary_to_json(&report.baseline_summary),
+                "candidate_summary": summary_to_json(&report.candidate_summary),
+                "root_cause_misses": report.root_cause_misses.iter().map(diff_entry_to_json).collect::<Vec<_>>(),
+                "all_diffs": report.all_diffs.iter().map(diff_entry_to_json).collect::<Vec<_>>(),
+                "state_vector": {
+                    "presence": format!("{:?}", report.state_vector.presence),
+                    "valence": format!("{:?}", report.state_vector.valence),
+                    "coherence": format!("{:?}", report.state_vector.coherence),
+                    "evidence_status": format!("{:?}", report.state_vector.evidence_status),
+                    "lifecycle": format!("{:?}", report.state_vector.lifecycle),
+                    "epoch": report.state_vector.epoch
+                }
+            }
+        })
+        .to_string(),
+        Err(e) => err_json(&e.to_string()),
+    }
+}
+
+struct ScopeTraceStats {
+    telemetry_count: usize,
+    execution_count: usize,
+    decision_count: usize,
+    evidence_count: usize,
+    merkle_anchored: usize,
+    cancelled_spans: usize,
+    quarantined: bool,
+    invariants: std::collections::BTreeSet<String>,
+}
+
+fn classify_scope_channel(sp: &Value, op: &str) -> String {
+    let ch_raw = sp
+        .get("leased_scope")
+        .and_then(|m| m.get("channel").or_else(|| m.get("truth_channel")))
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
+    if let Some(ch) = ch_raw {
+        return ch;
+    }
+    if op.starts_with("scope.heartbeat") {
+        "telemetry".to_string()
+    } else if op.starts_with("scope.receipt.") {
+        "evidence".to_string()
+    } else if op.starts_with("scope.derive")
+        || op.starts_with("scope.cancel")
+        || op.starts_with("scope.history_gate")
+    {
+        "decision".to_string()
+    } else {
+        "execution".to_string()
+    }
+}
+
+fn record_scope_span(stats: &mut ScopeTraceStats, sp: &Value) {
+    let op = sp.get("operation").and_then(Value::as_str).unwrap_or("");
+    let ls = sp.get("leased_scope");
+    match classify_scope_channel(sp, op).as_str() {
+        "telemetry" => stats.telemetry_count += 1,
+        "evidence" => stats.evidence_count += 1,
+        "decision" => stats.decision_count += 1,
+        _ => stats.execution_count += 1,
+    }
+    if sp.get("merkle_leaf_index").is_some_and(|x| !x.is_null()) {
+        stats.merkle_anchored += 1;
+    }
+    if sp.get("status_ok").and_then(Value::as_bool) == Some(false) {
+        stats.cancelled_spans += 1;
+    }
+    if let Some(inv) = ls
+        .and_then(|m| m.get("invariant"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        stats.invariants.insert(inv.to_string());
+    }
+    if ls
+        .and_then(|m| m.get("quarantined"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        || ls
+            .and_then(|m| m.get("effective_cause"))
+            .and_then(Value::as_str)
+            .is_some_and(|c| c.to_ascii_lowercase().starts_with("quarantine"))
+    {
+        stats.quarantined = true;
+    }
+}
+
+fn handle_inspect_leased_scope_trace(input_json: &str) -> String {
+    let v: Value = match serde_json::from_str(input_json) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            return err_json(&format!("invalid inspect_leased_scope_trace JSON: {e}"));
+        }
+    };
+    let run = v.get("candidate").unwrap_or(&v);
+    let spans = run
+        .get("spans")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+
+    let mut stats = ScopeTraceStats {
+        telemetry_count: 0,
+        execution_count: 0,
+        decision_count: 0,
+        evidence_count: 0,
+        merkle_anchored: 0,
+        cancelled_spans: 0,
+        quarantined: run
+            .get("quarantined")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        invariants: std::collections::BTreeSet::new(),
+    };
+    for sp in spans {
+        record_scope_span(&mut stats, sp);
+    }
+    if let Some(explicit_cancelled) = run.get("cancelled_span_count").and_then(Value::as_u64) {
+        stats.cancelled_spans = stats
+            .cancelled_spans
+            .max(usize::try_from(explicit_cancelled).unwrap_or(usize::MAX));
+    }
+    let coherence = if stats.quarantined {
+        "Decoherent"
+    } else if stats.cancelled_spans > 0 {
+        "Partial"
+    } else {
+        "Coherent"
+    };
+    let valence = if stats.quarantined || stats.cancelled_spans > 0 {
+        "Negative"
+    } else {
+        "Positive"
+    };
+    json!({
+        "ok": true,
+        "run_id": run.get("run_id").and_then(Value::as_str).unwrap_or(""),
+        "span_count": spans.len(),
+        "channels": {
+            "telemetry": stats.telemetry_count,
+            "execution": stats.execution_count,
+            "decision": stats.decision_count,
+            "evidence": stats.evidence_count
+        },
+        "invariants_seen": stats.invariants.into_iter().collect::<Vec<_>>(),
+        "cancelled_span_count": stats.cancelled_spans,
+        "quarantined": stats.quarantined,
+        "merkle_anchored_spans": stats.merkle_anchored,
+        "evidence_merkle_root_sha384": run.get("evidence_merkle_root_sha384").cloned().unwrap_or(Value::Null),
+        "state_vector": {
+            "presence": "Present",
+            "valence": valence,
+            "coherence": coherence,
+            "evidence_status": if stats.merkle_anchored > 0 { "Verified" } else { "Unverified" }
+        }
+    })
+    .to_string()
+}
+
+/// Dispatches a JSON request for one of the supported WASM browser kernel operations.
+#[must_use]
 pub fn dispatch(op: &str, input_json: &str) -> String {
     if input_json.len() > MAX_WASM_INPUT_BYTES {
         return err_json(&format!(
@@ -365,470 +850,15 @@ pub fn dispatch(op: &str, input_json: &str) -> String {
     }
 
     match op {
-        "kernel_info" => json!({
-            "ok": true,
-            "name": "dagger-browser-kernel",
-            "target": "wasm32-unknown-unknown",
-            "crypto_profile": "CNSA-2.0-STRICT",
-            "algorithms": ["ML-DSA-87", "SHA-384", "RFC9162-MERKLE"],
-            "rego_engine": "microsoft/regorus-0.15.0",
-            "upstream_dagger_tag": "v1.0.0-beta.32",
-            "zero_network_in_wasm": true
-        })
-        .to_string(),
-
-        "eval_rego" => {
-            let req: EvalRegoReq = match serde_json::from_str(input_json) {
-                Ok(r) => r,
-                Err(e) => return err_json(&format!("invalid eval_rego JSON: {e}")),
-            };
-            let rule_path = match req.policy.as_str() {
-                "crypto" | "fips_crypto" => "data.ckodex.monorepo.crypto.deny",
-                "zones" | "zone_boundaries" => "data.ckodex.monorepo.zones.deny",
-                "supply_chain" => "data.ckodex.monorepo.supply_chain.deny",
-                "leased_scope" | "scope" => "data.ckodex.monorepo.leased_scope.deny",
-                other => return err_json(&format!("unknown rego policy '{other}'")),
-            };
-            let raw_input = req.input.to_string();
-            let eval_res = if matches!(req.policy.as_str(), "leased_scope" | "scope") {
-                eval_leased_scope_policy(&raw_input)
-            } else {
-                eval_rego_rule(rule_path, &raw_input)
-            };
-            match eval_res {
-                Ok(denies) => {
-                    let admitted = denies.is_empty();
-                    let sv = StateVectorSummary {
-                        presence: "Present",
-                        valence: if admitted { "Positive" } else { "Negative" },
-                        coherence: if admitted { "Coherent" } else { "Decoherent" },
-                        evidence_status: "Verified",
-                    };
-                    json!({
-                        "ok": true,
-                        "policy": req.policy,
-                        "rule_path": rule_path,
-                        "admitted": admitted,
-                        "denies": denies,
-                        "state_vector": sv
-                    })
-                    .to_string()
-                }
-                Err(e) => err_json(&e),
-            }
-        }
-
-        "verify_mldsa87_bundle" => {
-            let req: VerifyBundleReq = match serde_json::from_str(input_json) {
-                Ok(r) => r,
-                Err(e) => return err_json(&format!("invalid verify_mldsa87_bundle JSON: {e}")),
-            };
-            if let Err(e) = validate_immutable_digest_ref(&req.expected_digest_ref) {
-                return err_json(&e.to_string());
-            }
-            if let Err(e) = validate_immutable_digest_ref(&req.bundle.artifact_digest_ref) {
-                return err_json(&e.to_string());
-            }
-            if req.bundle.artifact_digest_ref != req.expected_digest_ref {
-                return err_json(&format!(
-                    "bundle artifact_digest_ref '{}' != expected '{}'",
-                    req.bundle.artifact_digest_ref, req.expected_digest_ref
-                ));
-            }
-            if req.bundle.algorithm != "ML-DSA-87" {
-                return err_json(&format!(
-                    "FORBIDDEN_SIGNATURE_ALGORITHM: '{}', only ML-DSA-87 is permitted in strict CNSA 2.0 browser mode",
-                    req.bundle.algorithm
-                ));
-            }
-            let root_val = match req.trusted_root {
-                Some(v) => v,
-                None => {
-                    return err_json(
-                        "trusted_root.json with pinned trustedSigners is required in offline browser mode",
-                    );
-                }
-            };
-            let root_raw = root_val.to_string();
-            if let Err(e) = validate_trusted_root_json(&root_raw) {
-                return err_json(&e.to_string());
-            }
-            let pk_bytes = match hex::decode(&req.bundle.verifying_key_hex) {
-                Ok(b) => b,
-                Err(e) => return err_json(&format!("bad verifying_key_hex: {e}")),
-            };
-            let pk_sha384 = sha384_hex(&pk_bytes);
-            let pinned = root_val
-                .get("trustedSigners")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| {
-                    arr.iter().any(|s| {
-                        s.get("algorithm").and_then(Value::as_str) == Some("ML-DSA-87")
-                            && s.get("verifyingKeySha384")
-                                .and_then(Value::as_str)
-                                .is_some_and(|exp| exp.eq_ignore_ascii_case(&pk_sha384))
-                    })
-                });
-            if !pinned {
-                return err_json(&format!(
-                    "bundle signer key sha384:{pk_sha384} is not pinned in trusted_root.json trustedSigners"
-                ));
-            }
-            let sig_bytes = match hex::decode(&req.bundle.signature_hex) {
-                Ok(b) => b,
-                Err(e) => return err_json(&format!("bad signature_hex: {e}")),
-            };
-            let encoded_vk = match EncodedVerifyingKey::<MlDsa87>::try_from(pk_bytes.as_slice()) {
-                Ok(v) => v,
-                Err(_) => {
-                    return err_json(&format!(
-                        "ML-DSA-87 public key must be 2592 bytes, got {}",
-                        pk_bytes.len()
-                    ));
-                }
-            };
-            let vk = VerifyingKey::<MlDsa87>::decode(&encoded_vk);
-            let sig = match Signature::<MlDsa87>::try_from(sig_bytes.as_slice()) {
-                Ok(s) => s,
-                Err(_) => {
-                    return err_json(&format!(
-                        "ML-DSA-87 signature must be 4627 bytes, got {}",
-                        sig_bytes.len()
-                    ));
-                }
-            };
-            let msg = format!(
-                "{}|{}",
-                req.bundle.artifact_digest_ref, req.bundle.payload_sha384
-            );
-            if !vk.verify_with_context(msg.as_bytes(), OFFLINE_BUNDLE_CONTEXT, &sig) {
-                return err_json(
-                    "ML-DSA-87 signature verification failed (tampered bundle or key)",
-                );
-            }
-            json!({
-                "ok": true,
-                "verified": true,
-                "algorithm": "ML-DSA-87",
-                "artifact_digest_ref": req.bundle.artifact_digest_ref,
-                "payload_sha384": req.bundle.payload_sha384
-            })
-            .to_string()
-        }
-
-        "verify_merkle_proof" => {
-            let req: VerifyMerkleReq = match serde_json::from_str(input_json) {
-                Ok(r) => r,
-                Err(e) => return err_json(&format!("invalid verify_merkle_proof JSON: {e}")),
-            };
-            let proof = MerkleInclusionProof {
-                leaf_index: req.proof.leaf_index,
-                tree_size: req.proof.tree_size,
-                leaf_hash_hex: req.proof.leaf_hash_hex,
-                audit_path_hex: req.proof.audit_path_hex,
-                root_hex: req.proof.root_hex.clone(),
-            };
-            match verify_merkle_inclusion_proof(req.leaf_text.as_bytes(), &proof) {
-                Ok(()) => json!({
-                    "ok": true,
-                    "verified": true,
-                    "leaf_index": proof.leaf_index,
-                    "tree_size": proof.tree_size,
-                    "root_hex": req.proof.root_hex
-                })
-                .to_string(),
-                Err(e) => err_json(&e.to_string()),
-            }
-        }
-
-        "build_dagger_query" => {
-            let req: BuildQueryReq = match serde_json::from_str(input_json) {
-                Ok(r) => r,
-                Err(e) => return err_json(&format!("invalid build_dagger_query JSON: {e}")),
-            };
-            let gql_res: Result<String, String> = match req {
-                BuildQueryReq::Version => (|| {
-                    let mut qb = QueryBuilder::new();
-                    qb.select("version").map_err(|e| e.to_string())?;
-                    qb.build().map_err(|e| e.to_string())
-                })(),
-                BuildQueryReq::CacheVolume { key } => (|| {
-                    let mut qb = QueryBuilder::new();
-                    qb.select("cacheVolume").map_err(|e| e.to_string())?;
-                    qb.arg_str("key", &key).map_err(|e| e.to_string())?;
-                    qb.select("id").map_err(|e| e.to_string())?;
-                    qb.build().map_err(|e| e.to_string())
-                })(),
-                BuildQueryReq::DirectoryWriteRead { path, contents } => (|| {
-                    let mut qb = QueryBuilder::new();
-                    qb.select("directory").map_err(|e| e.to_string())?;
-                    qb.select("withNewFile").map_err(|e| e.to_string())?;
-                    qb.arg_str("path", &path).map_err(|e| e.to_string())?;
-                    qb.arg_str("contents", &contents)
-                        .map_err(|e| e.to_string())?;
-                    qb.select("file").map_err(|e| e.to_string())?;
-                    qb.arg_str("path", &path).map_err(|e| e.to_string())?;
-                    qb.select("contents").map_err(|e| e.to_string())?;
-                    qb.build().map_err(|e| e.to_string())
-                })(),
-                BuildQueryReq::HardenedContainerPlan {
-                    image,
-                    cmd,
-                    cache_key,
-                } => {
-                    if let Err(e) = validate_immutable_digest_ref(&image) {
-                        return err_json(&e.to_string());
-                    }
-                    if cmd.is_empty() {
-                        return err_json("cmd array must not be empty");
-                    }
-                    if cache_key.trim().is_empty()
-                        || !cache_key
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    {
-                        return err_json(
-                            "cache_key must be non-empty alphanumeric/hyphen/underscore",
-                        );
-                    }
-                    let cmd_list = cmd
-                        .iter()
-                        .map(|s| escape_gql_str(s))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    Ok(format!(
-                        "{{container{{from(address:{}){{withMountedCache(path:\"/root/.cache/ckodex\",cache:{},sharing:LOCKED){{withExec(args:[{}],disableDaggerInDagger:true,insecureRootCapabilities:false){{stdout}}}}}}}}}}",
-                        escape_gql_str(&image),
-                        escape_gql_str(&cache_key),
-                        cmd_list
-                    ))
-                }
-            };
-            match gql_res {
-                Ok(graphql) => {
-                    let query_sha384 = sha384_hex(graphql.as_bytes());
-                    json!({
-                        "ok": true,
-                        "graphql": graphql,
-                        "query_sha384": query_sha384
-                    })
-                    .to_string()
-                }
-                Err(e) => err_json(&e),
-            }
-        }
-
-        "validate_policy_uri" => {
-            let req: ValidateUriReq = match serde_json::from_str(input_json) {
-                Ok(r) => r,
-                Err(e) => return err_json(&format!("invalid validate_policy_uri JSON: {e}")),
-            };
-            match req {
-                ValidateUriReq::Secret { uri, byte_len } => {
-                    match validate_secret_spec(&uri, byte_len) {
-                        Ok(()) => {
-                            json!({ "ok": true, "valid": true, "kind": "secret", "uri": uri })
-                                .to_string()
-                        }
-                        Err(e) => err_json(&e.to_string()),
-                    }
-                }
-                ValidateUriReq::Engine { uri } => {
-                    let ok = uri.starts_with("tls://")
-                        || uri.starts_with("https://")
-                        || uri.starts_with("unix://")
-                        || uri.starts_with("http://127.0.0.1:")
-                        || uri.starts_with("http://localhost:");
-                    if ok {
-                        json!({ "ok": true, "valid": true, "kind": "engine", "uri": uri })
-                            .to_string()
-                    } else {
-                        err_json(&format!(
-                            "CRYPTO_POLICY_VIOLATION: engine URI '{uri}' is rejected in strict CNSA 2.0 mode (tcp:// and non-loopback http:// forbidden)"
-                        ))
-                    }
-                }
-            }
-        }
-
-        "analyze_trace" => {
-            let dto: TraceRunDto = match serde_json::from_str(input_json) {
-                Ok(r) => r,
-                Err(e) => return err_json(&format!("invalid analyze_trace JSON: {e}")),
-            };
-            let run = match parse_trace_run(dto) {
-                Ok(r) => r,
-                Err(e) => return err_json(&e),
-            };
-            match analyze_trace_critical_path(&run) {
-                Ok(summary) => json!({
-                    "ok": true,
-                    "summary": summary_to_json(&summary)
-                })
-                .to_string(),
-                Err(e) => err_json(&e.to_string()),
-            }
-        }
-
-        "diff_traces" => {
-            let req: DiffTracesReq = match serde_json::from_str(input_json) {
-                Ok(r) => r,
-                Err(e) => return err_json(&format!("invalid diff_traces JSON: {e}")),
-            };
-            let base = match parse_trace_run(req.baseline) {
-                Ok(r) => r,
-                Err(e) => return err_json(&e),
-            };
-            let cand = match parse_trace_run(req.candidate) {
-                Ok(r) => r,
-                Err(e) => return err_json(&e),
-            };
-            match diff_trace_runs(&base, &cand) {
-                Ok(report) => json!({
-                    "ok": true,
-                    "report": {
-                        "baseline_run_id": report.baseline_run_id,
-                        "candidate_run_id": report.candidate_run_id,
-                        "baseline_summary": summary_to_json(&report.baseline_summary),
-                        "candidate_summary": summary_to_json(&report.candidate_summary),
-                        "root_cause_misses": report.root_cause_misses.iter().map(diff_entry_to_json).collect::<Vec<_>>(),
-                        "all_diffs": report.all_diffs.iter().map(diff_entry_to_json).collect::<Vec<_>>(),
-                        "state_vector": {
-                            "presence": format!("{:?}", report.state_vector.presence),
-                            "valence": format!("{:?}", report.state_vector.valence),
-                            "coherence": format!("{:?}", report.state_vector.coherence),
-                            "evidence_status": format!("{:?}", report.state_vector.evidence_status),
-                            "lifecycle": format!("{:?}", report.state_vector.lifecycle),
-                            "epoch": report.state_vector.epoch
-                        }
-                    }
-                })
-                .to_string(),
-                Err(e) => err_json(&e.to_string()),
-            }
-        }
-
-        "inspect_leased_scope_trace" => {
-            let v: Value = match serde_json::from_str(input_json) {
-                Ok(parsed) => parsed,
-                Err(e) => {
-                    return err_json(&format!("invalid inspect_leased_scope_trace JSON: {e}"));
-                }
-            };
-            let run = v.get("candidate").unwrap_or(&v);
-            let spans = run
-                .get("spans")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-
-            let mut telemetry_count = 0usize;
-            let mut execution_count = 0usize;
-            let mut decision_count = 0usize;
-            let mut evidence_count = 0usize;
-            let mut merkle_anchored = 0usize;
-            let mut cancelled_spans = 0usize;
-            let mut quarantined = run
-                .get("quarantined")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let mut invariants = std::collections::BTreeSet::new();
-
-            for sp in spans {
-                let op = sp.get("operation").and_then(Value::as_str).unwrap_or("");
-                let ls = sp.get("leased_scope");
-                let ch_raw = ls
-                    .and_then(|m| m.get("channel").or_else(|| m.get("truth_channel")))
-                    .and_then(Value::as_str)
-                    .map(str::to_ascii_lowercase);
-                let ch = ch_raw.as_deref().unwrap_or_else(|| {
-                    if op.starts_with("scope.heartbeat") {
-                        "telemetry"
-                    } else if op.starts_with("scope.receipt.") {
-                        "evidence"
-                    } else if op.starts_with("scope.derive")
-                        || op.starts_with("scope.cancel")
-                        || op.starts_with("scope.history_gate")
-                    {
-                        "decision"
-                    } else {
-                        "execution"
-                    }
-                });
-                match ch {
-                    "telemetry" => telemetry_count += 1,
-                    "evidence" => evidence_count += 1,
-                    "decision" => decision_count += 1,
-                    _ => execution_count += 1,
-                }
-                if sp.get("merkle_leaf_index").is_some_and(|x| !x.is_null()) {
-                    merkle_anchored += 1;
-                }
-                if sp.get("status_ok").and_then(Value::as_bool) == Some(false) {
-                    cancelled_spans += 1;
-                }
-                if let Some(inv) = ls
-                    .and_then(|m| m.get("invariant"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    invariants.insert(inv.to_string());
-                }
-                if ls
-                    .and_then(|m| m.get("quarantined"))
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                    || ls
-                        .and_then(|m| m.get("effective_cause"))
-                        .and_then(Value::as_str)
-                        .is_some_and(|c| c.to_ascii_lowercase().starts_with("quarantine"))
-                {
-                    quarantined = true;
-                }
-            }
-            if let Some(explicit_cancelled) =
-                run.get("cancelled_span_count").and_then(Value::as_u64)
-            {
-                cancelled_spans =
-                    cancelled_spans.max(usize::try_from(explicit_cancelled).unwrap_or(usize::MAX));
-            }
-            let coherence = if quarantined {
-                "Decoherent"
-            } else if cancelled_spans > 0 {
-                "Partial"
-            } else {
-                "Coherent"
-            };
-            let valence = if quarantined || cancelled_spans > 0 {
-                "Negative"
-            } else {
-                "Positive"
-            };
-            json!({
-                "ok": true,
-                "run_id": run.get("run_id").and_then(Value::as_str).unwrap_or(""),
-                "span_count": spans.len(),
-                "channels": {
-                    "telemetry": telemetry_count,
-                    "execution": execution_count,
-                    "decision": decision_count,
-                    "evidence": evidence_count
-                },
-                "invariants_seen": invariants.into_iter().collect::<Vec<_>>(),
-                "cancelled_span_count": cancelled_spans,
-                "quarantined": quarantined,
-                "merkle_anchored_spans": merkle_anchored,
-                "evidence_merkle_root_sha384": run.get("evidence_merkle_root_sha384").cloned().unwrap_or(Value::Null),
-                "state_vector": {
-                    "presence": "Present",
-                    "valence": valence,
-                    "coherence": coherence,
-                    "evidence_status": if merkle_anchored > 0 { "Verified" } else { "Unverified" }
-                }
-            })
-            .to_string()
-        }
-
+        "kernel_info" => handle_kernel_info(),
+        "eval_rego" => handle_eval_rego(input_json),
+        "verify_mldsa87_bundle" => handle_verify_mldsa87_bundle(input_json),
+        "verify_merkle_proof" => handle_verify_merkle_proof(input_json),
+        "build_dagger_query" => handle_build_dagger_query(input_json),
+        "validate_policy_uri" => handle_validate_policy_uri(input_json),
+        "analyze_trace" => handle_analyze_trace(input_json),
+        "diff_traces" => handle_diff_traces(input_json),
+        "inspect_leased_scope_trace" => handle_inspect_leased_scope_trace(input_json),
         other => err_json(&format!("unknown wasm kernel op '{other}'")),
     }
 }
@@ -843,7 +873,7 @@ mod tests {
     fn wasm_kernel_evals_rego_and_fails_closed_on_policy_violations() {
         let info: Value = serde_json::from_str(&dispatch("kernel_info", "{}")).unwrap();
         assert_eq!(info["target"], "wasm32-unknown-unknown");
-        assert_eq!(info["upstream_dagger_tag"], "v1.0.0-beta.32");
+        assert_eq!(info["upstream_dagger_tag"], "v1.0.0");
 
         let valid_crypto = json!({
             "policy": "crypto",
@@ -884,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn wasm_kernel_verifies_mldsa87_merkle_and_hardened_queries() {
+    fn wasm_kernel_verifies_mldsa87_bundle_and_rejects_downgrade() {
         let mut seed = Seed::default();
         seed.as_mut_slice().fill(0x5A);
         let sk = SigningKey::<MlDsa87>::from_seed(&seed);
@@ -924,6 +954,23 @@ mod tests {
             serde_json::from_str(&dispatch("verify_mldsa87_bundle", &valid_req)).unwrap();
         assert_eq!(ok_res["verified"], true);
 
+        // Invalid payload_sha384 (wrong length and non-hex) fails closed
+        let short_sha = valid_req.replace(&payload_sha, "abcd");
+        let short_out: Value =
+            serde_json::from_str(&dispatch("verify_mldsa87_bundle", &short_sha)).unwrap();
+        assert_eq!(short_out["verified"], false);
+        assert!(
+            short_out["error"]
+                .as_str()
+                .unwrap()
+                .contains("96-character")
+        );
+
+        let bad_hex_sha = valid_req.replace(&payload_sha, &"z".repeat(96));
+        let bad_hex_out: Value =
+            serde_json::from_str(&dispatch("verify_mldsa87_bundle", &bad_hex_sha)).unwrap();
+        assert_eq!(bad_hex_out["verified"], false);
+
         // Rogue unpinned ML-DSA-87 key (valid sig, key absent from trustedSigners) fails closed
         let mut rogue_seed = Seed::default();
         rogue_seed.as_mut_slice().fill(0x99);
@@ -952,14 +999,19 @@ mod tests {
             }
         })
         .to_string();
-        let rogue_res: Value =
+        let rogue_out: Value =
             serde_json::from_str(&dispatch("verify_mldsa87_bundle", &rogue_req)).unwrap();
-        assert_eq!(rogue_res["verified"], false);
+        assert_eq!(rogue_out["verified"], false);
 
         let downgrade = valid_req.replace("ML-DSA-87", "Ed25519");
         let bad_res: Value =
             serde_json::from_str(&dispatch("verify_mldsa87_bundle", &downgrade)).unwrap();
         assert_eq!(bad_res["verified"], false);
+    }
+
+    #[test]
+    fn wasm_kernel_verifies_merkle_queries_and_uris() {
+        let digest_ref = "registry.internal.corp/releases/dagger-stack@sha256:969c899ee735d989bd66a5c6f42a0e8130603e7d037cff131dba716a4342b2a6";
 
         // Merkle inclusion proof
         let mut rec = MerkleFlightRecorder::new();
@@ -982,7 +1034,7 @@ mod tests {
             serde_json::from_str(&dispatch("verify_merkle_proof", &merkle_req)).unwrap();
         assert_eq!(m_ok["verified"], true);
 
-        // Mutable container tag blocked; @sha256: pinned allowed
+        // Mutable container tag blocked; @sha256: pinned allowed + control chars escaped
         let bad_q: Value = serde_json::from_str(&dispatch(
             "build_dagger_query",
             r#"{"job":"hardened_container_plan","image":"alpine:3.20","cmd":["id"],"cache_key":"c1"}"#,
@@ -995,19 +1047,17 @@ mod tests {
             &json!({
                 "job": "hardened_container_plan",
                 "image": digest_ref,
-                "cmd": ["cargo", "test", "--offline"],
+                "cmd": ["cargo", "test\u{0007}\u{001f}", "--offline"],
                 "cache_key": "cargo-v1"
             })
             .to_string(),
         ))
         .unwrap();
         assert_eq!(good_q["ok"], true);
-        assert!(
-            good_q["graphql"]
-                .as_str()
-                .unwrap()
-                .contains("disableDaggerInDagger:true")
-        );
+        let gql = good_q["graphql"].as_str().unwrap();
+        assert!(gql.contains("disableDaggerInDagger:true"));
+        assert!(gql.contains("\\u0007\\u001f"));
+        assert!(!gql.contains('\u{0007}') && !gql.contains('\u{001f}'));
 
         // Policy URI validation
         let tcp_bad: Value = serde_json::from_str(&dispatch(
@@ -1056,14 +1106,14 @@ mod tests {
         cand["spans"][0]["policy_epoch"] = json!("epoch-2026-05");
         cand["spans"][1]["policy_epoch"] = json!("epoch-2026-05");
         let diff_req = json!({ "baseline": base, "candidate": cand }).to_string();
-        let diff_res: Value = serde_json::from_str(&dispatch("diff_traces", &diff_req)).unwrap();
-        assert_eq!(diff_res["ok"], true);
+        let diff_out: Value = serde_json::from_str(&dispatch("diff_traces", &diff_req)).unwrap();
+        assert_eq!(diff_out["ok"], true);
         assert_eq!(
-            diff_res["report"]["root_cause_misses"][0]["cause"],
+            diff_out["report"]["root_cause_misses"][0]["cause"],
             "POLICY_EPOCH_CHANGED"
         );
         assert_eq!(
-            diff_res["report"]["root_cause_misses"]
+            diff_out["report"]["root_cause_misses"]
                 .as_array()
                 .unwrap()
                 .len(),
@@ -1228,6 +1278,6 @@ mod tests {
             r#"{"boot":{"scope_urn":"urn:ckx:scope:helper","last_shutdown_effective_cause":"quarantine"}}"#,
         )
         .unwrap();
-        assert!(!denies.is_empty());
+        assert_ne!(denies, Vec::<String>::new());
     }
 }

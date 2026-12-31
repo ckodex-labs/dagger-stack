@@ -3,8 +3,8 @@
     "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5ae001",
     "metadata": {
       "title": "ckodex-dagger-platform System Security Plan (FedRAMP High / CNSA 2.0)",
-      "last-modified": "2026-12-24T19:30:00-05:00",
-      "version": "1.0.0",
+      "last-modified": "2026-12-26T22:00:00-05:00",
+      "version": "1.0.0-rc.2",
       "oscal-version": "1.2.3",
       "roles": [
         {
@@ -53,7 +53,7 @@
         }
       ],
       "system-name": "CKODEX Sovereign Dagger Platform",
-      "description": "Air-gapped, FIPS 140-3 / CNSA 2.0 governed Dagger 1.0 execution platform with Kata Cloud Hypervisor microVM isolation, universal LIBDAGGER_1.1 C11 ABI across 7 polyglot SDKs, Leased Scope I1-I12 governance, and SLSA Build Level 3 release pipeline.",
+      "description": "Air-gapped, FIPS 140-3 / CNSA 2.0 governed Dagger 1.0 execution platform with Kata Cloud Hypervisor microVM isolation, universal LIBDAGGER_1.2 C11 ABI (34 exported symbols) across 7 polyglot SDKs, Leased Scope I1-I12 governance, SLSA Build Level 3 release pipeline, and SLSA_SOURCE_LEVEL_2_BOOTSTRAP source policy (target SLSA_SOURCE_LEVEL_3).",
       "security-sensitivity-level": "high",
       "system-information": {
         "information-types": [
@@ -107,7 +107,7 @@
           "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d000",
           "type": "software",
           "title": "Zone Z0 Normative Contracts (specs/)",
-          "description": "C11 ABI, Protobufs, Lean 4 + Z3 formal proofs, OPA/Rego gates, offline fixtures.",
+          "description": "C11 ABI, Protobufs, Lean 4 + Z3 formal proofs, OPA/Rego gates (incl. leased_scope.rego), offline fixtures.",
           "status": {
             "state": "operational"
           }
@@ -115,8 +115,8 @@
         {
           "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38d001",
           "type": "software",
-          "title": "Zone Z1 Runtime (../ckodex-libcontainer & runtime/rust/ckx-zygote)",
-          "description": "Zero-unsafe OCI runtime, ckx-dagger-shim, AF_UNIX ckx-zygote, pure-Rust cBPF seccomp.",
+          "title": "Zone Z1 Runtime (runtime/rust/ckx-oci-contract, runtime/rust/ckx-zygote; optional sibling ../ckodex-libcontainer)",
+          "description": "Zero-unsafe standalone OCI contract validator (ckx-oci-contract), AF_UNIX ckx-zygote, pure-Rust cBPF seccomp; optional Linux deployment sibling ../ckodex-libcontainer provides ckx-container, ckx-oci, and ckx-dagger-shim.",
           "status": {
             "state": "operational"
           }
@@ -152,7 +152,7 @@
       "inventory-items": [
         {
           "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5a2001",
-          "description": "Kata Cloud Hypervisor Engine Pools (protected-rw, isolated-pr-ro, untrusted-sandbox) running engine-fips v1.0.0-beta.32."
+          "description": "Kata Cloud Hypervisor Engine Pools (protected-rw, isolated-pr-ro, untrusted-sandbox) running engine-fips v1.0.0."
         },
         {
           "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5a2002",
@@ -160,7 +160,7 @@
         },
         {
           "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5a2003",
-          "description": "Universal LIBDAGGER_1.1 Polyglot SDKs (Rust, Zig, Go purego, Swift 6, C# .NET pure-BCL, Python CFFI, Browser WASM)."
+          "description": "Universal LIBDAGGER_1.2 Polyglot SDKs (Rust, Zig, Go purego, Swift 6, C# .NET pure-BCL, Python CFFI, Browser WASM)."
         }
       ]
     },
@@ -260,7 +260,7 @@
               "implementation-status": {
                 "state": "partial"
               },
-              "description": "All container images, base images, and CI lockfiles are pinned to immutable non-synthetic @sha256 digests; live registry-side ML-DSA-87 image signature enforcement remains pending operator registry integration.",
+              "description": "All container images, base images, and CI lockfiles are pinned to immutable non-synthetic @sha256 digests; live registry-side ML-DSA-87 image signature enforcement remains pending operator registry integration (tracked under POAM-2026-04).",
               "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0701"
             }
           ]
@@ -316,7 +316,7 @@
               "implementation-status": {
                 "state": "implemented"
               },
-              "description": "Lean 4 (37/37 theorems), Z3 (10/10 unsat), OPA (18/18), negative tamper, and 7-SDK adversarial test suites.",
+              "description": "Lean 4 (66/66 theorems), Z3 (12/12 unsat), OPA (27/27 default-deny), negative tamper, and 7-SDK adversarial test suites.",
               "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0b01"
             }
           ]
@@ -456,7 +456,7 @@
               "implementation-status": {
                 "state": "implemented"
               },
-              "description": "11/14 Rust crate packages (all non-FFI/non-WASM-shim crates, plus sdks/wasm-browser/kernel/src/kernel.rs) enforce #![forbid(unsafe_code)]; FFI/WASM boundary shims are explicitly allowlisted and audited; C# SafeHandle RAII prevents double-free and use-after-dispose.",
+              "description": "12/15 Rust crate packages enforce crate-wide #![forbid(unsafe_code)]; FFI/WASM boundary shims (libdagger-ffi/src/lib.rs, sdks/rust/dagger-client/src/lib.rs, and sdks/wasm-browser/kernel/src/lib.rs) are explicitly allowlisted and audited (sdks/wasm-browser/kernel/src/kernel.rs and dagger-client submodules enforce #![forbid(unsafe_code)]); C# SafeHandle RAII prevents double-free and use-after-dispose.",
               "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c1501"
             }
           ]
@@ -470,7 +470,7 @@
               "implementation-status": {
                 "state": "implemented"
               },
-              "description": "Dual CycloneDX 1.7 (with CBOM) + SPDX 2.3 SBOMs, DSSE v1 SLSA v1.0 provenance, and cargo-deny license/ban verification.",
+              "description": "Dual CycloneDX 1.7 (with CBOM) + SPDX 2.3 SBOMs, DSSE v1 SLSA v1.0 provenance, SLSA_SOURCE_LEVEL_2_BOOTSTRAP source policy enforcement (target SLSA_SOURCE_LEVEL_3), and cargo-deny license/ban verification.",
               "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c1601"
             }
           ]

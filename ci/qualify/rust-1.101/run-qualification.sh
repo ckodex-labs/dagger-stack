@@ -6,18 +6,35 @@ set -eu
 
 REPO_ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 OUT_DIR="$REPO_ROOT/ci/qualify/rust-1.101"
-RUNTIME_PARENT="$REPO_ROOT/runtime/rust"
 BASE_TC="1.100.1"
 CAND_TC="1.101.0"
 SOURCE_DATE_EPOCH="1735689600"
 export SOURCE_DATE_EPOCH
 
-REPO_HASH="$(printf '%s' "$REPO_ROOT" | shasum -a 256 | cut -c1-12)"
-TARGET_BASE="/tmp/ckx-qual-${REPO_HASH}-1100"
-TARGET_CAND="/tmp/ckx-qual-${REPO_HASH}-1101"
-WORK_TMP="/tmp/ckx-qual-work-$$"
-mkdir -p "$OUT_DIR" "$TARGET_BASE" "$TARGET_CAND" "$WORK_TMP"
-trap 'rm -rf "$WORK_TMP"' EXIT
+sha256_hex() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum | awk '{print $1}'
+    else
+        shasum -a 256 | awk '{print $1}'
+    fi
+}
+
+sha384_file() {
+    if command -v sha384sum >/dev/null 2>&1; then
+        sha384sum "$1" | awk '{print $1}'
+    else
+        shasum -a 384 "$1" | awk '{print $1}'
+    fi
+}
+
+REPO_HASH="$(printf '%s' "$REPO_ROOT" | sha256_hex | cut -c1-12)"
+TARGET_BASE="$(mktemp -d "${TMPDIR:-/tmp}/ckx-qual-${REPO_HASH}-1100.XXXXXX")"
+TARGET_CAND="$(mktemp -d "${TMPDIR:-/tmp}/ckx-qual-${REPO_HASH}-1101.XXXXXX")"
+WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/ckx-qual-work.XXXXXX")"
+REPRO_A=""
+REPRO_B=""
+mkdir -p "$OUT_DIR"
+trap 'rm -rf "$WORK_TMP" "$TARGET_BASE" "$TARGET_CAND" "$REPRO_A" "$REPRO_B"' EXIT
 
 GIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 GENERATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -33,29 +50,7 @@ echo "Default:   $DEFAULT_VER"
 echo "Baseline:  $BASE_VER | $BASE_CARGO"
 echo "Candidate: $CAND_VER | $CAND_CARGO"
 
-SIBLING_LIBCONTAINER="$REPO_ROOT/../ckodex-libcontainer/crates/ckx-container/Cargo.toml"
-STANDALONE_QUAL=0
-if [ "${AIRGAP_STANDALONE:-0}" = "1" ] || [ ! -f "$SIBLING_LIBCONTAINER" ]; then
-    STANDALONE_QUAL=1
-fi
-
-if [ "$STANDALONE_QUAL" = "1" ]; then
-    echo "note: standalone mode active (skipping runtime/rust; sibling ../ckodex-libcontainer absent)"
-    WORKSPACES="
-client-core/rust
-client-core/codegen/dagger-cabi-gen
-sdks/rust/dagger-client
-services/ckodex-gate
-services/dagger-lb-rs
-services/ckx-cas-proxy
-services/ckx-agent-sandbox
-services/ckx-dagger
-ci/ssdlc-pipeline
-ci/ckx-verify
-sdks/wasm-browser/kernel
-"
-else
-    WORKSPACES="
+WORKSPACES="
 runtime/rust
 client-core/rust
 client-core/codegen/dagger-cabi-gen
@@ -69,7 +64,6 @@ ci/ssdlc-pipeline
 ci/ckx-verify
 sdks/wasm-browser/kernel
 "
-fi
 
 # ---------------------------------------------------------------------------
 # M0: Programmatic Inventory -> m0-inventory.json
@@ -80,11 +74,7 @@ M0_ROWS="$WORK_TMP/m0_rows.jsonl"
 
 for ws in $WORKSPACES; do
     ws_dir="$REPO_ROOT/$ws"
-    if [ "$ws" = "runtime/rust" ] && [ -d "$RUNTIME_PARENT" ]; then
-        scan_dir="$ws_dir"
-    else
-        scan_dir="$ws_dir"
-    fi
+    scan_dir="$ws_dir"
     cargo_toml="$ws/Cargo.toml"
     edition="$(awk -F'"' '/^edition[[:space:]]*=/ {print $2; exit}' "$scan_dir/Cargo.toml" 2>/dev/null || true)"
     [ -z "$edition" ] && edition="workspace"
@@ -117,7 +107,8 @@ for ws in $WORKSPACES; do
     done | jq -R . | jq -s .)"
 
     unsafe_files_json="$(grep -rn '\bunsafe\b' "$scan_dir" --include='*.rs' --exclude-dir=target 2>/dev/null | cut -d: -f1 | sort -u | while read -r uf; do
-        cnt="$(grep -c '\bunsafe\b' "$uf" 2>/dev/null || echo 0)"
+        cnt="$(grep -c '\bunsafe\b' "$uf" 2>/dev/null || true)"
+        [ -z "$cnt" ] && cnt=0
         jq -n --arg f "${uf#$REPO_ROOT/}" --argjson c "$cnt" '{file: $f, count: $c}'
     done | jq -s .)"
     unsafe_count="$(printf '%s' "$unsafe_files_json" | jq '[.[].count] | add // 0')"
@@ -189,13 +180,8 @@ WS_ROWS="$WORK_TMP/ws_rows.jsonl"
 : > "$WS_ROWS"
 
 for ws in $WORKSPACES; do
-    if [ "$ws" = "runtime/rust" ] && [ -d "$RUNTIME_PARENT" ]; then
-        run_dir="$RUNTIME_PARENT"
-        note="parent_sibling_resolve"
-    else
-        run_dir="$REPO_ROOT/$ws"
-        note="worktree_local"
-    fi
+    run_dir="$REPO_ROOT/$ws"
+    note="worktree_local"
     echo "  -> $ws ($note)"
 
     # Baseline 1.100.1
@@ -278,7 +264,7 @@ if (cd "$WASM_DIR" && CARGO_NET_OFFLINE=true cargo +"$WASM_BASE_TC" build --rele
     wasm_b_file="$(find "$TARGET_BASE/wasm-rel/wasm32-unknown-unknown/release" -maxdepth 1 -name '*.wasm' | head -n 1)"
     if [ -n "$wasm_b_file" ]; then
         wasm_b_bytes="$(wc -c < "$wasm_b_file" | tr -d ' ')"
-        wasm_b_sha="$(sha384sum "$wasm_b_file" | awk '{print $1}')"
+        wasm_b_sha="$(sha384_file "$wasm_b_file")"
     fi
 fi
 
@@ -287,7 +273,7 @@ if (cd "$WASM_DIR" && CARGO_NET_OFFLINE=true cargo +"$CAND_TC" build --release -
     wasm_c_file="$(find "$TARGET_CAND/wasm-rel/wasm32-unknown-unknown/release" -maxdepth 1 -name '*.wasm' | head -n 1)"
     if [ -n "$wasm_c_file" ]; then
         wasm_c_bytes="$(wc -c < "$wasm_c_file" | tr -d ' ')"
-        wasm_c_sha="$(sha384sum "$wasm_c_file" | awk '{print $1}')"
+        wasm_c_sha="$(sha384_file "$wasm_c_file")"
     fi
 fi
 
@@ -301,16 +287,15 @@ echo "  wasm32: 1.100.1=$wasm_b_ok (${wasm_b_bytes}B) | 1.101.0=$wasm_c_ok (${wa
 # M2: Live trim-paths = "object" Dual-Path Reproducibility & Path-Leak Scan
 # ---------------------------------------------------------------------------
 echo "=== M2: Dual-path trim-paths=object Reproducibility Proof ==="
-REPRO_A="/tmp/ckx-repro-a"
-REPRO_B="/tmp/ckx-repro-b"
-rm -rf "$REPRO_A" "$REPRO_B"
+REPRO_A="$(mktemp -d "${TMPDIR:-/tmp}/ckx-repro-a.XXXXXX")"
+REPRO_B="$(mktemp -d "${TMPDIR:-/tmp}/ckx-repro-b.XXXXXX")"
 mkdir -p "$REPRO_A/client-core/rust" "$REPRO_A/client-core/codegen" "$REPRO_A/ci"
 cp -R "$REPO_ROOT/client-core/codegen/dagger-cabi-gen" "$REPRO_A/client-core/codegen/"
 cp -R "$REPO_ROOT/client-core/rust/libdagger-domain" "$REPRO_A/client-core/rust/"
 cp -R "$REPO_ROOT/client-core/rust/libdagger-adapters" "$REPRO_A/client-core/rust/"
 cp -R "$REPO_ROOT/ci/ckx-verify" "$REPRO_A/ci/"
 rm -rf "$REPRO_A/client-core/codegen/dagger-cabi-gen/target" "$REPRO_A/ci/ckx-verify/target"
-cp -R "$REPRO_A" "$REPRO_B"
+cp -R "$REPRO_A/." "$REPRO_B/"
 
 REPRO_ROWS="$WORK_TMP/repro_rows.jsonl"
 : > "$REPRO_ROWS"
@@ -342,20 +327,29 @@ for item in "client-core/codegen/dagger-cabi-gen:dagger-cabi-gen" "ci/ckx-verify
 
     bin_a="$REPRO_A/$rel_crate/target/release/$bin_name"
     bin_b="$REPRO_B/$rel_crate/target/release/$bin_name"
-    sha_a="$(sha384sum "$bin_a" | awk '{print $1}')"
-    sha_b="$(sha384sum "$bin_b" | awk '{print $1}')"
+    sha_a="$(sha384_file "$bin_a")"
+    sha_b="$(sha384_file "$bin_b")"
     identical=false
     [ "$sha_a" = "$sha_b" ] && identical=true
 
     res_user=false
-    if [ -n "${HOME:-}" ] && strings "$bin_a" | grep -qF "$HOME"; then
+    if [ -n "${HOME:-}" ] && strings "$bin_a" | grep -qF -- "$HOME"; then
         res_user=true
     fi
     res_repro=false
-    if strings "$bin_a" | grep -q "/tmp/ckx-repro-"; then
+    if strings "$bin_a" | grep -qF -- "$REPRO_A" || strings "$bin_a" | grep -qF -- "$REPRO_B" || strings "$bin_a" | grep -qF -- "ckx-repro-"; then
         res_repro=true
     fi
-    res_sample="$(strings "$bin_a" | grep -E "(${HOME:-/nonexistent}|/tmp/ckx-repro-)" | head -n 3 | tr '\n' '|' || true)"
+    res_sample="$(
+        {
+            if [ -n "${HOME:-}" ]; then
+                strings "$bin_a" | grep -F -- "$HOME" || true
+            fi
+            strings "$bin_a" | grep -F -- "$REPRO_A" || true
+            strings "$bin_a" | grep -F -- "$REPRO_B" || true
+            strings "$bin_a" | grep -F -- "ckx-repro-" || true
+        } | awk '!seen[$0]++' | head -n 3 | tr '\n' '|' || true
+    )"
     trim_json=false
     if find "$REPRO_A/$rel_crate/target/release" -name '*.trim-paths.json' 2>/dev/null | grep -q .; then
         trim_json=true

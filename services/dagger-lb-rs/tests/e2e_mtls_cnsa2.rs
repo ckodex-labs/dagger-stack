@@ -74,6 +74,7 @@ impl MockEngine {
                     Ok((mut sock, _)) => {
                         let _ = sock.set_nonblocking(false);
                         let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
                         let raw = read_full_http_request(&mut sock);
                         let cache_mode = raw
                             .lines()
@@ -162,7 +163,12 @@ fn issue_svid(
 }
 
 fn setup_pki() -> TestPki {
-    let dir = std::env::temp_dir().join(format!("dagger-lb-mtls-pki-{}", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("dagger-lb-mtls-pki-{}-{nanos}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
@@ -510,7 +516,10 @@ fn e2e_mtls_cnsa2_svid_anti_spoofing_signed_receipts_and_negative_rejections() {
             .unwrap()
             .with_root_certificates(ca_store.clone())
             .with_no_client_auth();
-        let sock = TcpStream::connect(lb_addr).unwrap();
+        let sock = TcpStream::connect_timeout(&lb_addr, Duration::from_secs(2)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        sock.set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let conn = ClientConnection::new(Arc::new(cfg), ServerName::try_from("localhost").unwrap())
             .unwrap();
         let mut ts = StreamOwned::new(conn, sock);
@@ -532,7 +541,10 @@ fn e2e_mtls_cnsa2_svid_anti_spoofing_signed_receipts_and_negative_rejections() {
                 PrivateKeyDer::Pkcs8(pki.p256_key_der.clone().into()),
             )
             .unwrap();
-        let sock = TcpStream::connect(lb_addr).unwrap();
+        let sock = TcpStream::connect_timeout(&lb_addr, Duration::from_secs(2)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        sock.set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let conn = ClientConnection::new(Arc::new(cfg), ServerName::try_from("localhost").unwrap())
             .unwrap();
         let mut ts = StreamOwned::new(conn, sock);
@@ -552,7 +564,10 @@ fn e2e_mtls_cnsa2_svid_anti_spoofing_signed_receipts_and_negative_rejections() {
         .unwrap()
         .with_root_certificates(ca_store)
         .with_no_client_auth();
-        let sock = TcpStream::connect(lb_addr).unwrap();
+        let sock = TcpStream::connect_timeout(&lb_addr, Duration::from_secs(2)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        sock.set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let conn = ClientConnection::new(Arc::new(cfg), ServerName::try_from("localhost").unwrap())
             .unwrap();
         let mut ts = StreamOwned::new(conn, sock);

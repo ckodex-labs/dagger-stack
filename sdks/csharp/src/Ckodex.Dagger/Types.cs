@@ -7,7 +7,7 @@ namespace Ckodex.Dagger
     public static class DaggerConstants
     {
         public const uint AbiMajor = 1u;
-        public const uint AbiMinor = 1u;
+        public const uint AbiMinor = 2u;
         public const uint AbiPatch = 0u;
         public const uint ExpectedAbiVersion = (AbiMajor << 16) | (AbiMinor << 8) | AbiPatch;
         public const int SecretMaxBytes = 128000;
@@ -156,8 +156,12 @@ namespace Ckodex.Dagger
         public DaggerStatus Status { get; }
         public string? ReceiptJson { get; }
 
-        public DaggerException(DaggerStatus status, string message, string? receiptJson = null)
-            : base(message)
+        public DaggerException(
+            DaggerStatus status,
+            string message,
+            string? receiptJson = null,
+            Exception? innerException = null)
+            : base(message, innerException)
         {
             Status = status;
             ReceiptJson = receiptJson;

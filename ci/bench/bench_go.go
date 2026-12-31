@@ -83,7 +83,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "open %s: %v\n", *libPath, err)
 		os.Exit(1)
 	}
-	if initErr := lib.Init(gopurego.CryptoCnsa2Strict, false, false, ""); initErr != nil {
+	requireFipsPost := os.Getenv("CKX_BENCH_FIPS") == "1"
+	if initErr := lib.Init(gopurego.CryptoCnsa2Strict, requireFipsPost, false, ""); initErr != nil {
 		fmt.Fprintf(os.Stderr, "init %s: %v\n", *libPath, initErr)
 		os.Exit(1)
 	}

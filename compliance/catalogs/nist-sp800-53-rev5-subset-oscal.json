@@ -3,7 +3,7 @@
     "uuid": "8c3b1b75-3a5d-4d42-92c8-1d9f9c49e010",
     "metadata": {
       "title": "NIST SP 800-53 Rev. 5 Offline Air-Gap Control Subset (ckodex-dagger-platform)",
-      "last-modified": "2026-12-24T22:00:00-05:00",
+      "last-modified": "2026-12-26T22:00:00-05:00",
       "version": "5.1.1",
       "oscal-version": "1.2.3",
       "remarks": "Self-contained offline subset covering all 22 controls referenced by ckodex-fedramp-high-cnsa2-profile.json."
@@ -16,6 +16,17 @@
           {
             "id": "ac-6",
             "title": "Least Privilege",
+            "params": [
+              {
+                "id": "ac-6_odp.01",
+                "label": "least-privilege invariant profile",
+                "guidelines": [
+                  {
+                    "prose": "Organization-defined least-privilege invariants and enforcement surfaces across SDKs, FFI, and policy engines."
+                  }
+                ]
+              }
+            ],
             "parts": [{ "id": "ac-6_smt", "name": "statement", "prose": "Employ the principle of least privilege, allowing only authorized accesses for users and processes necessary to accomplish assigned organizational tasks." }],
             "controls": [
               {
@@ -63,6 +74,17 @@
           {
             "id": "cm-14",
             "title": "Signed Components",
+            "params": [
+              {
+                "id": "cm-14_odp.01",
+                "label": "signature verification mechanism",
+                "guidelines": [
+                  {
+                    "prose": "Organization-defined cryptographic signing and attestation standard for verifying software and firmware components."
+                  }
+                ]
+              }
+            ],
             "parts": [{ "id": "cm-14_smt", "name": "statement", "prose": "Prevent the installation or execution of organization-defined software and firmware components without verification that the component has been digitally signed using a recognized certificate." }]
           }
         ]
@@ -117,6 +139,17 @@
                 "id": "sc-8.1",
                 "class": "SP800-53-enhancement",
                 "title": "Cryptographic Protection",
+                "params": [
+                  {
+                    "id": "sc-8.1_odp.01",
+                    "label": "cryptographic transport profile",
+                    "guidelines": [
+                      {
+                        "prose": "Organization-defined TLS version, cipher suite, and prohibited legacy algorithms protecting transmitted information."
+                      }
+                    ]
+                  }
+                ],
                 "parts": [{ "id": "sc-8.1_smt", "name": "statement", "prose": "Implement cryptographic mechanisms (TLS 1.3 with approved post-quantum key exchange and 256-bit AEAD) to prevent unauthorized disclosure and detect modification during transmission." }]
               }
             ]
@@ -129,6 +162,17 @@
           {
             "id": "sc-13",
             "title": "Cryptographic Protection",
+            "params": [
+              {
+                "id": "sc-13_odp.01",
+                "label": "approved cryptographic profile",
+                "guidelines": [
+                  {
+                    "prose": "Organization-defined cryptographic standards and module validation baseline governing system cryptography."
+                  }
+                ]
+              }
+            ],
             "parts": [{ "id": "sc-13_smt", "name": "statement", "prose": "Determine and implement cryptographic uses in accordance with applicable laws, executive orders, directives, regulations, policies, and FIPS/CNSA 2.0 standards." }]
           },
           {

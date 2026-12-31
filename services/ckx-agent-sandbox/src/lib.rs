@@ -1,16 +1,16 @@
 #![forbid(unsafe_code)]
 //! Zone Z3: Governed AI Agent Sandbox Runtime (`ckx-agent-sandbox`).
 //!
-//! Wraps content-addressed Dagger `v1.0.0-beta.32` containers with:
+//! Wraps content-addressed Dagger `v1.0.0` containers with:
 //! - Proof-before-execution authorization via `ckodex-gate` (`POST /v1/sandbox/authorize-step`)
 //! - Strict `ML-DSA-87` attenuated capability leases (zero `protected-rw` privilege)
 //! - Append-only SHA-384 checkpoint DAG with speculative `branch`, `rewind`, and `replay`
 //! - Hard fail-closed quarantine on breakout attempts (`curl`, `sudo`, path traversal)
 //! - CNSA 2.0 TLS 1.3 mTLS with SPIFFE X.509-SVID anti-spoofing and hot-reload
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,6 +37,7 @@ const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_GATE_RESPONSE_BYTES: usize = 1024 * 1024;
 const GATE_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+const ERROR_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Default maximum concurrent HTTP/mTLS connections.
 pub const DEFAULT_MAX_INFLIGHT: usize = 128;
@@ -151,6 +152,7 @@ impl SandboxExecBackend for DeterministicMockBackend {
 }
 
 fn gql_quote(s: &str) -> String {
+    use std::fmt::Write as _;
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for ch in s.chars() {
@@ -160,6 +162,9 @@ fn gql_quote(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if c < ' ' || c == '\x7f' => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
             c => out.push(c),
         }
     }
@@ -167,7 +172,7 @@ fn gql_quote(s: &str) -> String {
     out
 }
 
-/// Builds a Dagger `v1.0.0-beta.32` GraphQL query for a single sandboxed `withExec` step.
+/// Builds a Dagger `v1.0.0` GraphQL query for a single sandboxed `withExec` step.
 #[must_use]
 pub fn build_dagger_sandbox_graphql(
     base_image_ref: &str,
@@ -197,7 +202,7 @@ pub fn build_dagger_sandbox_graphql(
     }
 }
 
-/// Parses a Dagger `v1.0.0-beta.32` GraphQL response into [`ExecBackendOutput`].
+/// Parses a Dagger `v1.0.0` GraphQL response into [`ExecBackendOutput`].
 pub fn parse_dagger_sandbox_response(
     raw_json: &str,
     from_node: bool,
@@ -229,10 +234,12 @@ pub fn parse_dagger_sandbox_response(
         .get("stderr")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let exit_code = exec_node
+    let exit_code_raw = exec_node
         .get("exitCode")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(1) as i32;
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(|| "missing or invalid exitCode in Dagger response".to_string())?;
+    let exit_code = i32::try_from(exit_code_raw)
+        .map_err(|_| format!("Dagger exitCode {exit_code_raw} out of i32 range"))?;
     let total_bytes = stdout_str.len().saturating_add(stderr_str.len());
     if total_bytes > max_output_bytes {
         return Err(format!(
@@ -247,7 +254,7 @@ pub fn parse_dagger_sandbox_response(
     })
 }
 
-/// Live Dagger `v1.0.0-beta.32` GraphQL backend over loopback session HTTP.
+/// Live Dagger `v1.0.0` GraphQL backend over loopback session HTTP.
 #[derive(Debug, Clone)]
 pub struct DaggerGraphQlBackend {
     endpoint: String,
@@ -507,6 +514,7 @@ struct StoredSession {
     scope_lease_id: Option<String>,
     scope_lease_token: Option<String>,
     traceparent: Option<String>,
+    exec_lock: Arc<Mutex<()>>,
 }
 
 #[derive(Default)]
@@ -514,6 +522,7 @@ struct SandboxCounters {
     executed_steps: AtomicU64,
     denied_steps: AtomicU64,
     quarantined_sessions: AtomicU64,
+    gate_bridge_revoke_failures: AtomicU64,
 }
 
 struct ServerState {
@@ -606,17 +615,19 @@ impl CkxAgentSandboxServer {
         let handle = thread::spawn(move || {
             while !stop_bg.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((stream, _)) => {
+                    Ok((mut stream, _)) => {
                         let Some(_guard) = InflightGuard::try_acquire(&inflight, max_inflight)
                         else {
-                            let mut s = stream;
-                            let _ = s.set_nonblocking(false);
-                            let _ = write_json(
-                                &mut s,
-                                "503 Service Unavailable",
-                                r#"{"error":"agent sandbox concurrency ceiling reached"}"#,
-                                &[],
-                            );
+                            if stream.set_nonblocking(false).is_ok()
+                                && stream.set_write_timeout(Some(ERROR_WRITE_TIMEOUT)).is_ok()
+                            {
+                                let body = serde_json::json!({
+                                    "error": "agent sandbox concurrency ceiling reached"
+                                })
+                                .to_string();
+                                let _ =
+                                    write_json(&mut stream, "503 Service Unavailable", &body, &[]);
+                            }
                             continue;
                         };
                         let st = Arc::clone(&state);
@@ -627,22 +638,35 @@ impl CkxAgentSandboxServer {
                         };
                         thread::spawn(move || {
                             let _g = _guard;
-                            let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
-                            let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+                            if let Err(err) = stream.set_nonblocking(false) {
+                                eprintln!("ckx-agent-sandbox: failed to set blocking mode: {err}");
+                                return;
+                            }
+                            if let Err(err) = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)) {
+                                eprintln!("ckx-agent-sandbox: failed to set read timeout: {err}");
+                                return;
+                            }
+                            if let Err(err) = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT)) {
+                                eprintln!("ckx-agent-sandbox: failed to set write timeout: {err}");
+                                return;
+                            }
                             match acc_opt {
                                 None => {
-                                    let _ = handle_connection(&mut { stream }, None, &st);
+                                    let _ = handle_connection(&mut stream, None, &st);
                                 }
                                 Some(acc) => match acc.accept(stream) {
                                     Ok(mut tls_stream) => {
                                         let peer_spiffe =
                                             tls_stream.peer_spiffe_id().map(str::to_string);
                                         let Some(spiffe) = peer_spiffe else {
+                                            let body = serde_json::json!({
+                                                "error": "missing SPIFFE URI SAN in peer certificate"
+                                            })
+                                            .to_string();
                                             let _ = write_json(
                                                 &mut tls_stream,
                                                 "403 Forbidden",
-                                                r#"{"error":"missing SPIFFE URI SAN in peer certificate"}"#,
+                                                &body,
                                                 &[],
                                             );
                                             return;
@@ -660,7 +684,21 @@ impl CkxAgentSandboxServer {
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
                     }
-                    Err(_) => break,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::Interrupted
+                                | ErrorKind::ConnectionAborted
+                                | ErrorKind::ConnectionReset
+                                | ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => {
+                        eprintln!("ckx-agent-sandbox: fatal accept error: {e}");
+                        break;
+                    }
                 }
             }
         });
@@ -677,20 +715,23 @@ impl CkxAgentSandboxServer {
         self.addr
     }
 
-    pub fn shutdown(mut self) {
+    fn stop_and_join(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if let Some(h) = self.handle.take()
+            && h.join().is_err()
+        {
+            eprintln!("ckx-agent-sandbox: listener thread panicked during shutdown");
         }
+    }
+
+    pub fn shutdown(mut self) {
+        self.stop_and_join();
     }
 }
 
 impl Drop for CkxAgentSandboxServer {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
+        self.stop_and_join();
     }
 }
 
@@ -710,6 +751,144 @@ fn now_unix_s() -> u64 {
 
 fn has_crlf_or_nul(s: &str) -> bool {
     s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+}
+
+fn has_ctl_except_tab(s: &str) -> bool {
+    s.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+}
+
+fn has_any_ctl(s: &str) -> bool {
+    s.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+fn is_valid_http_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+fn is_security_header(name_low: &str) -> bool {
+    matches!(
+        name_low,
+        "x-spiffe-id"
+            | "x-ckx-lease-token"
+            | "traceparent"
+            | "x-ckodex-policy-epoch"
+            | "x-ckodex-trust-epoch"
+    )
+}
+
+fn is_valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn validate_target_no_encoded_traversal(target: &str) -> Result<String, &'static str> {
+    let (path, query_opt) = match target.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (target, None),
+    };
+    if !path.starts_with('/') || path.contains("..") || path.contains('\\') || has_any_ctl(path) {
+        return Err("invalid request path");
+    }
+    let check_encoded = |s: &str, allow_slash_encoded: bool| -> Result<(), &'static str> {
+        let bytes = s.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                if i + 2 >= bytes.len() {
+                    return Err("truncated percent-encoding");
+                }
+                let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) else {
+                    return Err("invalid percent-encoding");
+                };
+                let b = (hi << 4) | lo;
+                if b < 0x20
+                    || b == 0x7f
+                    || b == b'\\'
+                    || b == b'%'
+                    || b == b'.'
+                    || (!allow_slash_encoded && b == b'/')
+                {
+                    return Err("encoded traversal or control byte rejected");
+                }
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        Ok(())
+    };
+    check_encoded(path, false)?;
+    for seg in path.split('/') {
+        if seg == "." || seg == ".." {
+            return Err("dot path segment rejected");
+        }
+    }
+    if let Some(q) = query_opt {
+        if q.contains('\\') || has_any_ctl(q) || q.contains("..") {
+            return Err("unsafe query string");
+        }
+        check_encoded(q, false)?;
+    }
+    Ok(path.to_string())
+}
+
+fn generate_traceparent(session_id: &str, step: u32, now_s: u64) -> String {
+    let digest = sha384_hex(format!("ckx-sbx-tp|{session_id}|{step}|{now_s}").as_bytes());
+    let trace_id = &digest[..32];
+    let span_id = &digest[32..48];
+    format!("00-{trace_id}-{span_id}-01")
+}
+
+fn connect_with_timeout(addr: &str, timeout: Duration) -> Result<TcpStream, String> {
+    let mut last_err = None;
+    let addrs = addr
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {addr}: {e}"))?;
+    for sock_addr in addrs {
+        match TcpStream::connect_timeout(&sock_addr, timeout) {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(format!(
+        "connect {addr}: {}",
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "no resolved addresses".to_string())
+    ))
 }
 
 fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -749,7 +928,10 @@ fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, (&'static s
     let req_line = lines
         .next()
         .ok_or(("400 Bad Request", "missing request line"))?;
-    let mut parts = req_line.split_whitespace();
+    if has_any_ctl(req_line) {
+        return Err(("400 Bad Request", "control character in request line"));
+    }
+    let mut parts = req_line.split(' ');
     let method = parts
         .next()
         .ok_or(("400 Bad Request", "missing method"))?
@@ -758,15 +940,22 @@ fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, (&'static s
         .next()
         .ok_or(("400 Bad Request", "missing target"))?
         .to_string();
-    if has_crlf_or_nul(&method) || has_crlf_or_nul(&target) {
-        return Err(("400 Bad Request", "CRLF injection rejected"));
+    let version = parts
+        .next()
+        .ok_or(("400 Bad Request", "missing HTTP version"))?;
+    if parts.next().is_some() {
+        return Err(("400 Bad Request", "extra tokens in request line"));
     }
-    let path = target.split('?').next().unwrap_or(&target).to_string();
-    if !path.starts_with('/') || path.contains("..") {
-        return Err(("400 Bad Request", "invalid request path"));
+    if version != "HTTP/1.1" && version != "HTTP/1.0" {
+        return Err(("400 Bad Request", "unsupported HTTP version"));
     }
+    if !is_valid_http_token(&method) || target.is_empty() {
+        return Err(("400 Bad Request", "invalid request line"));
+    }
+    let path = validate_target_no_encoded_traversal(&target).map_err(|m| ("400 Bad Request", m))?;
 
     let mut headers = Vec::new();
+    let mut seen_sec_headers = BTreeSet::new();
     let mut content_len: Option<usize> = None;
     let mut has_te = false;
     for line in lines {
@@ -778,13 +967,17 @@ fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, (&'static s
         };
         let key = k.trim();
         let val = v.trim();
-        if key.is_empty() || has_crlf_or_nul(key) || has_crlf_or_nul(val) {
+        if !is_valid_http_token(key) || has_ctl_except_tab(val) {
             return Err(("400 Bad Request", "invalid HTTP header"));
         }
-        if key.eq_ignore_ascii_case("transfer-encoding") {
+        let low = key.to_ascii_lowercase();
+        if is_security_header(&low) && !seen_sec_headers.insert(low.clone()) {
+            return Err(("400 Bad Request", "duplicate security header rejected"));
+        }
+        if low == "transfer-encoding" {
             has_te = true;
         }
-        if key.eq_ignore_ascii_case("content-length") {
+        if low == "content-length" {
             if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(("400 Bad Request", "invalid content-length"));
             }
@@ -857,8 +1050,11 @@ fn write_json<W: Write>(
 }
 
 fn consult_gate(gate_addr: &str, req: &GateSandboxStepReq) -> Result<GateSandboxStepResp, String> {
+    if has_any_ctl(gate_addr) || gate_addr.trim().is_empty() {
+        return Err("invalid gate address".to_string());
+    }
     let body = serde_json::to_vec(req).map_err(|e| format!("serialize gate req: {e}"))?;
-    let mut stream = TcpStream::connect(gate_addr).map_err(|e| format!("gate connect: {e}"))?;
+    let mut stream = connect_with_timeout(gate_addr, GATE_TIMEOUT)?;
     stream
         .set_read_timeout(Some(GATE_TIMEOUT))
         .map_err(|e| e.to_string())?;
@@ -877,25 +1073,92 @@ fn consult_gate(gate_addr: &str, req: &GateSandboxStepReq) -> Result<GateSandbox
 
     let mut resp_buf = Vec::new();
     let mut chunk = [0u8; 4096];
-    loop {
+    let pos = loop {
         let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
         if n == 0 {
-            break;
-        }
-        if resp_buf.len() + n > MAX_GATE_RESPONSE_BYTES {
-            return Err("gate response exceeded 1 MiB bound".to_string());
+            return Err("unexpected EOF before gate headers".to_string());
         }
         resp_buf.extend_from_slice(&chunk[..n]);
-    }
-    let Some(pos) = resp_buf.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return Err("malformed gate response".to_string());
+        if let Some(p) = resp_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break p;
+        }
+        if resp_buf.len() > MAX_HEADER_BYTES {
+            return Err("gate response headers exceeded 64 KiB".to_string());
+        }
     };
     let head = std::str::from_utf8(&resp_buf[..pos]).map_err(|e| e.to_string())?;
-    let status_line = head.lines().next().unwrap_or("");
-    if !status_line.contains("200") && !status_line.contains("403") {
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let mut parts = status_line.splitn(3, ' ');
+    let proto = parts.next().unwrap_or("");
+    let code_str = parts.next().unwrap_or("");
+    if (proto != "HTTP/1.1" && proto != "HTTP/1.0")
+        || code_str.len() != 3
+        || !code_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(format!("malformed gate status line '{status_line}'"));
+    }
+    let status_code = code_str
+        .parse::<u16>()
+        .map_err(|_| format!("invalid gate status code '{code_str}'"))?;
+    if status_code != 200 && status_code != 403 {
         return Err(format!("unexpected gate status '{status_line}'"));
     }
-    serde_json::from_slice(&resp_buf[pos + 4..]).map_err(|e| format!("bad gate json: {e}"))
+    let mut content_len: Option<usize> = None;
+    let mut has_te = false;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            return Err("malformed gate header line".to_string());
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if !is_valid_http_token(key) || has_ctl_except_tab(val) {
+            return Err("invalid gate header".to_string());
+        }
+        if key.eq_ignore_ascii_case("transfer-encoding") {
+            has_te = true;
+        } else if key.eq_ignore_ascii_case("content-length") {
+            if content_len.is_some() || val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("invalid or duplicate gate content-length".to_string());
+            }
+            let parsed = val
+                .parse::<usize>()
+                .map_err(|_| "invalid gate content-length".to_string())?;
+            if parsed > MAX_GATE_RESPONSE_BYTES {
+                return Err("gate response exceeded 1 MiB bound".to_string());
+            }
+            content_len = Some(parsed);
+        }
+    }
+    if has_te {
+        return Err("unsupported transfer-encoding from gate".to_string());
+    }
+    let mut body_buf = resp_buf[pos + 4..].to_vec();
+    if let Some(want) = content_len {
+        while body_buf.len() < want {
+            let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("truncated gate response body".to_string());
+            }
+            body_buf.extend_from_slice(&chunk[..n]);
+        }
+        body_buf.truncate(want);
+    } else {
+        loop {
+            let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            if body_buf.len().saturating_add(n) > MAX_GATE_RESPONSE_BYTES {
+                return Err("gate response exceeded 1 MiB bound".to_string());
+            }
+            body_buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+    serde_json::from_slice(&body_buf).map_err(|e| format!("bad gate json: {e}"))
 }
 
 fn handle_connection<S: Read + Write>(
@@ -917,13 +1180,19 @@ fn handle_connection<S: Read + Write>(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len();
-        let body = format!(
-            "{{\"status\":\"ok\",\"service\":\"ckx-agent-sandbox\",\"active_sessions\":{},\"quarantined_sessions\":{},\"executed_steps\":{},\"denied_steps\":{}}}",
-            active,
-            state.counters.quarantined_sessions.load(Ordering::Relaxed),
-            state.counters.executed_steps.load(Ordering::Relaxed),
-            state.counters.denied_steps.load(Ordering::Relaxed),
-        );
+        let body = serde_json::json!({
+            "status": "ok",
+            "service": "ckx-agent-sandbox",
+            "active_sessions": active,
+            "quarantined_sessions": state.counters.quarantined_sessions.load(Ordering::Relaxed),
+            "executed_steps": state.counters.executed_steps.load(Ordering::Relaxed),
+            "denied_steps": state.counters.denied_steps.load(Ordering::Relaxed),
+            "gate_bridge_revoke_failures": state
+                .counters
+                .gate_bridge_revoke_failures
+                .load(Ordering::Relaxed),
+        })
+        .to_string();
         return write_json(stream, "200 OK", &body, &[]);
     }
 
@@ -931,10 +1200,15 @@ fn handle_connection<S: Read + Write>(
     let caller_spiffe = match (mtls_spiffe, header_spiffe) {
         (Some(verified), Some(claimed)) if claimed != verified => {
             state.counters.denied_steps.fetch_add(1, Ordering::Relaxed);
+            let body = serde_json::json!({
+                "error": "X-Spiffe-Id header does not match verified mTLS X.509-SVID",
+                "mode": "QUARANTINED",
+            })
+            .to_string();
             return write_json(
                 stream,
                 "403 Forbidden",
-                r#"{"error":"X-Spiffe-Id header does not match verified mTLS X.509-SVID","mode":"QUARANTINED"}"#,
+                &body,
                 &[("X-Ckodex-Sandbox-Mode", "QUARANTINED")],
             );
         }
@@ -942,12 +1216,8 @@ fn handle_connection<S: Read + Write>(
         (None, Some(claimed)) => claimed.to_string(),
         (None, None) => {
             state.counters.denied_steps.fetch_add(1, Ordering::Relaxed);
-            return write_json(
-                stream,
-                "403 Forbidden",
-                r#"{"error":"missing caller SPIFFE identity"}"#,
-                &[],
-            );
+            let body = serde_json::json!({ "error": "missing caller SPIFFE identity" }).to_string();
+            return write_json(stream, "403 Forbidden", &body, &[]);
         }
     };
 
@@ -963,6 +1233,14 @@ fn handle_connection<S: Read + Write>(
                 );
             }
         };
+        if !is_valid_session_id(&parsed.session_id) {
+            return write_json(
+                stream,
+                "400 Bad Request",
+                &serde_json::json!({ "error": "invalid session_id format" }).to_string(),
+                &[],
+            );
+        }
         let lease_dom = match parsed.lease.to_domain() {
             Ok(l) => l,
             Err(msg) => {
@@ -1005,20 +1283,13 @@ fn handle_connection<S: Read + Write>(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if map.len() >= state.config.max_sessions {
-            return write_json(
-                stream,
-                "503 Service Unavailable",
-                r#"{"error":"max active sandbox sessions reached"}"#,
-                &[],
-            );
+            let body =
+                serde_json::json!({ "error": "max active sandbox sessions reached" }).to_string();
+            return write_json(stream, "503 Service Unavailable", &body, &[]);
         }
         if map.contains_key(&parsed.session_id) {
-            return write_json(
-                stream,
-                "409 Conflict",
-                r#"{"error":"session_id already exists"}"#,
-                &[],
-            );
+            let body = serde_json::json!({ "error": "session_id already exists" }).to_string();
+            return write_json(stream, "409 Conflict", &body, &[]);
         }
         let header_lease_token = find_header(&req.headers, "x-ckx-lease-token").map(str::to_string);
         let header_traceparent = find_header(&req.headers, "traceparent").map(str::to_string);
@@ -1032,6 +1303,7 @@ fn handle_connection<S: Read + Write>(
                 scope_lease_id: parsed.scope_lease_id.clone(),
                 scope_lease_token: parsed.scope_lease_token.or(header_lease_token),
                 traceparent: parsed.traceparent.or(header_traceparent),
+                exec_lock: Arc::new(Mutex::new(())),
             },
         );
         let body = serde_json::json!({
@@ -1046,21 +1318,17 @@ fn handle_connection<S: Read + Write>(
     }
 
     let Some(rest) = req.path.strip_prefix("/v1/sessions/") else {
-        return write_json(
-            stream,
-            "404 Not Found",
-            r#"{"error":"unknown sandbox route"}"#,
-            &[],
-        );
+        let body = serde_json::json!({ "error": "unknown sandbox route" }).to_string();
+        return write_json(stream, "404 Not Found", &body, &[]);
     };
     let Some((session_id, action)) = rest.split_once('/') else {
-        return write_json(
-            stream,
-            "404 Not Found",
-            r#"{"error":"missing session action"}"#,
-            &[],
-        );
+        let body = serde_json::json!({ "error": "missing session action" }).to_string();
+        return write_json(stream, "404 Not Found", &body, &[]);
     };
+    if !is_valid_session_id(session_id) {
+        let body = serde_json::json!({ "error": "invalid session_id format" }).to_string();
+        return write_json(stream, "400 Bad Request", &body, &[]);
+    }
 
     match (req.method.as_str(), action) {
         ("POST", "exec") => handle_exec(
@@ -1086,6 +1354,23 @@ fn handle_connection<S: Read + Write>(
     }
 }
 
+fn get_session_exec_lock(state: &ServerState, session_id: &str) -> Option<Arc<Mutex<()>>> {
+    let map = state
+        .sessions
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    map.get(session_id).map(|s| Arc::clone(&s.exec_lock))
+}
+
+fn session_is_quarantined(state: &ServerState, session_id: &str) -> bool {
+    let map = state
+        .sessions
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    map.get(session_id)
+        .is_some_and(|s| s.session.state_vector.lifecycle == LifecycleState::Quarantined)
+}
+
 fn handle_exec<S: Read + Write>(
     stream: &mut S,
     session_id: &str,
@@ -1105,6 +1390,15 @@ fn handle_exec<S: Read + Write>(
             );
         }
     };
+    let Some(exec_lock) = get_session_exec_lock(state, session_id) else {
+        let body = serde_json::json!({ "error": "unknown session_id" }).to_string();
+        return write_json(stream, "404 Not Found", &body, &[]);
+    };
+    // Serialize all exec/branch/rewind mutations per session across gate, broker, and backend.
+    let _session_guard = exec_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
     let now = parsed.now_unix_s.unwrap_or_else(now_unix_s);
     let req_lease_token = parsed
         .scope_lease_token
@@ -1130,28 +1424,35 @@ fn handle_exec<S: Read + Write>(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(stored) = map.get(session_id) else {
-            return write_json(
-                stream,
-                "404 Not Found",
-                r#"{"error":"unknown session_id"}"#,
-                &[],
-            );
+            let body = serde_json::json!({ "error": "unknown session_id" }).to_string();
+            return write_json(stream, "404 Not Found", &body, &[]);
         };
         if stored.session.agent_spiffe_id != caller_spiffe {
             state.counters.denied_steps.fetch_add(1, Ordering::Relaxed);
+            let body = serde_json::json!({
+                "error": "caller SPIFFE does not own session",
+                "mode": "QUARANTINED",
+            })
+            .to_string();
             return write_json(
                 stream,
                 "403 Forbidden",
-                r#"{"error":"caller SPIFFE does not own session","mode":"QUARANTINED"}"#,
+                &body,
                 &[("X-Ckodex-Sandbox-Mode", "QUARANTINED")],
             );
         }
         if stored.session.state_vector.lifecycle == LifecycleState::Quarantined {
             state.counters.denied_steps.fetch_add(1, Ordering::Relaxed);
+            let body = serde_json::json!({
+                "error": "session is QUARANTINED",
+                "mode": "QUARANTINED",
+                "quarantined": true,
+            })
+            .to_string();
             return write_json(
                 stream,
                 "403 Forbidden",
-                r#"{"error":"session is QUARANTINED","mode":"QUARANTINED","quarantined":true}"#,
+                &body,
                 &[("X-Ckodex-Sandbox-Mode", "QUARANTINED")],
             );
         }
@@ -1229,6 +1530,10 @@ fn handle_exec<S: Read + Write>(
                 if let Err(err) =
                     push_gate_bridge_revoke(sock, sid, caller_spiffe, "quarantine", detail)
                 {
+                    state
+                        .counters
+                        .gate_bridge_revoke_failures
+                        .fetch_add(1, Ordering::Relaxed);
                     eprintln!("ckx-agent-sandbox: gate-bridge revoke push error: {err}");
                 }
             }
@@ -1252,6 +1557,34 @@ fn handle_exec<S: Read + Write>(
         );
     }
 
+    if session_is_quarantined(state, session_id) {
+        state.counters.denied_steps.fetch_add(1, Ordering::Relaxed);
+        let body = serde_json::json!({
+            "error": "session was quarantined during step authorization",
+            "mode": "QUARANTINED",
+            "quarantined": true,
+        })
+        .to_string();
+        return write_json(
+            stream,
+            "403 Forbidden",
+            &body,
+            &[("X-Ckodex-Sandbox-Mode", "QUARANTINED")],
+        );
+    }
+
+    let elapsed_s = now.saturating_sub(gate_req.started_at_unix_s);
+    let remaining_s = policy_dom.budget.max_wall_secs.saturating_sub(elapsed_s);
+    if policy_dom.budget.max_wall_secs > 0 && remaining_s == 0 {
+        state.counters.denied_steps.fetch_add(1, Ordering::Relaxed);
+        let body = serde_json::json!({
+            "error": "sandbox session wall-clock budget exhausted",
+            "mode": "SAFE_HOLD",
+        })
+        .to_string();
+        return write_json(stream, "403 Forbidden", &body, &[]);
+    }
+
     // Optional host-side OCI admission via ckx-runner admission-broker (SO_PEERCRED UDS).
     if let Some(ref broker_sock) = state.config.admission_broker_socket {
         let client = match UnixAdmissionBrokerClient::connect(broker_sock) {
@@ -1270,6 +1603,22 @@ fn handle_exec<S: Read + Write>(
                 );
             }
         };
+        let raw_config_json = match build_sandbox_step_oci_spec_json(
+            &parsed.argv,
+            &parsed.working_dir,
+            &policy_dom,
+        ) {
+            Ok(spec) => spec,
+            Err(err) => {
+                state.counters.denied_steps.fetch_add(1, Ordering::Relaxed);
+                return write_json(
+                    stream,
+                    "400 Bad Request",
+                    &serde_json::json!({ "error": err }).to_string(),
+                    &[],
+                );
+            }
+        };
         let step_digest = sha384_hex(
             format!(
                 "{session_id}|{}|{}",
@@ -1280,13 +1629,9 @@ fn handle_exec<S: Read + Write>(
         );
         let req = AdmissionBrokerRequest::AdmitDaggerSpec {
             container_id: format!("sbx-{}", &step_digest[..16]),
-            raw_config_json: build_sandbox_step_oci_spec_json(
-                &parsed.argv,
-                &parsed.working_dir,
-                &policy_dom,
-            ),
+            raw_config_json,
             operation: "oci:run".to_string(),
-            requested_ttl_secs: Some(policy_dom.budget.max_wall_secs.clamp(1, 3600)),
+            requested_ttl_secs: Some(remaining_s.clamp(1, 3600)),
             scope_lease_token: eff_lease_token.clone(),
             scope_lease_id: eff_scope_id.clone(),
             traceparent: eff_traceparent.clone(),
@@ -1308,12 +1653,11 @@ fn handle_exec<S: Read + Write>(
             }
             Ok(AdmissionBrokerResponse::TeardownRenewed { .. }) => {
                 state.counters.denied_steps.fetch_add(1, Ordering::Relaxed);
-                return write_json(
-                    stream,
-                    "403 Forbidden",
-                    r#"{"error":"unexpected teardown renewal from admission-broker"}"#,
-                    &[],
-                );
+                let body = serde_json::json!({
+                    "error": "unexpected teardown renewal from admission-broker"
+                })
+                .to_string();
+                return write_json(stream, "403 Forbidden", &body, &[]);
             }
             Err(err) => {
                 state.counters.denied_steps.fetch_add(1, Ordering::Relaxed);
@@ -1331,18 +1675,30 @@ fn handle_exec<S: Read + Write>(
         }
     }
 
+    if session_is_quarantined(state, session_id) {
+        state.counters.denied_steps.fetch_add(1, Ordering::Relaxed);
+        let body = serde_json::json!({
+            "error": "session was quarantined before execution",
+            "mode": "QUARANTINED",
+            "quarantined": true,
+        })
+        .to_string();
+        return write_json(
+            stream,
+            "403 Forbidden",
+            &body,
+            &[("X-Ckodex-Sandbox-Mode", "QUARANTINED")],
+        );
+    }
+
     // Execution under bounded budget & zero-DinD (forwarding scoped headers when present).
     let scope_headers_opt = match (&eff_scope_id, &eff_lease_token, &eff_traceparent) {
         (Some(sid), tok, tp) => Some(WireScopeHeaders {
-            traceparent: tp.clone().unwrap_or_else(|| {
-                "00-00000000000000000000000000000000-0000000000000001-01".to_string()
-            }),
+            traceparent: tp
+                .clone()
+                .unwrap_or_else(|| generate_traceparent(session_id, gate_req.total_steps, now)),
             lease_id: sid.clone(),
-            deadline_remaining_ms: policy_dom
-                .budget
-                .max_wall_secs
-                .saturating_mul(1000)
-                .max(1000),
+            deadline_remaining_ms: remaining_s.saturating_mul(1000),
             lease_token_b64: tok.clone(),
         }),
         _ => None,
@@ -1367,7 +1723,7 @@ fn handle_exec<S: Read + Write>(
         }
     };
 
-    // Receipt After: commit chained SHA-384 checkpoint.
+    // Receipt After: commit chained SHA-384 checkpoint (unless quarantined concurrently).
     let out_bytes = out.stdout.len().saturating_add(out.stderr.len());
     let step_in = AgentSandboxStepInput {
         argv: parsed.argv,
@@ -1386,13 +1742,24 @@ fn handle_exec<S: Read + Write>(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(stored) = map.get_mut(session_id) else {
+            let body = serde_json::json!({ "error": "session disappeared" }).to_string();
+            return write_json(stream, "404 Not Found", &body, &[]);
+        };
+        if stored.session.state_vector.lifecycle == LifecycleState::Quarantined {
+            state.counters.denied_steps.fetch_add(1, Ordering::Relaxed);
+            let body = serde_json::json!({
+                "error": "session was quarantined while step executed",
+                "mode": "QUARANTINED",
+                "quarantined": true,
+            })
+            .to_string();
             return write_json(
                 stream,
-                "404 Not Found",
-                r#"{"error":"session disappeared"}"#,
-                &[],
+                "403 Forbidden",
+                &body,
+                &[("X-Ckodex-Sandbox-Mode", "QUARANTINED")],
             );
-        };
+        }
         match stored.session.record_step_checkpoint(&step_in) {
             Ok(c) => {
                 stored
@@ -1457,25 +1824,26 @@ fn handle_branch<S: Read + Write>(
             );
         }
     };
+    let Some(exec_lock) = get_session_exec_lock(state, session_id) else {
+        let body = serde_json::json!({ "error": "unknown session_id" }).to_string();
+        return write_json(stream, "404 Not Found", &body, &[]);
+    };
+    let _session_guard = exec_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut map = state
         .sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(stored) = map.get_mut(session_id) else {
-        return write_json(
-            stream,
-            "404 Not Found",
-            r#"{"error":"unknown session_id"}"#,
-            &[],
-        );
+        let body = serde_json::json!({ "error": "unknown session_id" }).to_string();
+        return write_json(stream, "404 Not Found", &body, &[]);
     };
     if stored.session.agent_spiffe_id != caller_spiffe {
-        return write_json(
-            stream,
-            "403 Forbidden",
-            r#"{"error":"caller SPIFFE identity does not own sandbox session"}"#,
-            &[],
-        );
+        let body =
+            serde_json::json!({ "error": "caller SPIFFE identity does not own sandbox session" })
+                .to_string();
+        return write_json(stream, "403 Forbidden", &body, &[]);
     }
     match stored
         .session
@@ -1515,25 +1883,26 @@ fn handle_rewind<S: Read + Write>(
             );
         }
     };
+    let Some(exec_lock) = get_session_exec_lock(state, session_id) else {
+        let body = serde_json::json!({ "error": "unknown session_id" }).to_string();
+        return write_json(stream, "404 Not Found", &body, &[]);
+    };
+    let _session_guard = exec_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut map = state
         .sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(stored) = map.get_mut(session_id) else {
-        return write_json(
-            stream,
-            "404 Not Found",
-            r#"{"error":"unknown session_id"}"#,
-            &[],
-        );
+        let body = serde_json::json!({ "error": "unknown session_id" }).to_string();
+        return write_json(stream, "404 Not Found", &body, &[]);
     };
     if stored.session.agent_spiffe_id != caller_spiffe {
-        return write_json(
-            stream,
-            "403 Forbidden",
-            r#"{"error":"caller SPIFFE identity does not own sandbox session"}"#,
-            &[],
-        );
+        let body =
+            serde_json::json!({ "error": "caller SPIFFE identity does not own sandbox session" })
+                .to_string();
+        return write_json(stream, "403 Forbidden", &body, &[]);
     }
     match stored.session.rewind(&parsed.checkpoint_id) {
         Ok(ckpt) => write_json(
@@ -1639,13 +2008,19 @@ fn handle_quarantine<S: Read + Write>(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(stored) = map.get_mut(session_id) else {
-            return write_json(
-                stream,
-                "404 Not Found",
-                r#"{"error":"unknown session_id"}"#,
-                &[],
-            );
+            let body = serde_json::json!({ "error": "unknown session_id" }).to_string();
+            return write_json(stream, "404 Not Found", &body, &[]);
         };
+        if stored.session.agent_spiffe_id != caller_spiffe
+            && !caller_spiffe.starts_with("spiffe://ckodex.internal/secops/")
+        {
+            state.counters.denied_steps.fetch_add(1, Ordering::Relaxed);
+            let body = serde_json::json!({
+                "error": "caller SPIFFE identity is not session owner or secops"
+            })
+            .to_string();
+            return write_json(stream, "403 Forbidden", &body, &[]);
+        }
         if stored.session.state_vector.lifecycle != LifecycleState::Quarantined {
             stored.session.quarantine(&parsed.reason);
             state
@@ -1661,12 +2036,69 @@ fn handle_quarantine<S: Read + Write>(
     ) && let Err(err) =
         push_gate_bridge_revoke(sock, sid, caller_spiffe, "quarantine", &parsed.reason)
     {
+        state
+            .counters
+            .gate_bridge_revoke_failures
+            .fetch_add(1, Ordering::Relaxed);
         eprintln!("ckx-agent-sandbox: gate-bridge quarantine push error: {err}");
     }
+    let resp = serde_json::json!({
+        "mode": "QUARANTINED",
+        "quarantined": true,
+    })
+    .to_string();
     write_json(
         stream,
         "200 OK",
-        r#"{"mode":"QUARANTINED","quarantined":true}"#,
+        &resp,
         &[("X-Ckodex-Sandbox-Mode", "QUARANTINED")],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gql_quote_escapes_control_characters() {
+        let q = gql_quote("a\x00b\x1bc\x08d\x7fe\n\"\\");
+        assert_eq!(q, "\"a\\u0000b\\u001bc\\u0008d\\u007fe\\n\\\"\\\\\"");
+    }
+
+    #[test]
+    fn parse_dagger_sandbox_response_rejects_truncation_and_missing_exit_code() {
+        let overflow = r#"{"data":{"container":{"from":{"withWorkdir":{"withExec":{"id":"c1","stdout":"","stderr":"","exitCode":3000000000}}}}}}"#;
+        assert!(parse_dagger_sandbox_response(overflow, false, 1024).is_err());
+
+        let missing = r#"{"data":{"container":{"from":{"withWorkdir":{"withExec":{"id":"c1","stdout":"","stderr":""}}}}}}"#;
+        assert!(parse_dagger_sandbox_response(missing, false, 1024).is_err());
+    }
+
+    #[test]
+    fn session_id_and_encoded_traversal_and_duplicate_sec_headers_rejected() {
+        assert!(is_valid_session_id("sbx-coder_1"));
+        assert!(!is_valid_session_id(""));
+        assert!(!is_valid_session_id(&"a".repeat(65)));
+        assert!(!is_valid_session_id("a..b"));
+        assert!(!is_valid_session_id("a/b"));
+        assert!(!is_valid_session_id("a%2eb"));
+
+        assert!(validate_target_no_encoded_traversal("/v1/sessions/s1/%2e%2e/exec").is_err());
+        assert!(validate_target_no_encoded_traversal("/v1/sessions/s1%2fexec").is_err());
+        assert!(validate_target_no_encoded_traversal("/v1/sessions/s1%5cexec").is_err());
+        assert!(validate_target_no_encoded_traversal("/v1/sessions/s1%00exec").is_err());
+
+        for hdr in ["X-Spiffe-Id", "x-ckx-lease-token", "traceparent"] {
+            let raw =
+                format!("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n{hdr}: a\r\n{hdr}: b\r\n\r\n");
+            assert!(
+                read_http_request(&mut std::io::Cursor::new(raw.as_bytes())).is_err(),
+                "expected duplicate {hdr} rejection"
+            );
+        }
+
+        let tp = generate_traceparent("s1", 3, 1700000000);
+        assert!(tp.starts_with("00-") && tp.ends_with("-01"));
+        assert!(!tp.contains("00000000000000000000000000000000"));
+    }
 }

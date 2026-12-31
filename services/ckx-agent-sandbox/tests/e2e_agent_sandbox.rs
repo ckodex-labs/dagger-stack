@@ -484,7 +484,7 @@ fn plain_http(
 }
 
 #[test]
-#[ignore = "requires live Dagger v1.0.0-beta.32 session (dagger api with-session)"]
+#[ignore = "requires live Dagger v1.0.0 session (dagger api with-session)"]
 fn live_dagger_sandbox_real_container_branch_rewind_and_quarantine() {
     let port = std::env::var("DAGGER_SESSION_PORT").expect("DAGGER_SESSION_PORT must be set");
     let token = std::env::var("DAGGER_SESSION_TOKEN").unwrap_or_default();
@@ -651,7 +651,7 @@ fn sandbox_uds_admission_broker_and_gate_bridge_revoke_roundtrip() {
     use std::os::unix::net::UnixListener;
 
     let dir = std::env::temp_dir().join(format!(
-        "ckx-sbx-uds-test-{}-{}",
+        "cu-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -862,10 +862,12 @@ fn sandbox_rejects_te_smuggling_and_duplicate_content_length() {
 
     let send_raw = |raw: &[u8]| -> String {
         let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
         s.write_all(raw).unwrap();
         s.flush().unwrap();
         let mut out = String::new();
-        s.read_to_string(&mut out).unwrap();
+        let _ = s.read_to_string(&mut out);
         out
     };
 
@@ -942,7 +944,8 @@ fn ckx_sbx_001_explicit_containment_does_not_rely_on_cargo_job_objects() {
         &["cargo".to_string(), "--version".to_string()],
         "/workspace",
         &policy,
-    );
+    )
+    .unwrap();
     let spec: serde_json::Value = serde_json::from_str(&raw_spec).unwrap();
     assert_eq!(spec["ociVersion"], "1.2.0");
     assert_eq!(spec["process"]["noNewPrivileges"], true);
@@ -979,14 +982,34 @@ fn ckx_sbx_001_explicit_containment_does_not_rely_on_cargo_job_objects() {
         );
     }
 
-    // 2. Non-absolute working_dir must normalize to '/' instead of escaping.
-    let escaped_spec = ckx_agent_sandbox::build_sandbox_step_oci_spec_json(
-        &["cargo".to_string()],
-        "../../windows/system32",
-        &policy,
+    // 2. Unsafe working_dir, empty argv, and NUL bytes must fail closed with Err.
+    assert!(
+        ckx_agent_sandbox::build_sandbox_step_oci_spec_json(
+            &["cargo".to_string()],
+            "../../windows/system32",
+            &policy,
+        )
+        .is_err()
     );
-    let escaped_val: serde_json::Value = serde_json::from_str(&escaped_spec).unwrap();
-    assert_eq!(escaped_val["process"]["cwd"], "/");
+    assert!(
+        ckx_agent_sandbox::build_sandbox_step_oci_spec_json(
+            &["cargo".to_string()],
+            "relative/dir",
+            &policy,
+        )
+        .is_err()
+    );
+    assert!(
+        ckx_agent_sandbox::build_sandbox_step_oci_spec_json(&[], "/workspace", &policy).is_err()
+    );
+    assert!(
+        ckx_agent_sandbox::build_sandbox_step_oci_spec_json(
+            &["cargo\0bad".to_string()],
+            "/workspace",
+            &policy,
+        )
+        .is_err()
+    );
 
     // 3. Breakout commands (cmd.exe, powershell, curl, sudo) and workspace path
     //    traversal MUST fail closed into QUARANTINED without invoking backend.
@@ -1082,4 +1105,271 @@ fn ckx_sbx_001_explicit_containment_does_not_rely_on_cargo_job_objects() {
 
     srv.shutdown();
     gate.shutdown();
+}
+
+#[test]
+fn sandbox_quarantine_authz_serialization_health_counter_and_negative_paths() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct OverlapTrackingBackend {
+        active: AtomicUsize,
+        max_overlap: AtomicUsize,
+        count: AtomicUsize,
+        saw_nonzero_tp: std::sync::Mutex<Option<String>>,
+    }
+
+    impl ckx_agent_sandbox::SandboxExecBackend for OverlapTrackingBackend {
+        fn exec_step(
+            &self,
+            _base_image_ref: &str,
+            prev_container_id: Option<&str>,
+            argv: &[String],
+            _working_dir: &str,
+            _max_output_bytes: usize,
+        ) -> Result<ckx_agent_sandbox::ExecBackendOutput, String> {
+            let cur = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_overlap.fetch_max(cur, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(40));
+            let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            Ok(ckx_agent_sandbox::ExecBackendOutput {
+                container_id: format!("cid-ser-{n}-{}", prev_container_id.unwrap_or("gen")),
+                stdout: argv.join(" ").into_bytes(),
+                stderr: Vec::new(),
+                exit_code: 0,
+            })
+        }
+
+        fn exec_step_scoped(
+            &self,
+            base_image_ref: &str,
+            prev_container_id: Option<&str>,
+            argv: &[String],
+            working_dir: &str,
+            max_output_bytes: usize,
+            scope_headers: Option<&libdagger_adapters::WireScopeHeaders>,
+        ) -> Result<ckx_agent_sandbox::ExecBackendOutput, String> {
+            if let Some(h) = scope_headers {
+                *self.saw_nonzero_tp.lock().unwrap() = Some(h.traceparent.clone());
+            }
+            self.exec_step(
+                base_image_ref,
+                prev_container_id,
+                argv,
+                working_dir,
+                max_output_bytes,
+            )
+        }
+    }
+
+    let signer = Arc::new(MlDsa87Signer::generate_random().unwrap());
+    let gate = CkodexGateServer::start("127.0.0.1:0", signer, 32).unwrap();
+    let backend = Arc::new(OverlapTrackingBackend {
+        active: AtomicUsize::new(0),
+        max_overlap: AtomicUsize::new(0),
+        count: AtomicUsize::new(0),
+        saw_nonzero_tp: std::sync::Mutex::new(None),
+    });
+    let dead_bridge = std::env::temp_dir().join(format!(
+        "ckx-sbx-dead-bridge-{}-{}.sock",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let cfg = SandboxServerConfig::new(gate.local_addr().to_string())
+        .with_gate_bridge_socket(&dead_bridge);
+    let srv = CkxAgentSandboxServer::start_loopback(
+        "127.0.0.1:0",
+        cfg,
+        Arc::clone(&backend) as Arc<dyn ckx_agent_sandbox::SandboxExecBackend>,
+    )
+    .unwrap();
+    let addr = srv.local_addr();
+    let agent = "spiffe://ckodex.internal/agents/coder";
+    let other = "spiffe://ckodex.internal/agents/other";
+    let secops = "spiffe://ckodex.internal/secops/responder";
+    let base_img = "registry.internal.corp/toolchains/rust-hardened@sha256:64e8673bad6ae20eea413f1ad5a19f4c048c2e99942afbe87fa27591b227deb6";
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let lease_req = serde_json::to_string(&AttenuateLeaseHttpRequest {
+        parent_lease: None,
+        requested: LeaseSpecDto {
+            lease_id: "l-authz".to_string(),
+            issuer_spiffe_id: "spiffe://ckodex.internal/services/ckodex-gate".to_string(),
+            subject_spiffe_id: agent.to_string(),
+            allowed_pool: "untrusted-sandbox".to_string(),
+            allowed_secret_schemes: vec![],
+            allow_network: false,
+            allowed_mounts: vec!["/workspace".to_string()],
+            issued_at_unix_s: now.saturating_sub(10),
+            expires_at_unix_s: now.saturating_add(3600),
+        },
+        now_unix_s: now,
+    })
+    .unwrap();
+    let raw_lease = gate_http(gate.local_addr(), "/v1/lease/attenuate", &lease_req);
+    let lease_resp: AttenuateLeaseHttpResponse =
+        serde_json::from_str(raw_lease.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let lease = serde_json::to_value(lease_resp.lease.unwrap()).unwrap();
+
+    let policy = serde_json::json!({
+        "allowed_base_images": [base_img],
+        "allow_network": false,
+        "forbid_dagger_in_dagger": true,
+        "forbid_insecure_root_capabilities": true,
+        "allowed_command_prefixes": ["echo"],
+        "denied_command_patterns": ["curl"],
+        "writable_workspace_prefix": "/workspace",
+        "budget": {
+            "max_steps": 10,
+            "max_wall_secs": 1800,
+            "max_checkpoints": 32,
+            "max_branches": 8,
+            "max_output_bytes": 65536,
+            "max_cpu_millicores": 2000,
+            "max_memory_mib": 2048
+        }
+    });
+
+    // Reject invalid session_id with 400
+    let bad_id_body = serde_json::json!({
+        "session_id": "bad/id",
+        "base_image_ref": base_img,
+        "lease": lease,
+        "policy": policy,
+        "now_unix_s": now
+    })
+    .to_string();
+    let (st, _) = plain_http(addr, "POST", "/v1/sessions", &bad_id_body, agent);
+    assert_eq!(st, 400);
+
+    // Register scope so generated traceparent & failed revoke push are exercised
+    let reg_scope = serde_json::json!({
+        "lease_id": "scope-authz-1",
+        "scope_urn": "urn:ckx:scope:authz-1",
+        "subject_spiffe_id": agent,
+        "revocable_by": [secops],
+        "heartbeat_interval_ms": 5000,
+        "deadline_remaining_ms": 60000,
+        "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    })
+    .to_string();
+    let (st, _) = plain_http(
+        gate.local_addr(),
+        "POST",
+        "/v1/scope/register",
+        &reg_scope,
+        agent,
+    );
+    assert_eq!(st, 200);
+
+    let create_body = serde_json::json!({
+        "session_id": "ser-1",
+        "base_image_ref": base_img,
+        "lease": lease,
+        "policy": policy,
+        "now_unix_s": now,
+        "scope_lease_id": "scope-authz-1"
+    })
+    .to_string();
+    let (st, cb) = plain_http(addr, "POST", "/v1/sessions", &create_body, agent);
+    assert_eq!(st, 201, "create={cb}");
+
+    // Two concurrent exec calls must serialize (max_overlap == 1)
+    let step_body = serde_json::json!({
+        "argv": ["echo", "hi"],
+        "working_dir": "/workspace",
+        "now_unix_s": now + 1
+    })
+    .to_string();
+    let sb1 = step_body.clone();
+    let t1 = std::thread::spawn(move || {
+        plain_http(addr, "POST", "/v1/sessions/ser-1/exec", &sb1, agent)
+    });
+    let t2 = std::thread::spawn(move || {
+        plain_http(addr, "POST", "/v1/sessions/ser-1/exec", &step_body, agent)
+    });
+    assert_eq!(t1.join().unwrap().0, 200);
+    assert_eq!(t2.join().unwrap().0, 200);
+    assert_eq!(backend.max_overlap.load(Ordering::SeqCst), 1);
+
+    let tp = backend.saw_nonzero_tp.lock().unwrap().clone().unwrap();
+    assert!(!tp.contains("00000000000000000000000000000000"), "tp={tp}");
+
+    // Non-owner non-secops cannot quarantine -> 403
+    let q_body = serde_json::json!({ "reason": "unauthorized" }).to_string();
+    let (st, _) = plain_http(
+        addr,
+        "POST",
+        "/v1/sessions/ser-1/quarantine",
+        &q_body,
+        other,
+    );
+    assert_eq!(st, 403);
+
+    // Secops can quarantine -> 200, and dead bridge increments gate_bridge_revoke_failures
+    let (st, _) = plain_http(
+        addr,
+        "POST",
+        "/v1/sessions/ser-1/quarantine",
+        &q_body,
+        secops,
+    );
+    assert_eq!(st, 200);
+
+    let (st, health) = plain_http(addr, "GET", "/healthz", "", agent);
+    assert_eq!(st, 200);
+    let hj: serde_json::Value = serde_json::from_str(&health).unwrap();
+    assert!(
+        hj["gate_bridge_revoke_failures"].as_u64().unwrap() >= 1,
+        "health={health}"
+    );
+
+    srv.shutdown();
+    gate.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn uds_broker_rejects_symlink_and_world_writable_parent() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("ckx-uds-sec-{}-{ts}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+
+    // Symlink socket rejected
+    let real_dir = base.join("real");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    let real_sock = real_dir.join("b.sock");
+    let _listener = UnixListener::bind(&real_sock).unwrap();
+    let link_sock = base.join("link.sock");
+    std::os::unix::fs::symlink(&real_sock, &link_sock).unwrap();
+    assert!(ckx_agent_sandbox::UnixAdmissionBrokerClient::connect(&link_sock).is_err());
+
+    // Symlink parent rejected
+    let link_dir = base.join("link-dir");
+    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+    assert!(
+        ckx_agent_sandbox::UnixAdmissionBrokerClient::connect(link_dir.join("b.sock")).is_err()
+    );
+
+    // World-writable parent rejected
+    let ww_dir = base.join("ww");
+    std::fs::create_dir_all(&ww_dir).unwrap();
+    std::fs::set_permissions(&ww_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let ww_sock = ww_dir.join("w.sock");
+    let _ww_listener = UnixListener::bind(&ww_sock).unwrap();
+    assert!(ckx_agent_sandbox::UnixAdmissionBrokerClient::connect(&ww_sock).is_err());
+
+    let _ = std::fs::remove_dir_all(&base);
 }

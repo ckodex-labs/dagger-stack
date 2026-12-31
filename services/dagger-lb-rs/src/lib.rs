@@ -12,7 +12,7 @@ pub mod h2;
 pub mod pool_config;
 pub mod proxy;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use libdagger_domain::{CachePartition, CacheTrustTier, DomainError};
@@ -126,6 +126,7 @@ pub struct RendezvousRouter {
     engines: Vec<EngineNode>,
     endpoints: HashMap<String, String>,
     pins: HashMap<String, (String, EnginePool, u64)>,
+    quarantined_engines: HashSet<String>,
     max_cpu_bps: u32,
     max_mem_bps: u32,
     pin_ttl_secs: u64,
@@ -137,10 +138,33 @@ impl RendezvousRouter {
             engines,
             endpoints: HashMap::new(),
             pins: HashMap::new(),
+            quarantined_engines: HashSet::new(),
             max_cpu_bps,
             max_mem_bps,
             pin_ttl_secs: DEFAULT_PIN_TTL_SECS,
         }
+    }
+
+    pub fn try_new(
+        engines: Vec<EngineNode>,
+        max_cpu_bps: u32,
+        max_mem_bps: u32,
+    ) -> Result<Self, String> {
+        let mut seen = HashSet::new();
+        for node in &engines {
+            if node.engine_id.trim().is_empty() {
+                return Err("engine_id must not be empty".to_string());
+            }
+            if !seen.insert(node.engine_id.clone()) {
+                return Err(format!("duplicate engine_id '{}'", node.engine_id));
+            }
+        }
+        Ok(Self::new(engines, max_cpu_bps, max_mem_bps))
+    }
+
+    #[must_use]
+    pub fn is_quarantined(&self, engine_id: &str) -> bool {
+        self.quarantined_engines.contains(engine_id)
     }
 
     pub fn set_pin_ttl_secs(&mut self, secs: u64) {
@@ -172,6 +196,7 @@ impl RendezvousRouter {
     }
 
     pub fn quarantine_engine(&mut self, engine_id: &str) {
+        self.quarantined_engines.insert(engine_id.to_string());
         if let Some(node) = self.engines.iter_mut().find(|n| n.engine_id == engine_id) {
             node.unhealthy = true;
             node.drain_state = DrainState::Offline;
@@ -180,6 +205,7 @@ impl RendezvousRouter {
     }
 
     pub fn recover_engine(&mut self, engine_id: &str) {
+        self.quarantined_engines.remove(engine_id);
         if let Some(node) = self.engines.iter_mut().find(|n| n.engine_id == engine_id) {
             node.unhealthy = false;
             node.drain_state = DrainState::Active;
@@ -199,25 +225,40 @@ impl RendezvousRouter {
 
     pub fn reconcile_pool_endpoints(&mut self, pool: EnginePool, specs: &[(String, String)]) {
         self.reap_expired_pins(now_unix_s());
-        let mut active_ids: Vec<&str> = Vec::with_capacity(specs.len());
+        let mut active_ids: HashSet<String> = HashSet::with_capacity(specs.len());
         for (id, ep) in specs {
-            active_ids.push(id.as_str());
-            if let Some(node) = self
-                .engines
-                .iter_mut()
-                .find(|n| n.engine_id == *id && n.pool == pool)
-            {
-                node.drain_state = DrainState::Active;
-                node.unhealthy = false;
+            if !active_ids.insert(id.clone()) {
+                eprintln!(
+                    "dagger-lb-rs: ignoring duplicate engine_id '{id}' in reconcile_pool_endpoints"
+                );
+                continue;
+            }
+            if let Some(node) = self.engines.iter_mut().find(|n| n.engine_id == *id) {
+                if node.pool != pool {
+                    eprintln!("dagger-lb-rs: refusing cross-pool engine_id collision for '{id}'");
+                    continue;
+                }
+                if self.quarantined_engines.contains(id) {
+                    node.drain_state = DrainState::Offline;
+                    node.unhealthy = true;
+                } else {
+                    node.drain_state = DrainState::Active;
+                    node.unhealthy = false;
+                }
             } else {
+                let is_q = self.quarantined_engines.contains(id);
                 self.engines.push(EngineNode {
                     engine_id: id.clone(),
                     pool,
-                    drain_state: DrainState::Active,
+                    drain_state: if is_q {
+                        DrainState::Offline
+                    } else {
+                        DrainState::Active
+                    },
                     active_sessions: 0,
                     cpu_utilization_bps: 1000,
                     memory_utilization_bps: 1000,
-                    unhealthy: false,
+                    unhealthy: is_q,
                 });
             }
             self.endpoints.insert(id.clone(), ep.clone());
@@ -227,9 +268,11 @@ impl RendezvousRouter {
             .engines
             .iter()
             .enumerate()
-            .filter(|(_, n)| n.pool == pool && !active_ids.contains(&n.engine_id.as_str()))
+            .filter(|(_, n)| n.pool == pool && !active_ids.contains(&n.engine_id))
             .map(|(idx, n)| {
-                let state = if self.remaining_pins(&n.engine_id) > 0 {
+                let state = if self.quarantined_engines.contains(&n.engine_id) {
+                    DrainState::Offline
+                } else if self.remaining_pins(&n.engine_id) > 0 {
                     DrainState::Draining
                 } else {
                     DrainState::Offline
@@ -246,7 +289,11 @@ impl RendezvousRouter {
         let active = self
             .engines
             .iter()
-            .filter(|n| n.drain_state == DrainState::Active && !n.unhealthy)
+            .filter(|n| {
+                n.drain_state == DrainState::Active
+                    && !n.unhealthy
+                    && !self.quarantined_engines.contains(&n.engine_id)
+            })
             .count();
         let protected_rw_active = self
             .engines
@@ -255,6 +302,7 @@ impl RendezvousRouter {
                 n.pool == EnginePool::ProtectedRw
                     && n.drain_state == DrainState::Active
                     && !n.unhealthy
+                    && !self.quarantined_engines.contains(&n.engine_id)
             })
             .count();
         let isolated_pr_ro_active = self
@@ -264,6 +312,7 @@ impl RendezvousRouter {
                 n.pool == EnginePool::IsolatedPrRo
                     && n.drain_state == DrainState::Active
                     && !n.unhealthy
+                    && !self.quarantined_engines.contains(&n.engine_id)
             })
             .count();
         let draining = self
@@ -272,11 +321,12 @@ impl RendezvousRouter {
             .filter(|n| n.drain_state == DrainState::Draining)
             .count();
         format!(
-            "{{\"status\":\"ok\",\"active_engines\":{},\"protected_rw_active\":{},\"isolated_pr_ro_active\":{},\"draining_engines\":{},\"pinned_sessions\":{}}}",
+            "{{\"status\":\"ok\",\"active_engines\":{},\"protected_rw_active\":{},\"isolated_pr_ro_active\":{},\"draining_engines\":{},\"quarantined_engines\":{},\"pinned_sessions\":{}}}",
             active,
             protected_rw_active,
             isolated_pr_ro_active,
             draining,
+            self.quarantined_engines.len(),
             self.pins.len()
         )
     }
@@ -325,6 +375,7 @@ impl SessionRouterPort for RendezvousRouter {
                 n.engine_id == pinned_id_clone
                     && n.drain_state != DrainState::Offline
                     && !n.unhealthy
+                    && !self.quarantined_engines.contains(&n.engine_id)
             }) {
                 *last_seen = now;
                 return Ok(RouteDecision {
@@ -341,7 +392,10 @@ impl SessionRouterPort for RendezvousRouter {
             .engines
             .iter()
             .filter(|n| {
-                n.pool == target_pool && n.drain_state == DrainState::Active && !n.unhealthy
+                n.pool == target_pool
+                    && n.drain_state == DrainState::Active
+                    && !n.unhealthy
+                    && !self.quarantined_engines.contains(&n.engine_id)
             })
             .collect();
         if candidates.is_empty() {

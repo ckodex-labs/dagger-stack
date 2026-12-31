@@ -203,10 +203,21 @@ mod tests {
                 "formats": ["spdx-2.3", "cyclonedx-1.7"],
                 "components": [{"purl": "pkg:cargo/libdagger-domain@0.1.0", "licenses": [{"id": "Apache-2.0"}]}]
             },
-            "dagger_lock": {"references": [{"name": "rust-hardened", "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}]},
+            "dagger_lock": {"references": [{"name": "rust-hardened", "digest": "sha256:64e8673bad6ae20eea413f1ad5a19f4c048c2e99942afbe87fa27591b227deb6"}]},
             "anti_violations": []
         }"#;
         assert!(eng.evaluate_supply_chain(good_sc).unwrap().is_empty());
+
+        let zero_digest_sc = good_sc.replace(
+            "sha256:64e8673bad6ae20eea413f1ad5a19f4c048c2e99942afbe87fa27591b227deb6",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        );
+        assert!(
+            eng.evaluate_supply_chain(&zero_digest_sc)
+                .unwrap()
+                .iter()
+                .any(|m| m.contains("UNPINNED_ARTIFACT"))
+        );
 
         let outdated_cdx = good_sc.replace("cyclonedx-1.7", "cyclonedx-1.5");
         let sc_denies = eng.evaluate_supply_chain(&outdated_cdx).unwrap();
@@ -228,10 +239,20 @@ mod tests {
                 "child_budget_steps": 4,
                 "parent_budget_wall_ms_remaining": 10000,
                 "child_budget_wall_ms": 5000,
-                "parent_phase": "serving"
+                "parent_phase": "serving",
+                "parent_cancelled": false
             }
         }"#;
         assert!(eng.evaluate_leased_scope(good_scope).unwrap().is_empty());
+
+        let missing_cancelled =
+            good_scope.replace(",\n                \"parent_cancelled\": false", "");
+        assert!(
+            eng.evaluate_leased_scope(&missing_cancelled)
+                .unwrap()
+                .iter()
+                .any(|m| m.contains("parent_cancelled"))
+        );
 
         let bad_scope = r#"{
             "derive": {

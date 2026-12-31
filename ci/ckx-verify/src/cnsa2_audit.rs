@@ -6,28 +6,32 @@ use std::path::Path;
 use regex::Regex;
 
 use crate::{
-    RUST_WORKSPACES, rel_posix, run_cmd_checked, strip_rust_cfg_test_blocks, strip_zig_test_blocks,
-    walk_files,
+    RUST_WORKSPACES, SKIP_DIRS, rel_posix, run_cmd_checked, strip_rust_cfg_test_blocks,
+    strip_zig_test_blocks, walk_files,
 };
 
-const BANNED_ACTIVE_CRATES: &[&str] = &[
+/// Canonical banned crate list synchronized with repository `deny.toml`.
+pub const DENY_BANNED_CRATES: &[&str] = &[
+    "ed25519",
     "ed25519-dalek",
     "curve25519-dalek",
     "x25519-dalek",
     "p256",
+    "chacha20",
+    "chacha20poly1305",
+    "poly1305",
     "x-wing",
     "ring",
     "libseccomp-sys",
+    "chrono",
+    "chrono-tz",
+    "time-tz",
+    "temporal",
 ];
 
-const LOCKFILE_HARD_BAN: &[&str] = &[
-    "ed25519-dalek",
-    "curve25519-dalek",
-    "x25519-dalek",
-    "p256",
-    "x-wing",
-    "libseccomp-sys",
-];
+/// Crates listed in `DENY_BANNED_CRATES` that may exist strictly as inactive optional entries
+/// in `Cargo.lock` (never active in `cargo tree --all-features --edges all --target all`).
+pub const INACTIVE_OPTIONAL_LOCKFILE_CRATES: &[&str] = &["ring"];
 
 const GO_BANNED_PATTERNS: &[&str] = &[
     "crypto/ed25519",
@@ -38,21 +42,36 @@ const GO_BANNED_PATTERNS: &[&str] = &[
     "tls.x25519",
     "tls.curvep256",
     "tls.x25519mlkem768",
+    "mlkem768",
+    "ml-dsa-65",
+    "chacha20",
 ];
 
 const POLYGLOT_BANNED_PATTERNS: &[&str] = &[
-    "PROTOCOL_TLSv1_2",
-    "TLSVersion.TLSv1_2",
-    "SslProtocols.Tls12",
-    "TLSv1.2",
-    "Tls12",
+    "protocol_tlsv1_2",
+    "tlsversion.tlsv1_2",
+    "sslprotocols.tls12",
+    "tlsv1.2",
+    "tls1.2",
+    "tls12",
     "ed25519",
+    "p-256",
     "secp256r1",
     "prime256v1",
-    "nistP256",
+    "nistp256",
     "x25519",
-    "ES256",
-    "EdDSA",
+    "x25519mlkem768",
+    "secp256r1mlkem768",
+    "mlkem768",
+    "ml-dsa-65",
+    "chacha20",
+    "es256",
+    "eddsa",
+];
+
+const POLYGLOT_NEG_TEST_ALLOWLIST: &[&str] = &[
+    "sdks/wasm-browser/web/test_wasm_browser.mjs",
+    "sdks/python-cffi/test_universal_cabi.py",
 ];
 
 const ACTIVE_PRIMITIVE_BANS: &[&str] = &[
@@ -62,16 +81,21 @@ const ACTIVE_PRIMITIVE_BANS: &[&str] = &[
     "tls1_2_version",
     "namedgroup::x25519",
     "namedgroup::secp256r1",
+    "namedgroup::mlkem768",
     "kx_group::x25519",
     "kx_group::secp256r1",
+    "kx_group::mlkem768",
     "kx_group::x25519mlkem768",
     "x25519mlkem768",
     "secp256r1mlkem768",
     "tls13_aes_128_gcm_sha256",
     "tls13_chacha20_poly1305_sha256",
+    "chacha20poly1305",
+    "std.crypto.aead.chacha_poly",
     "ed25519_dalek",
     "x25519_dalek",
     "curve25519_dalek",
+    "ml_dsa_65",
     "p256::",
     "std.crypto.sign.ed25519",
     "std.crypto.dh.x25519",
@@ -84,56 +108,29 @@ const ACTIVE_PRIMITIVE_BANS: &[&str] = &[
     "evp_pkey_x25519",
 ];
 
-const SKIP_DIRS: &[&str] = &[
-    "target",
-    "target-cabi",
-    "target-cabi-fips",
-    "target-wasm",
-    ".win-target",
-    ".build",
-    "bin",
-    "obj",
-    ".zig-cache",
-    "zig-out",
-    "zig-out-fips",
-    "__pycache__",
-    "node_modules",
-    ".git",
-];
-
-fn audit_rust_graphs(root: &Path) -> Result<usize, String> {
-    let standalone = std::env::var("AIRGAP_STANDALONE").as_deref() == Ok("1")
-        || !root
-            .join("../ckodex-libcontainer/crates/ckx-container/Cargo.toml")
-            .is_file();
+pub fn audit_rust_graphs(root: &Path) -> Result<usize, String> {
     let mut audited = 0usize;
+    let offline = crate::cargo_offline_enabled();
     for ws in RUST_WORKSPACES {
-        if standalone && *ws == "runtime/rust" {
-            println!(
-                "CNSA 2.0 AUDIT NOTE: skipping {ws} (standalone mode; sibling ../ckodex-libcontainer absent)"
-            );
-            continue;
-        }
         let ws_dir = root.join(ws);
-        let out = run_cmd_checked(
-            "cargo",
-            &[
-                "tree",
-                "--offline",
-                "--locked",
-                "--edges",
-                "normal",
-                "--target",
-                "all",
-                "--prefix",
-                "none",
-            ],
-            &ws_dir,
-            &[],
-        )?;
+        let mut args = vec!["tree"];
+        if offline {
+            args.push("--offline");
+        }
+        args.extend([
+            "--locked",
+            "--all-features",
+            "--edges",
+            "all",
+            "--target",
+            "all",
+            "--prefix",
+            "none",
+        ]);
+        let out = run_cmd_checked("cargo", &args, &ws_dir, &[])?;
         for line in out.lines() {
             let pkg = line.trim().split(' ').next().unwrap_or("");
-            if BANNED_ACTIVE_CRATES.contains(&pkg) {
+            if DENY_BANNED_CRATES.contains(&pkg) {
                 return Err(format!("banned active crate '{pkg}' in cargo tree of {ws}"));
             }
         }
@@ -145,34 +142,24 @@ fn audit_rust_graphs(root: &Path) -> Result<usize, String> {
 fn audit_cargo_lockfiles(root: &Path) -> Result<usize, String> {
     let re = Regex::new(r#"name = "([^"]+)""#).map_err(|e| format!("lock regex: {e}"))?;
     let mut files = Vec::new();
-    walk_files(
-        root,
-        &[
-            "target",
-            "target-cabi",
-            "target-wasm",
-            ".win-target",
-            ".build",
-            "third_party",
-            ".git",
-        ],
-        &mut files,
-    )?;
+    walk_files(root, SKIP_DIRS, &mut files)?;
     let mut count = 0usize;
     for path in files {
+        let rel = rel_posix(root, &path);
+        if rel.starts_with("third_party/") {
+            continue;
+        }
         if path.file_name().and_then(|n| n.to_str()) != Some("Cargo.lock") {
             continue;
         }
         count += 1;
-        let text = fs::read_to_string(&path)
-            .map_err(|e| format!("read '{}': {e}", rel_posix(root, &path)))?;
+        let text = fs::read_to_string(&path).map_err(|e| format!("read '{rel}': {e}"))?;
         for cap in re.captures_iter(&text) {
             let name = cap.get(1).map_or("", |m| m.as_str());
-            if LOCKFILE_HARD_BAN.contains(&name) {
-                return Err(format!(
-                    "hard-banned crate '{name}' present in {}",
-                    rel_posix(root, &path)
-                ));
+            if DENY_BANNED_CRATES.contains(&name)
+                && !INACTIVE_OPTIONAL_LOCKFILE_CRATES.contains(&name)
+            {
+                return Err(format!("hard-banned crate '{name}' present in {rel}"));
             }
         }
     }
@@ -183,6 +170,8 @@ fn audit_go_sources(root: &Path) -> Result<usize, String> {
     let mut go_files = Vec::new();
     walk_files(&root.join("sdks/go-purego"), SKIP_DIRS, &mut go_files)?;
     walk_files(&root.join("ci/modules"), SKIP_DIRS, &mut go_files)?;
+    walk_files(&root.join("ci/qualify"), SKIP_DIRS, &mut go_files)?;
+    walk_files(&root.join("ci/bench"), SKIP_DIRS, &mut go_files)?;
     let mut ci_count = 0usize;
     for gf in go_files {
         if gf.extension().and_then(|e| e.to_str()) != Some("go") {
@@ -252,27 +241,27 @@ fn audit_polyglot_active_sources(root: &Path) -> Result<usize, String> {
             if rel.split('/').any(|p| p == "Tests" || p == "tests") {
                 continue;
             }
+            if POLYGLOT_NEG_TEST_ALLOWLIST.contains(&rel.as_str()) {
+                continue;
+            }
             let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
             if !matches!(ext, "swift" | "cs" | "py" | "mjs") {
                 continue;
             }
-            let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name.starts_with("test_") || name.ends_with("_test.py") {
-                continue;
-            }
             checked += 1;
             let raw = fs::read_to_string(&src).map_err(|e| format!("read '{rel}': {e}"))?;
+            let is_cockpit = rel == "sdks/wasm-browser/web/cockpit.mjs";
             let mut in_tls12_preset = false;
             let mut preset_depth: i32 = 0;
-            let active: String = raw
+            let active_low: String = raw
                 .lines()
                 .filter(|line| {
                     let t = line.trim_start();
                     if t.starts_with('#') || t.starts_with("//") {
                         return false;
                     }
-                    if name == "cockpit.mjs" {
-                        if !in_tls12_preset && t.starts_with("\"crypto-tls12\": {") {
+                    if is_cockpit {
+                        if !in_tls12_preset && t == "\"crypto-tls12\": {" {
                             in_tls12_preset = true;
                             preset_depth = 1;
                             return false;
@@ -294,9 +283,10 @@ fn audit_polyglot_active_sources(root: &Path) -> Result<usize, String> {
                     true
                 })
                 .collect::<Vec<_>>()
-                .join("\n");
+                .join("\n")
+                .to_ascii_lowercase();
             for pat in POLYGLOT_BANNED_PATTERNS {
-                if active.contains(pat) {
+                if active_low.contains(pat) {
                     return Err(format!("banned active polyglot primitive '{pat}' in {rel}"));
                 }
             }
@@ -328,6 +318,9 @@ mod tests {
             "const k = std.crypto.sign.Ed25519.keyPair();",
             "tls.CurveP256",
             "tls.X25519",
+            "let _ = kx_group::MLKEM768;",
+            "let _ = X25519MLKEM768;",
+            "use chacha20poly1305::ChaCha20Poly1305;",
         ] {
             let low = sample.to_ascii_lowercase();
             let hit = ACTIVE_PRIMITIVE_BANS
@@ -335,6 +328,20 @@ mod tests {
                 .chain(GO_BANNED_PATTERNS.iter())
                 .any(|p| low.contains(p));
             assert!(hit, "expected banned pattern match for '{sample}'");
+        }
+        for poly in [
+            "curve = 'P-256'",
+            "kem = 'MLKEM768'",
+            "sig = 'ML-DSA-65'",
+            "cipher = 'ChaCha20'",
+            "kex = 'x25519mlkem768'",
+            "proto = 'tlsv1.2'",
+        ] {
+            let low = poly.to_ascii_lowercase();
+            assert!(
+                POLYGLOT_BANNED_PATTERNS.iter().any(|p| low.contains(p)),
+                "expected polyglot banned pattern match for '{poly}'"
+            );
         }
     }
 }

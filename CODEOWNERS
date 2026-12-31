@@ -24,8 +24,13 @@
 
 # Root governance & CI files
 /.github/                  @MChorfa
+/.gitignore                @MChorfa
+/.gitleaksignore           @MChorfa
+/README.md                 @MChorfa
 /Makefile                  @MChorfa
 /RELEASE_VERSION           @MChorfa
+/rust-toolchain.toml       @MChorfa
+/keys/                     @MChorfa
 /LICENSE                   @MChorfa
 /NOTICE                    @MChorfa
 /SECURITY.md               @MChorfa

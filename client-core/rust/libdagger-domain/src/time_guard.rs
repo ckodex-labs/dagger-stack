@@ -241,7 +241,10 @@ impl ReplayCache {
 
     #[must_use]
     pub fn len(&self) -> usize {
-        self.seen.lock().map(|m| m.len()).unwrap_or(0)
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     #[must_use]

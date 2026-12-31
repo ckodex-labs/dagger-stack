@@ -3,11 +3,79 @@
 //! C11 ABI session/security primitives (`libdagger_zig`).
 const std = @import("std");
 const c = std.c;
+const build_options = @import("build_options");
 
 /// Canonical upstream-parity Zig SDK (builders, Dagger 1.0 schema bindings,
 /// module runtime, secrets URI validator, and querybuilder — never duplicated here).
-pub const sdk = @import("dagger_sdk");
+pub const sdk = @import("sdk_core.zig");
 pub const resilience = @import("resilience.zig");
+pub const gen = @import("gen.zig");
+
+pub const EXPECTED_ABI_VERSION: u32 = (1 << 16) | (2 << 8);
+
+/// Typed error set returned by the thin Zig SDK over the C11 ABI.
+pub const DaggerError = error{
+    DaggerAbiMismatch,
+    DaggerInitFailed,
+    DaggerFipsUnavailable,
+    DaggerCancelTokenFailed,
+    DaggerClientOpenFailed,
+    DaggerSecretFailed,
+    DaggerExecuteFailed,
+    DaggerVerifyFailed,
+    DaggerScopeBootFailed,
+    DaggerScopeDeriveFailed,
+    DaggerScopeCancelFailed,
+    DaggerScopeHeartbeatFailed,
+    DaggerScopeStatusFailed,
+    DaggerScopeObservabilityFailed,
+    DaggerScopedExecuteFailed,
+    DaggerScopeShutdownFailed,
+};
+
+threadlocal var last_error_buf: [512]u8 = undefined;
+threadlocal var last_error_len: usize = 0;
+
+fn recordLastError(err: ?*const dagger_error_t) void {
+    const raw_msg = errorMessage(err);
+    const n = @min(raw_msg.len, last_error_buf.len);
+    @memcpy(last_error_buf[0..n], raw_msg[0..n]);
+    last_error_len = n;
+}
+
+/// Returns the human-readable error message from a C ABI `dagger_error_t*`.
+pub fn errorMessage(err: ?*const dagger_error_t) []const u8 {
+    if (err) |e| {
+        return std.mem.span(dagger_error_message(e));
+    }
+    return "unknown dagger error";
+}
+
+/// Returns the most recent C ABI error message recorded on the calling thread.
+pub fn lastErrorMessage() []const u8 {
+    return last_error_buf[0..last_error_len];
+}
+
+/// Options for opening a [`CabiSession`] with TLS/CA/SPIFFE/OIDC configuration.
+pub const OpenOptions = struct {
+    engine_uri: [*:0]const u8,
+    spiffe_socket_path: ?[*:0]const u8 = null,
+    ca_pem_path: ?[*:0]const u8 = null,
+    oidc_jwks_path: ?[*:0]const u8 = null,
+    allow_private_network_issuer: bool = false,
+};
+
+/// RAII handle wrapping a scrubbed in-memory Dagger secret (`dagger_handle_release` on `deinit`).
+pub const SecretHandle = struct {
+    raw: ?*dagger_handle_t,
+
+    pub fn deinit(self: *SecretHandle) void {
+        if (self.raw) |r| {
+            dagger_handle_release(r);
+            self.raw = null;
+        }
+    }
+};
 
 /// Explicitly zeroizes a caller-owned secret plaintext buffer.
 pub fn zeroizeSecret(buf: []u8) void {
@@ -84,6 +152,12 @@ pub const dagger_verify_options_t = extern struct {
     require_offline: bool,
 };
 
+pub const dagger_event_t = extern struct {
+    request_id: u64,
+    status: c_int,
+    payload: dagger_bytes_t,
+};
+
 pub const dagger_scope_options_t = extern struct {
     struct_size: usize,
     flags: u64,
@@ -158,8 +232,11 @@ extern "c" fn dagger_fips_status(info_out: *dagger_fips_info_t, err_out: *?*dagg
 extern "c" fn dagger_client_open(opts: *const dagger_client_options_t, client_out: *?*dagger_client_t, err_out: *?*dagger_error_t) c_int;
 extern "c" fn dagger_client_close(client: ?*dagger_client_t) void;
 extern "c" fn dagger_client_poll_fd(client: ?*const dagger_client_t) c_int;
+extern "c" fn dagger_client_wait_handle(client: ?*const dagger_client_t) ?*anyopaque;
+extern "c" fn dagger_client_drain_events(client: *dagger_client_t, events_out: [*]dagger_event_t, max_events: usize, count_out: *usize, err_out: *?*dagger_error_t) c_int;
 extern "c" fn dagger_client_set_secret(client: *dagger_client_t, opts: *const dagger_secret_options_t, handle_out: *?*dagger_handle_t, err_out: *?*dagger_error_t) c_int;
 extern "c" fn dagger_execute_graphql(client: *dagger_client_t, query: [*]const u8, len: usize, cancel: ?*const dagger_cancel_token_t, resp_out: *dagger_bytes_t, err_out: *?*dagger_error_t) c_int;
+extern "c" fn dagger_eval_submit(client: *dagger_client_t, query: [*]const u8, len: usize, cancel: ?*const dagger_cancel_token_t, request_id_out: *u64, err_out: *?*dagger_error_t) c_int;
 extern "c" fn dagger_cancel_token_new(tok_out: *?*dagger_cancel_token_t, err_out: *?*dagger_error_t) c_int;
 extern "c" fn dagger_cancel_token_cancel(tok: ?*dagger_cancel_token_t) void;
 extern "c" fn dagger_cancel_token_free(tok: ?*dagger_cancel_token_t) void;
@@ -175,43 +252,80 @@ extern "c" fn dagger_scope_shutdown(scope: *dagger_scope_t, opts: *const dagger_
 extern "c" fn dagger_scope_free(scope: ?*dagger_scope_t) void;
 extern "c" fn dagger_handle_release(handle: ?*dagger_handle_t) void;
 extern "c" fn dagger_bytes_free(bytes: *dagger_bytes_t) void;
+extern "c" fn dagger_error_message(err: ?*const dagger_error_t) [*:0]const u8;
 extern "c" fn dagger_error_free(err: ?*dagger_error_t) void;
 
-pub fn initRuntime(profile: CryptoProfile) !void {
+comptime {
+    if (@sizeOf(usize) == 8) {
+        if (@sizeOf(dagger_bytes_t) != 16) @compileError("dagger_bytes_t size != 16");
+        if (@sizeOf(dagger_fips_info_t) != 24) @compileError("dagger_fips_info_t size != 24");
+        if (@sizeOf(dagger_init_options_t) != 32) @compileError("dagger_init_options_t size != 32");
+        if (@sizeOf(dagger_client_options_t) != 56) @compileError("dagger_client_options_t size != 56");
+        if (@sizeOf(dagger_secret_options_t) != 48) @compileError("dagger_secret_options_t size != 48");
+        if (@sizeOf(dagger_verify_options_t) != 48) @compileError("dagger_verify_options_t size != 48");
+        if (@sizeOf(dagger_event_t) != 32) @compileError("dagger_event_t size != 32");
+        if (@sizeOf(dagger_scope_options_t) != 120) @compileError("dagger_scope_options_t size != 120");
+        if (@sizeOf(dagger_scope_derive_options_t) != 88) @compileError("dagger_scope_derive_options_t size != 88");
+        if (@sizeOf(dagger_scope_shutdown_options_t) != 64) @compileError("dagger_scope_shutdown_options_t size != 64");
+        if (@sizeOf(dagger_scope_status_t) != 56) @compileError("dagger_scope_status_t size != 56");
+    }
+}
+
+/// Verifies the linked C11 ABI library version matches `EXPECTED_ABI_VERSION`.
+pub fn checkAbiVersion() DaggerError!void {
+    if (dagger_abi_version() != EXPECTED_ABI_VERSION) {
+        return error.DaggerAbiMismatch;
+    }
+}
+
+pub fn initRuntime(profile: CryptoProfile) DaggerError!void {
     return initRuntimeWithFips(profile, true);
 }
 
-pub fn initRuntimeWithFips(profile: CryptoProfile, require_fips_post: bool) !void {
+pub fn initRuntimeWithFips(profile: CryptoProfile, require_fips_post: bool) DaggerError!void {
+    try checkAbiVersion();
     var err: ?*dagger_error_t = null;
     defer dagger_error_free(err);
     const opts: dagger_init_options_t = .{
         .struct_size = @sizeOf(dagger_init_options_t),
         .flags = 0,
-        .crypto_profile = @backingInt(profile),
+        .crypto_profile = switch (profile) {
+            .cnsa2_strict => 1,
+            .cnsa2_transitional_x509 => 2,
+        },
         .require_fips_post = require_fips_post,
         .simulate_post_failure = false,
         .trusted_root_path = null,
     };
-    if (dagger_init(&opts, &err) != DAGGER_OK) return error.DaggerInitFailed;
+    if (dagger_init(&opts, &err) != DAGGER_OK) {
+        recordLastError(err);
+        return error.DaggerInitFailed;
+    }
 }
 
-pub fn fipsStatus() !dagger_fips_info_t {
+pub fn fipsStatus() DaggerError!dagger_fips_info_t {
     var info: dagger_fips_info_t = undefined;
     var err: ?*dagger_error_t = null;
     defer dagger_error_free(err);
-    if (dagger_fips_status(&info, &err) != DAGGER_OK) return error.DaggerFipsUnavailable;
+    if (dagger_fips_status(&info, &err) != DAGGER_OK) {
+        recordLastError(err);
+        return error.DaggerFipsUnavailable;
+    }
     return info;
 }
 
 pub const CancelToken = struct {
     raw: ?*dagger_cancel_token_t,
 
-    pub fn init() !CancelToken {
+    pub fn init() DaggerError!CancelToken {
         var tok: ?*dagger_cancel_token_t = null;
         var err: ?*dagger_error_t = null;
         defer dagger_error_free(err);
-        if (dagger_cancel_token_new(&tok, &err) != DAGGER_OK) return error.DaggerCancelTokenFailed;
-        return .{ .raw = tok.? };
+        if (dagger_cancel_token_new(&tok, &err) != DAGGER_OK) {
+            recordLastError(err);
+            return error.DaggerCancelTokenFailed;
+        }
+        return .{ .raw = tok orelse return error.DaggerCancelTokenFailed };
     }
 
     pub fn cancel(self: *const CancelToken) void {
@@ -226,26 +340,64 @@ pub const CancelToken = struct {
     }
 };
 
+pub const OwnedEvent = struct {
+    request_id: u64,
+    status: c_int,
+    payload: []const u8,
+    raw_payload: dagger_bytes_t,
+
+    pub fn deinit(self: *OwnedEvent) void {
+        dagger_bytes_free(&self.raw_payload);
+        self.raw_payload = .{ .data = null, .len = 0 };
+        self.payload = &.{};
+    }
+};
+
+pub const OwnedEventBatch = struct {
+    items: []OwnedEvent,
+    backing: []OwnedEvent,
+    allocator: std.mem.Allocator,
+
+    pub fn deinit(self: *OwnedEventBatch) void {
+        for (self.items) |*ev| {
+            ev.deinit();
+        }
+        if (self.backing.len > 0) {
+            self.allocator.free(self.backing);
+        }
+        self.items = &.{};
+        self.backing = &.{};
+    }
+};
+
 /// Thin Zone Z3 session bridge delegating transport, FIPS, secret validation,
 /// and provenance verification to Zone Z2 `libdagger_zig` over the C11 ABI.
 pub const CabiSession = struct {
     raw: ?*dagger_client_t,
 
-    pub fn open(engine_uri: [*:0]const u8) !CabiSession {
+    pub fn open(engine_uri: [*:0]const u8) DaggerError!CabiSession {
+        return openWithOptions(.{ .engine_uri = engine_uri });
+    }
+
+    pub fn openWithOptions(opts: OpenOptions) DaggerError!CabiSession {
+        try checkAbiVersion();
         var cli: ?*dagger_client_t = null;
         var err: ?*dagger_error_t = null;
         defer dagger_error_free(err);
         const copts: dagger_client_options_t = .{
             .struct_size = @sizeOf(dagger_client_options_t),
             .flags = 0,
-            .engine_uri = engine_uri,
-            .spiffe_socket_path = null,
-            .ca_pem_path = null,
-            .oidc_jwks_path = null,
-            .allow_private_network_issuer = false,
+            .engine_uri = opts.engine_uri,
+            .spiffe_socket_path = opts.spiffe_socket_path,
+            .ca_pem_path = opts.ca_pem_path,
+            .oidc_jwks_path = opts.oidc_jwks_path,
+            .allow_private_network_issuer = opts.allow_private_network_issuer,
         };
-        if (dagger_client_open(&copts, &cli, &err) != DAGGER_OK) return error.DaggerClientOpenFailed;
-        return .{ .raw = cli.? };
+        if (dagger_client_open(&copts, &cli, &err) != DAGGER_OK) {
+            recordLastError(err);
+            return error.DaggerClientOpenFailed;
+        }
+        return .{ .raw = cli orelse return error.DaggerClientOpenFailed };
     }
 
     pub fn deinit(self: *CabiSession) void {
@@ -259,7 +411,83 @@ pub const CabiSession = struct {
         return dagger_client_poll_fd(self.raw);
     }
 
-    pub fn setSecret(self: *const CabiSession, provider_uri: [*:0]const u8, cache_key: ?[*:0]const u8, plaintext: []const u8) !*dagger_handle_t {
+    pub fn waitHandle(self: *const CabiSession) ?*anyopaque {
+        return dagger_client_wait_handle(self.raw);
+    }
+
+    pub fn drainEvents(self: *const CabiSession, allocator: std.mem.Allocator, max_events: usize) !OwnedEventBatch {
+        const raw = self.raw orelse return error.DaggerExecuteFailed;
+        if (max_events == 0) {
+            return .{ .items = &.{}, .backing = &.{}, .allocator = allocator };
+        }
+        const raw_events = try allocator.alloc(dagger_event_t, max_events);
+        defer allocator.free(raw_events);
+
+        const backing = try allocator.alloc(OwnedEvent, max_events);
+        errdefer allocator.free(backing);
+
+        var count: usize = 0;
+        var err: ?*dagger_error_t = null;
+        defer dagger_error_free(err);
+        const rc = dagger_client_drain_events(raw, raw_events.ptr, raw_events.len, &count, &err);
+        const drained = @min(count, max_events);
+        if (rc != DAGGER_OK or count > max_events) {
+            var j: usize = 0;
+            while (j < drained) : (j += 1) {
+                dagger_bytes_free(&raw_events[j].payload);
+                raw_events[j].payload = .{ .data = null, .len = 0 };
+            }
+            recordLastError(err);
+            return error.DaggerExecuteFailed;
+        }
+
+        var i: usize = 0;
+        while (i < drained) : (i += 1) {
+            const raw_payload = raw_events[i].payload;
+            raw_events[i].payload = .{ .data = null, .len = 0 };
+            const payload: []const u8 = if (raw_payload.data) |d|
+                d[0..raw_payload.len]
+            else
+                &.{};
+            backing[i] = .{
+                .request_id = raw_events[i].request_id,
+                .status = raw_events[i].status,
+                .payload = payload,
+                .raw_payload = raw_payload,
+            };
+        }
+        return .{
+            .items = backing[0..drained],
+            .backing = backing,
+            .allocator = allocator,
+        };
+    }
+
+    pub fn evalSubmit(self: *const CabiSession, query: []const u8, cancel_tok: ?CancelToken) DaggerError!u64 {
+        const raw = self.raw orelse return error.DaggerExecuteFailed;
+        const cancel_raw: ?*const dagger_cancel_token_t = if (cancel_tok) |t|
+            t.raw orelse return error.DaggerCancelTokenFailed
+        else
+            null;
+        var request_id: u64 = 0;
+        var err: ?*dagger_error_t = null;
+        defer dagger_error_free(err);
+        const rc = dagger_eval_submit(
+            raw,
+            query.ptr,
+            query.len,
+            cancel_raw,
+            &request_id,
+            &err,
+        );
+        if (rc != DAGGER_OK) {
+            recordLastError(err);
+            return error.DaggerExecuteFailed;
+        }
+        return request_id;
+    }
+
+    pub fn setSecret(self: *const CabiSession, provider_uri: [*:0]const u8, cache_key: ?[*:0]const u8, plaintext: []const u8) DaggerError!SecretHandle {
         const raw = self.raw orelse return error.DaggerSecretFailed;
         var h: ?*dagger_handle_t = null;
         var err: ?*dagger_error_t = null;
@@ -272,12 +500,20 @@ pub const CabiSession = struct {
             .plaintext = if (plaintext.len == 0) null else plaintext.ptr,
             .plaintext_len = plaintext.len,
         };
-        if (dagger_client_set_secret(raw, &sopts, &h, &err) != DAGGER_OK) return error.DaggerSecretFailed;
-        return h.?;
+        if (dagger_client_set_secret(raw, &sopts, &h, &err) != DAGGER_OK) {
+            if (h) |leaked| dagger_handle_release(leaked);
+            recordLastError(err);
+            return error.DaggerSecretFailed;
+        }
+        return .{ .raw = h orelse return error.DaggerSecretFailed };
     }
 
     pub fn executeGraphql(self: *const CabiSession, allocator: std.mem.Allocator, query: []const u8, cancel_tok: ?CancelToken) ![]u8 {
         const raw = self.raw orelse return error.DaggerExecuteFailed;
+        const cancel_raw: ?*const dagger_cancel_token_t = if (cancel_tok) |t|
+            t.raw orelse return error.DaggerCancelTokenFailed
+        else
+            null;
         var bytes: dagger_bytes_t = .{ .data = null, .len = 0 };
         var err: ?*dagger_error_t = null;
         defer dagger_error_free(err);
@@ -285,11 +521,14 @@ pub const CabiSession = struct {
             raw,
             query.ptr,
             query.len,
-            if (cancel_tok) |t| t.raw else null,
+            cancel_raw,
             &bytes,
             &err,
         );
-        if (rc != DAGGER_OK) return error.DaggerExecuteFailed;
+        if (rc != DAGGER_OK) {
+            recordLastError(err);
+            return error.DaggerExecuteFailed;
+        }
         defer dagger_bytes_free(&bytes);
         return if (bytes.data) |d| try allocator.dupe(u8, d[0..bytes.len]) else try allocator.dupe(u8, "");
     }
@@ -300,7 +539,7 @@ pub const CabiSession = struct {
         return self.executeGraphql(allocator, query, cancel_tok);
     }
 
-    pub fn verifyArtifact(self: *const CabiSession, digest_ref: [*:0]const u8, bundle_path: [*:0]const u8, root_path: [*:0]const u8) !void {
+    pub fn verifyArtifact(self: *const CabiSession, digest_ref: [*:0]const u8, bundle_path: [*:0]const u8, root_path: [*:0]const u8) DaggerError!void {
         const raw = self.raw orelse return error.DaggerVerifyFailed;
         var err: ?*dagger_error_t = null;
         defer dagger_error_free(err);
@@ -312,7 +551,10 @@ pub const CabiSession = struct {
             .trusted_root_path = root_path,
             .require_offline = true,
         };
-        if (dagger_verify_artifact(raw, &vopts, &err) != DAGGER_OK) return error.DaggerVerifyFailed;
+        if (dagger_verify_artifact(raw, &vopts, &err) != DAGGER_OK) {
+            recordLastError(err);
+            return error.DaggerVerifyFailed;
+        }
     }
 
     pub fn executeGraphqlScoped(
@@ -329,7 +571,10 @@ pub const CabiSession = struct {
         defer dagger_error_free(err);
         defer dagger_bytes_free(&rcpt);
         const rc = dagger_execute_graphql_scoped(raw, scope_raw, query.ptr, query.len, &resp, &rcpt, &err);
-        if (rc != DAGGER_OK) return error.DaggerScopedExecuteFailed;
+        if (rc != DAGGER_OK) {
+            recordLastError(err);
+            return error.DaggerScopedExecuteFailed;
+        }
         defer dagger_bytes_free(&resp);
         return if (resp.data) |d| try allocator.dupe(u8, d[0..resp.len]) else try allocator.dupe(u8, "");
     }
@@ -346,7 +591,7 @@ pub const CabiScope = struct {
         defer dagger_bytes_free(&rcpt);
         if (dagger_scope_boot(opts, &raw, &rcpt, &err) != DAGGER_OK) return error.DaggerScopeBootFailed;
         const json = if (rcpt.data) |d| try allocator.dupe(u8, d[0..rcpt.len]) else try allocator.dupe(u8, "");
-        return .{ .scope = .{ .raw = raw.? }, .receipt_json = json };
+        return .{ .scope = .{ .raw = raw orelse return error.DaggerScopeBootFailed }, .receipt_json = json };
     }
 
     pub fn derive(self: *const CabiScope, opts: *const dagger_scope_derive_options_t) !CabiScope {
@@ -355,7 +600,7 @@ pub const CabiScope = struct {
         var err: ?*dagger_error_t = null;
         defer dagger_error_free(err);
         if (dagger_scope_derive(raw, opts, &child, &err) != DAGGER_OK) return error.DaggerScopeDeriveFailed;
-        return .{ .raw = child.? };
+        return .{ .raw = child orelse return error.DaggerScopeDeriveFailed };
     }
 
     pub fn cancel(self: *const CabiScope, cause: c_int, level: c_int, detail: ?[*:0]const u8) !void {
@@ -416,8 +661,8 @@ fn testTmpPathZ(buf: []u8, comptime fmt: []const u8, args: anytype) ![:0]const u
 }
 
 test "thin zig sdk reuses canonical dagger_sdk and runs over Zone Z2 cabi session" {
-    try std.testing.expectEqual(@as(u32, (1 << 16) | (1 << 8)), dagger_abi_version());
-    try std.testing.expectEqualStrings("v1.0.0-beta.32", sdk.core.version.engine_version);
+    try std.testing.expectEqual(@as(u32, (1 << 16) | (2 << 8)), dagger_abi_version());
+    try std.testing.expectEqualStrings("v1.0.0", sdk.core.version.engine_version);
     try std.testing.expectEqual(@as(usize, 11), sdk.core.secrets.allowed_secret_schemes.len);
     try std.testing.expect(@hasDecl(sdk.api, "Workspace"));
     try std.testing.expect(@hasDecl(sdk.api, "Changeset"));
@@ -468,6 +713,9 @@ test "thin zig sdk reuses canonical dagger_sdk and runs over Zone Z2 cabi sessio
     var session = try CabiSession.open(sock_uri.ptr);
     defer session.deinit();
     try std.testing.expect(session.pollFd() >= 0);
+    if (@import("builtin").os.tag != .windows) {
+        try std.testing.expect(session.waitHandle() == null);
+    }
 
     var sel_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer sel_arena.deinit();
@@ -483,27 +731,33 @@ test "thin zig sdk reuses canonical dagger_sdk and runs over Zone Z2 cabi sessio
     defer std.testing.allocator.free(out);
     try std.testing.expectEqualStrings("{\"data\":{\"zig_sdk\":\"thin-ok\"}}", out);
 
-    const sec = try session.setSecret("vault://secret/ci/zig.key", "k1", "val");
-    dagger_handle_release(sec);
+    var sec = try session.setSecret("vault://secret/ci/zig.key", "k1", "val");
+    defer sec.deinit();
     try std.testing.expectError(error.DaggerSecretFailed, session.setSecret("env:LEGACY", null, "bad"));
+    try std.testing.expect(lastErrorMessage().len > 0);
 
     var tok = try CancelToken.init();
     defer tok.deinit();
     tok.cancel();
     try std.testing.expectError(error.DaggerExecuteFailed, session.executeSelection(std.testing.allocator, sel, tok));
 
+    const MAX_PATH_BUF: usize = if (@hasDecl(std.fs, "max_path_bytes")) std.fs.max_path_bytes else std.Io.Dir.max_path_bytes;
+    var bundle_buf: [MAX_PATH_BUF]u8 = undefined;
+    var root_buf: [MAX_PATH_BUF]u8 = undefined;
+    const bundle_path = try testTmpPathZ(&bundle_buf, "{s}", .{build_options.fixture_bundle_path});
+    const trusted_root_path = try testTmpPathZ(&root_buf, "{s}", .{build_options.fixture_trusted_root_path});
     try std.testing.expectError(
         error.DaggerVerifyFailed,
         session.verifyArtifact(
             "registry.internal.corp/dagger/engine@sha256:64e8673bad6ae20eea413f1ad5a19f4c048c2e99942afbe87fa27591b227deb6",
             "/nonexistent/bundle.json",
-            "../../specs/conformance/airgap-fixtures/trusted-root.json",
+            trusted_root_path.ptr,
         ),
     );
     try session.verifyArtifact(
         "registry.internal.corp/dagger/engine@sha256:64e8673bad6ae20eea413f1ad5a19f4c048c2e99942afbe87fa27591b227deb6",
-        "../../specs/conformance/airgap-fixtures/signed-bundle-mldsa87.json",
-        "../../specs/conformance/airgap-fixtures/trusted-root.json",
+        bundle_path.ptr,
+        trusted_root_path.ptr,
     );
 
     // LIBDAGGER_1.1: Leased Scope parity check (I9, I10, I1-I3, I6, I11-I12)
@@ -584,4 +838,99 @@ test "thin zig sdk reuses canonical dagger_sdk and runs over Zone Z2 cabi sessio
     try std.testing.expectEqual(@as(u32, 0), closed_st.open_children);
 
     thr.join();
+}
+
+test "zig sdk waitHandle and evalSubmit deliver event" {
+    try initRuntimeWithFips(.cnsa2_strict, false);
+
+    var sock_buf: [96]u8 = undefined;
+    const sock_path = try testTmpPathZ(&sock_buf, "/tmp/sdk-zig-submit-{d}.sock", .{c.getpid()});
+    _ = c.unlink(sock_path.ptr);
+    const srv_fd = c.socket(c.AF.UNIX, c.SOCK.STREAM, 0);
+    try std.testing.expect(srv_fd >= 0);
+    defer {
+        _ = c.close(srv_fd);
+        _ = c.unlink(sock_path);
+    }
+
+    var un: c.sockaddr.un = .{
+        .family = c.AF.UNIX,
+        .path = std.mem.zeroes([@typeInfo(@TypeOf(@as(c.sockaddr.un, undefined).path)).array.len]u8),
+    };
+    @memcpy(un.path[0..sock_path.len], sock_path);
+    try std.testing.expectEqual(@as(c_int, 0), c.bind(srv_fd, @ptrCast(&un), @sizeOf(c.sockaddr.un)));
+    try std.testing.expectEqual(@as(c_int, 0), c.listen(srv_fd, 4));
+
+    const Srv = struct {
+        fd: c.fd_t,
+        fn run(ctx: @This()) void {
+            const conn = c.accept(ctx.fd, null, null);
+            if (conn < 0) return;
+            defer _ = c.close(conn);
+            var buf: [2048]u8 = undefined;
+            _ = c.recv(conn, &buf, buf.len, 0);
+            const resp =
+                "HTTP/1.1 200 OK\r\nContent-Length: 32\r\nConnection: close\r\n\r\n{\"data\":{\"zig_submit\":\"sub-ok\"}}";
+            _ = c.send(conn, resp.ptr, resp.len, 0);
+        }
+    };
+    const thr = try std.Thread.spawn(.{}, Srv.run, .{Srv{ .fd = srv_fd }});
+
+    var uri_buf: [112]u8 = undefined;
+    const sock_uri = try testTmpPathZ(&uri_buf, "unix://{s}", .{sock_path});
+    var session = try CabiSession.open(sock_uri.ptr);
+    defer session.deinit();
+    if (@import("builtin").os.tag != .windows) {
+        try std.testing.expect(session.waitHandle() == null);
+    }
+
+    const req_id = try session.evalSubmit("{zig_submit}", null);
+    try std.testing.expect(req_id > 0);
+
+    var batch: OwnedEventBatch = .{ .items = &.{}, .backing = &.{}, .allocator = std.testing.allocator };
+    defer batch.deinit();
+    var attempts: usize = 0;
+    while (batch.items.len == 0 and attempts < 500) : (attempts += 1) {
+        batch.deinit();
+        batch = try session.drainEvents(std.testing.allocator, 2);
+        if (batch.items.len == 0) {
+            var ts: c.timespec = .{ .sec = 0, .nsec = 10_000_000 };
+            _ = c.nanosleep(&ts, null);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), batch.items.len);
+    try std.testing.expectEqual(req_id, batch.items[0].request_id);
+    try std.testing.expectEqual(DAGGER_OK, batch.items[0].status);
+    try std.testing.expectEqualStrings("{\"data\":{\"zig_submit\":\"sub-ok\"}}", batch.items[0].payload);
+    batch.deinit();
+
+    var cancel_tok = try CancelToken.init();
+    defer cancel_tok.deinit();
+    cancel_tok.cancel();
+    const cancel_req_id = try session.evalSubmit("{zig_submit}", cancel_tok);
+    try std.testing.expect(cancel_req_id > req_id);
+
+    var cancel_batch: OwnedEventBatch = .{ .items = &.{}, .backing = &.{}, .allocator = std.testing.allocator };
+    defer cancel_batch.deinit();
+    var c_attempts: usize = 0;
+    while (cancel_batch.items.len == 0 and c_attempts < 500) : (c_attempts += 1) {
+        cancel_batch.deinit();
+        cancel_batch = try session.drainEvents(std.testing.allocator, 2);
+        if (cancel_batch.items.len == 0) {
+            var ts: c.timespec = .{ .sec = 0, .nsec = 10_000_000 };
+            _ = c.nanosleep(&ts, null);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), cancel_batch.items.len);
+    try std.testing.expectEqual(cancel_req_id, cancel_batch.items[0].request_id);
+    try std.testing.expectEqual(@as(c_int, 11), cancel_batch.items[0].status);
+    cancel_batch.deinit();
+
+    thr.join();
+}
+
+test {
+    _ = sdk;
+    _ = resilience;
+    _ = gen;
 }

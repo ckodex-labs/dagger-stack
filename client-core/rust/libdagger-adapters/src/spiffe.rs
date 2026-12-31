@@ -19,7 +19,7 @@ use rustls::ServerConfig;
 use crate::pki_guard::TrustStoreGuard;
 use crate::tls::{
     Cnsa2TlsAcceptor, Cnsa2TlsProfile, TlsServerConfigSpec, build_server_config_from_der,
-    extract_spiffe_uri_san, load_certs, load_private_key,
+    extract_spiffe_uri_san, load_certs_from_bytes, load_private_key_from_bytes,
 };
 
 struct MaterialSnapshot {
@@ -57,8 +57,8 @@ fn load_and_verify_material(spec: &TlsServerConfigSpec) -> Result<MaterialSnapsh
         ));
     }
 
-    let ca_certs = load_certs(&spec.ca_path)?;
-    let cert_chain = load_certs(&spec.cert_path)?;
+    let ca_certs = load_certs_from_bytes(&ca_bytes, &spec.ca_path.display().to_string())?;
+    let cert_chain = load_certs_from_bytes(&cert_bytes, &spec.cert_path.display().to_string())?;
     let leaf = cert_chain
         .first()
         .ok_or_else(|| DomainError::SpiffeUnavailable("SVID cert chain is empty".to_string()))?;
@@ -67,7 +67,7 @@ fn load_and_verify_material(spec: &TlsServerConfigSpec) -> Result<MaterialSnapsh
             "X.509-SVID leaf certificate missing single spiffe:// URI SAN".to_string(),
         )
     })?;
-    let key = load_private_key(&spec.key_path)?;
+    let key = load_private_key_from_bytes(&key_bytes, &spec.key_path.display().to_string())?;
 
     let server_config = build_server_config_from_der(
         ca_certs,
@@ -175,12 +175,14 @@ impl RotatingSvidSource {
 
         let handle = thread::spawn(move || {
             while !stop_bg.load(Ordering::SeqCst) {
-                let _ = src.reload_if_changed();
+                if let Err(err) = src.reload_if_changed() {
+                    eprintln!("ckx-spiffe: SVID reload error: {err}");
+                }
                 let mut slept = Duration::ZERO;
                 while slept < step && !stop_bg.load(Ordering::SeqCst) {
-                    let chunk = (step - slept).min(Duration::from_millis(25));
+                    let chunk = step.saturating_sub(slept).min(Duration::from_millis(25));
                     thread::sleep(chunk);
-                    slept += chunk;
+                    slept = slept.saturating_add(chunk);
                 }
             }
         });
@@ -319,7 +321,19 @@ mod tests {
                     Ok((sock, _)) => {
                         let _ = sock.set_nonblocking(false);
                         if let Ok(mut tls) = acc_bg.accept(sock) {
-                            use std::io::Write;
+                            use std::io::{Read, Write};
+                            let _ = tls.set_read_timeout(Some(Duration::from_millis(100)));
+                            let mut req_buf = Vec::new();
+                            let mut tmp = [0u8; 2048];
+                            while let Ok(n) = tls.read(&mut tmp) {
+                                if n == 0 {
+                                    break;
+                                }
+                                req_buf.extend_from_slice(&tmp[..n]);
+                                if req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
                             let body = b"ok";
                             let resp = format!(
                                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -327,7 +341,10 @@ mod tests {
                             );
                             let _ = tls.write_all(resp.as_bytes());
                             let _ = tls.write_all(body);
+                            let _ = tls.flush();
                             tls.close_gracefully();
+                            let mut drain = [0u8; 256];
+                            let _ = tls.read(&mut drain);
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -376,7 +393,7 @@ mod tests {
                 key_path: Some(cli_key),
             },
             profile: Cnsa2TlsProfile::TransitionalX509,
-            session_token: String::new(),
+            session_token: String::new().into(),
             timeout: Duration::from_secs(3),
         };
         let (tls_conn, info) = client.connect_verified().unwrap();

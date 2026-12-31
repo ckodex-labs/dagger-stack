@@ -6,7 +6,7 @@ use std::path::Path;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::{CI_MODULES, rel_posix, run_cmd_checked, walk_files};
+use crate::{CI_MODULES, parse_sha384sums, rel_posix, run_cmd_checked, walk_files};
 
 const FORBIDDEN_PATTERNS: &[&str] = &[
     "ed25519",
@@ -210,11 +210,7 @@ pub fn validate_with_options(
                 let rel = r.as_str().unwrap_or("");
                 let ref_txt = fs::read_to_string(root.join(rel))
                     .map_err(|e| format!("read reference '{rel}' for {name}: {e}"))?;
-                let needle = if rel.ends_with("dagger.lock") {
-                    format!("[\"{repo}:{tag}\"],\"{digest}\"")
-                } else {
-                    format!("{repo}:{tag}@{digest}")
-                };
+                let needle = crate::dmz_stage::image_ref_needle(rel, repo, tag, digest);
                 if !ref_txt.contains(&needle) {
                     return Err(format!(
                         "image-digests.lock.json drift for {name} in {rel}: missing {needle}"
@@ -378,6 +374,8 @@ pub fn validate_with_options(
             .map_err(|e| format!("read provenance: {e}"))?,
     )
     .map_err(|e| format!("parse provenance: {e}"))?;
+    let upstream_tag = prov["upstream_tag"].as_str().unwrap_or("");
+    let expected_engine_ver = format!("engineVersion = \"{upstream_tag}\"");
     let schema_sha384 = prov["schema_sha384"].as_str().unwrap_or("");
     let stamp = format!("schema_sha384={schema_sha384}");
     let go_env = [("GOPROXY", "off"), ("CGO_ENABLED", "0"), ("GOWORK", "off")];
@@ -388,9 +386,9 @@ pub fn validate_with_options(
         let mod_dir = ci_dir.join("modules").join(mod_name);
         let mod_toml = fs::read_to_string(mod_dir.join("dagger-module.toml"))
             .map_err(|e| format!("read {mod_name}/dagger-module.toml: {e}"))?;
-        if !mod_toml.contains("engineVersion = \"v1.0.0-beta.32\"") {
+        if upstream_tag.is_empty() || !mod_toml.contains(&expected_engine_ver) {
             return Err(format!(
-                "{mod_name}/dagger-module.toml engineVersion mismatch"
+                "{mod_name}/dagger-module.toml engineVersion mismatch (expected {expected_engine_ver})"
             ));
         }
         for gen_rel in ["dagger.gen.go", "internal/dagger/dagger.gen.go"] {
@@ -545,19 +543,13 @@ pub fn validate_with_options(
     let sums_path = three_dir.join("SHA384SUMS");
     let sums_raw = fs::read_to_string(&sums_path)
         .map_err(|e| format!("read '{}': {e}", sums_path.display()))?;
+    let sums_map = parse_sha384sums(&sums_raw)?;
     let mut verified_vendor = 0usize;
-    for line in sums_raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Some((expected, fname)) = trimmed.split_once("  ") else {
-            return Err(format!("malformed SHA384SUMS line: '{trimmed}'"));
-        };
+    for (fname, expected) in &sums_map {
         let bytes = fs::read(three_dir.join(fname))
             .map_err(|e| format!("read vendored Three.js asset '{fname}': {e}"))?;
         let actual = crate::sha384_hex(&bytes);
-        if actual != expected {
+        if &actual != expected {
             return Err(format!(
                 "SHA-384 mismatch for vendored Three.js asset '{fname}'"
             ));

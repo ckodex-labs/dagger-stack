@@ -1,0 +1,10 @@
+root = true
+
+# Upstream Dagger v1.0.0 GraphQL identifiers use SCREAMING_SNAKE_CASE enums,
+# reserved keywords (e.g. `object`), and scalar names (Int/Float/String).
+# Only naming rules are relaxed on the generated schema file; all correctness
+# and security analyzers remain enforced.
+[src/Ckodex.Dagger/Generated/Schema.cs]
+dotnet_diagnostic.CA1707.severity = none
+dotnet_diagnostic.CA1716.severity = none
+dotnet_diagnostic.CA1720.severity = none

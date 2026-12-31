@@ -7,15 +7,15 @@
       "Air-gapped Kubernetes / SPIRE / Vault enclave cluster deployment runtime"
     ],
     "differential_and_upstream_verified": [
-      "39 OPA/Rego differential parity cases (CNSA 2.0 + 5x5 Trust-Zone matrix)",
-      "3-way C11 ABI conformance (67 tests each on Rust liblibdagger_ffi.a and Zig libdagger_zig.a; 32 LIBDAGGER_1.1 symbols verified in both Rust and Zig)",
-      "Full upstream Dagger v1.0.0-beta.32 149-type / 980-field introspection audit via dagger-cabi-gen",
+      "39 OPA/Rego differential parity cases (CNSA 2.0 + 5x5 Trust-Zone matrix incl. Z0-specs self-edge denial)",
+      "3-way C11 ABI conformance (Rust liblibdagger_ffi.a and Zig libdagger_zig.a; 34 LIBDAGGER_1.2 symbols verified in both Rust and Zig)",
+      "Full upstream Dagger v1.0.0 158-type / 1034-field introspection audit via dagger-cabi-gen",
       "Upstream config.go engine.json key validation and NDJSON v2 ci/dagger.lock validation",
       "14-point Dagger 1.0 parity feature matrix"
     ],
     "machine_proved_locally": [
-      "37 Lean 4.36.0 theorems across Secret 11-scheme/128KB/cacheKey semantics, Workspace precedence & SDK non-inheritance, PR cache-poisoning isolation, CNSA 2.0 zero-256-bit-ECC/TLS1.3 policy, FFI struct_size/POST gates, OCI FSM safety, 6D anti-invariant dominance, Trust-Zone acyclic DAG, and Leased Scope invariants I1-I12",
-      "10 Z3 5.5.0 SMT-LIB2 unsat proof obligations (including Leased Scope I1-I12)"
+      "66 Lean 4.36.0 theorems across Secret 11-scheme/128KB/cacheKey semantics, Workspace precedence & SDK non-inheritance, PR cache-poisoning isolation, CNSA 2.0 zero-256-bit-ECC/TLS1.3 policy, FFI struct_size/POST gates, OCI FSM safety, 6D anti-invariant dominance, Trust-Zone acyclic DAG, and Leased Scope invariants I1-I12",
+      "12 Z3 5.5.0 SMT-LIB2 unsat proof obligations (including Leased Scope I1-I12, hash/reset evidence gates, and non-vacuity witnesses)"
     ]
   },
   "differential_parity": {
@@ -31,10 +31,10 @@
         "engine_json_vs_toml_precedence_safe",
         "telemetry_resource_metrics_enabled",
         "loopback_with_session_graphql_client",
-        "c11_abi_32_symbols_rust_and_zig",
+        "c11_abi_34_symbols_rust_and_zig",
         "aot_introspection_cabi_codegen",
         "l7_session_affine_pr_isolation",
-        "live_upstream_v1_beta32_harness_present"
+        "live_upstream_v1_harness_present"
       ],
       "controls_verified": 14,
       "status": "PASS"
@@ -44,17 +44,22 @@
       "status": "PASS"
     },
     "runtime_and_abi_parity": {
-      "abi_symbols_verified_per_impl": 32,
+      "abi_symbols_verified_per_impl": 34,
       "cabi_implementations_verified": [
         "c11-stub",
         "rust-ffi",
         "zig-cabi"
       ],
+      "conformance_regressions_verified": [
+        "rust-ffi",
+        "zig-cabi",
+        "soname-elf-map"
+      ],
       "go_purego_universal_cabi_verified": [
         "rust-ffi",
         "zig-cabi"
       ],
-      "rust_workspaces_verified": 6,
+      "rust_workspaces_verified": 12,
       "status": "PASS",
       "zig_packages_verified": 3,
       "zone_z4_deploy_and_ci_verified": true
@@ -65,18 +70,18 @@
       "engine_json_keys_valid": true,
       "schema_audit": {
         "core_types_verified": 12,
-        "enum_types": 30,
+        "enum_types": 31,
         "input_object_types": 5,
-        "interface_types": 3,
-        "object_types": 102,
+        "interface_types": 4,
+        "object_types": 109,
         "scalar_types": 9,
         "status": "PASS",
-        "total_fields": 980,
-        "total_types": 149
+        "total_fields": 1034,
+        "total_types": 158
       },
       "secret_scheme_lockstep": "COHERENT",
       "status": "PASS",
-      "upstream_tag": "v1.0.0-beta.32"
+      "upstream_tag": "v1.0.0"
     }
   },
   "lean4": {
@@ -106,10 +111,60 @@
       "DaggerParity.Proofs.cnsa2_rejects_all_forbidden_signatures": [
         "propext"
       ],
+      "DaggerParity.Proofs.cnsa2_rejects_sha256_hash": [],
       "DaggerParity.Proofs.cnsa2_rejects_tls12_and_legacy": [
         "propext"
       ],
+      "DaggerParity.Proofs.cnsa2_valid_mldsa87_admitted": [
+        "propext"
+      ],
+      "DaggerParity.Proofs.cnsa2_valid_transitional_es384_admitted": [
+        "propext"
+      ],
+      "DaggerParity.Proofs.conformant_state_vector_admitted": [],
       "DaggerParity.Proofs.empty_or_unknown_presence_never_conformant": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "DaggerParity.Proofs.ffi_extensible_struct_size_accepts_zero_tail": [],
+      "DaggerParity.Proofs.ffi_init_debug_optional_post_admitted": [],
+      "DaggerParity.Proofs.ffi_init_explicit_post_failure_always_rejected": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "DaggerParity.Proofs.ffi_init_release_or_live_post_fails_closed": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "DaggerParity.Proofs.ffi_options_struct_size_admits_exact_v1": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "DaggerParity.Proofs.ffi_options_struct_size_admits_v1_plus_8_zero_tail": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "DaggerParity.Proofs.ffi_options_struct_size_rejects_nonzero_tail": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "DaggerParity.Proofs.ffi_options_struct_size_rejects_over_max": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "DaggerParity.Proofs.ffi_options_struct_size_rejects_under_min": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "DaggerParity.Proofs.ffi_options_struct_size_rejects_wrong_tail_length": [
         "propext",
         "Classical.choice",
         "Quot.sound"
@@ -119,6 +174,7 @@
         "Classical.choice",
         "Quot.sound"
       ],
+      "DaggerParity.Proofs.ffi_valid_init_admitted": [],
       "DaggerParity.Proofs.oci_creating_cannot_skip_to_running": [
         "propext"
       ],
@@ -128,12 +184,21 @@
       "DaggerParity.Proofs.oci_stopped_is_terminal": [
         "propext"
       ],
+      "DaggerParity.Proofs.oci_valid_lifecycle_and_spawn_admitted": [
+        "propext"
+      ],
       "DaggerParity.Proofs.pinned_session_survives_draining": [],
       "DaggerParity.Proofs.pool_mismatch_always_rejected": [],
       "DaggerParity.Proofs.pr_branch_always_enforces_readonly_cache": [
         "propext"
       ],
       "DaggerParity.Proofs.pr_identity_never_authorized_for_protected_rw": [],
+      "DaggerParity.Proofs.protected_runner_authorized_for_protected_rw": [],
+      "DaggerParity.Proofs.redacted_presence_never_conformant": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
       "DaggerParity.Proofs.scope_i10_ready_requires_deps_digests_and_receipt": [
         "propext"
       ],
@@ -165,6 +230,10 @@
       "DaggerParity.Proofs.scope_i5_heartbeat_over_three_or_revoke_triggers_cancel": [
         "propext"
       ],
+      "DaggerParity.Proofs.scope_i5_heartbeat_within_limit_not_cancelled": [
+        "propext"
+      ],
+      "DaggerParity.Proofs.scope_i6_escalate_cause_monotonic": [],
       "DaggerParity.Proofs.scope_i6_quarantine_dominates_dual_cause_escalation": [],
       "DaggerParity.Proofs.scope_i7_evidence_lease_forbids_non_receipt_effects": [
         "propext"
@@ -172,9 +241,22 @@
       "DaggerParity.Proofs.scope_i8_cancelled_evidence_requires_cause_and_bounded_receipt": [
         "propext"
       ],
+      "DaggerParity.Proofs.scope_i9_history_gate_allows_valid_reset": [
+        "propext"
+      ],
       "DaggerParity.Proofs.scope_i9_history_gate_refuses_unreset_quarantine": [
         "propext"
       ],
+      "DaggerParity.Proofs.scope_i9_reset_evidence_rejects_invalid_params": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "DaggerParity.Proofs.scope_valid_cancel_evidence_admitted": [
+        "propext"
+      ],
+      "DaggerParity.Proofs.scope_valid_derive_admitted": [],
+      "DaggerParity.Proofs.scope_valid_ready_and_close_admitted": [],
       "DaggerParity.Proofs.secret_bare_or_legacy_always_rejected": [
         "propext"
       ],
@@ -183,13 +265,23 @@
         "propext"
       ],
       "DaggerParity.Proofs.secret_plaintext_noninterference_in_cache_key": [],
+      "DaggerParity.Proofs.secret_valid_env_admitted": [
+        "propext"
+      ],
       "DaggerParity.Proofs.transitional_p384_requires_x509_and_derogation": [
+        "propext"
+      ],
+      "DaggerParity.Proofs.transitional_rsa_pss_requires_x509_and_derogation": [
         "propext"
       ],
       "DaggerParity.Proofs.trust_zone_edges_strictly_decreasing_acyclic": [
         "propext"
       ],
+      "DaggerParity.Proofs.trust_zone_no_self_edges": [
+        "propext"
+      ],
       "DaggerParity.Proofs.unauthenticated_always_denied": [],
+      "DaggerParity.Proofs.workspace_check_matching_digest_admitted": [],
       "DaggerParity.Proofs.workspace_included_sdk_never_inherited": [
         "propext"
       ],
@@ -197,35 +289,39 @@
         "propext"
       ]
     },
-    "theorems_proved": 37,
+    "theorems_proved": 66,
     "version": "4.36.0"
   },
   "manifest_coherence": {
     "coherence": "COHERENT",
     "digests": {
-      "specs/abi/abi-baseline.json": "0451adee5700ecb907df9cd92596078ea1246913b21b81a88e791828f5549aacac65b0676853301fec57b4c881936c35",
-      "specs/abi/dagger.h": "b501d9d2fe24a28cd098f548d53a89dff26fba973a935a936af7e7e613ec4f585a7c24aa498ff3484efeda3ed414aced",
-      "specs/formal/lean/DaggerParity/Spec.lean": "aac8a2bb71d9f1c27abd6b2ad535cdd0b24a7452216000483aafa83539653ce1903c667137db63c703bdac28819866ad",
-      "specs/formal/smt/dagger_parity.smt2": "0651b57c19d7d942b873aaabd69e2e4a4cf446b351ea2d44bdc116d23190e3499898356405b52010f44ba3a84362130e",
-      "specs/policy/fips_crypto.rego": "8f6bd2b16824b433d08255c780ae62d18032c5f17a76b4439279dd36f9f2a9e65042cd187e388b828aeb878dec5602c4",
-      "specs/policy/supply_chain.rego": "d63568c879746b781373d490721672c4a3095b8cdd2e15a0a4efad7ce860f3b59e99c154ff6c8ac050062a40f92c484e",
-      "specs/policy/zone_boundaries.rego": "f4f9ecb1deb8816ba16dcd92a6fe4dad92a8ec5d4e44b5d83f0ea50f3fba503aaf4c04e34d60412a182c7d0bc09696f2",
-      "specs/upstream/UPSTREAM_PROVENANCE.json": "8f8d562601f9e8630b149754433e430b092565bb56b242ad6e413adde04ec0424ae838df93220181aa586871d65f0bb6",
-      "specs/upstream/dagger-v1.0.0-beta.32-introspection.json": "156e00c487140f275a0feca52d942bc195fbb5896e41c53496641b764009e014f6970166e25b5f72dc8f9e22171ac48c"
+      "specs/abi/abi-baseline.json": "a16deb87177f8169ce55cc99a47190a5727d7a7fccd257deb500686405ba013d7be1ef0631fefcfd8af9de322316d587",
+      "specs/abi/dagger.h": "ceb2789db4f56c53b537aeb2ef968412eae139e7042dd9f4561aa399dc63ebf574fd1858149075d08ab9d6a37486a193",
+      "specs/abi/libdagger.map": "3b35b79383f0f2d927de7e1a6508cbafcff35cd5ff793eeaf9894a0da856f1cf11686f8a758f183e42a106315e3999f3",
+      "specs/formal/lean/DaggerParity/Spec.lean": "a5ce64d7b5b06001eac456dbf969da893daab59eefad8e44caac1c7d1ce59371a2aca23b8614e6a97514d6d5df7971a2",
+      "specs/formal/smt/dagger_parity.smt2": "909141f47f90a395cec6764b6f3a53298dfe07a6c855bf502ec156b30a084029adcd54f94d96393db42c64295cef8a2d",
+      "specs/policy/fips_crypto.rego": "3a70ab18f369b8a049a06da622f9f1b7ccde5c6c5177443724dd630f4b7af48aab293451b32b9e2d8dc444e9316ddc0e",
+      "specs/policy/leased_scope.rego": "8698429d423570b7bf27482358ba30479d2696b7df9c6a889b37a95141cfbd2e748c168c3d0ff5ad21140abb47f91cdf",
+      "specs/policy/supply_chain.rego": "2dcf3bcdf89f9ad9da16c5972b02a4513a5ec1db1fb2efd737ed9670f1ecf5f92214f64bca5042b65fe33f2de415f085",
+      "specs/policy/zone_boundaries.rego": "e4d8280706fd5be955650dbbc61d3d2ba9c8ea0fa064780fb719764c90639bc6823358a17c455f5a0575c6130cb7b3ca",
+      "specs/upstream/UPSTREAM_PROVENANCE.json": "051934b90941a55e55ac7c245d428162b8952f396454097f6907f324ccdb490773594643fce22c530851e4ce9ea6fd00",
+      "specs/upstream/dagger-v1.0.0-introspection.json": "9b9fd5b83ba4f3e3529a7f29cb96573f4508eb76561f36e83264ea7651d508678247d02c810a244cca7c2a3d7599a86e"
     },
-    "files_verified": 9
+    "files_verified": 11
   },
   "schema": "ckodex.formal.verification-receipt.v1",
-  "timestamp_unix_s": 1798252727,
+  "timestamp_unix_s": 1798500419,
   "z3_smt2": {
-    "obligations_unsat": 10,
+    "obligations_unsat": 12,
     "results": {
       "PROVE_ANTI_INVARIANT_DOMINANCE": "unsat",
       "PROVE_CNSA2_ZERO_256ECC_TLS12": "unsat",
+      "PROVE_HASH_AND_RESET_EVIDENCE_GATES": "unsat",
       "PROVE_INCLUDED_SDK_NON_INHERITANCE": "unsat",
       "PROVE_LEASED_SCOPE_CANCEL_EVIDENCE_I5_I9": "unsat",
       "PROVE_LEASED_SCOPE_DERIVE_I1_I4": "unsat",
       "PROVE_LEASED_SCOPE_LIFECYCLE_I10_I12": "unsat",
+      "PROVE_NON_VACUITY_WITNESSES": "unsat",
       "PROVE_OCI_FSM_SAFETY": "unsat",
       "PROVE_PR_NONINTERFERENCE": "unsat",
       "PROVE_SECRET_128K_AND_SCHEME_GATE": "unsat",

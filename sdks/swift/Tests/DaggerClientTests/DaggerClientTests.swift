@@ -44,6 +44,8 @@ private final class LoopbackGraphQLServer: @unchecked Sendable {
         }
         var yes: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var acceptTimeout = timeval(tv_sec: 10, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &acceptTimeout, socklen_t(MemoryLayout<timeval>.size))
 
         var addr = sockaddr_in()
         #if canImport(Darwin)
@@ -86,6 +88,8 @@ private final class LoopbackGraphQLServer: @unchecked Sendable {
             for idx in 0..<expectedRequests {
                 let conn = accept(self.listenFD, nil, nil)
                 if conn < 0 { break }
+                var recvTimeout = timeval(tv_sec: 5, tv_usec: 0)
+                _ = setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &recvTimeout, socklen_t(MemoryLayout<timeval>.size))
                 var raw = Data()
                 var buf = [UInt8](repeating: 0, count: 8192)
                 let headerSep = Data("\r\n\r\n".utf8)
@@ -137,6 +141,36 @@ final class DaggerClientTests: XCTestCase {
         for backend in BackendKind.allCases {
             try await verifyBackendParity(backend)
         }
+
+        // D-02: cross-library cancel token affinity must fail closed
+        let rustLib = try LibDagger(libraryPath: LibDagger.defaultLibraryPath(backend: .rustFFI))
+        let zigLib = try LibDagger(libraryPath: LibDagger.defaultLibraryPath(backend: .zigCABI))
+        try rustLib.initialize(profile: .cnsa2Strict, requireFipsPost: false, simulatePostFailure: false)
+        try zigLib.initialize(profile: .cnsa2Strict, requireFipsPost: false, simulatePostFailure: false)
+        let rustClient = try rustLib.openClient(engineURI: "http://127.0.0.1:1/query")
+        let zigToken = try zigLib.newCancelToken()
+        defer {
+            zigToken.close()
+            rustClient.close()
+        }
+        do {
+            _ = try rustClient.executeGraphQL("{version}", cancelToken: zigToken)
+            XCTFail("executeGraphQL must reject foreign CancelToken")
+        } catch let err as DaggerError {
+            XCTAssertEqual(err.statusCode, DaggerStatusCode.invalidArg.rawValue)
+        }
+        do {
+            _ = try rustClient.evalSubmit("{version}", cancelToken: zigToken)
+            XCTFail("evalSubmit must reject foreign CancelToken")
+        } catch let err as DaggerError {
+            XCTAssertEqual(err.statusCode, DaggerStatusCode.invalidArg.rawValue)
+        }
+        do {
+            _ = try await rustClient.evalAsync("{version}", cancelToken: zigToken)
+            XCTFail("evalAsync must reject foreign CancelToken")
+        } catch let err as DaggerError {
+            XCTAssertEqual(err.statusCode, DaggerStatusCode.invalidArg.rawValue)
+        }
     }
 
     private func verifyBackendParity(_ backend: BackendKind) async throws {
@@ -175,14 +209,15 @@ final class DaggerClientTests: XCTestCase {
         }
 
         // 4. Generated full-schema Swift API + QueryBuilder + Secret + Async against loopback server
-        let server = try LoopbackGraphQLServer(expectedRequests: 7) { idx, _ in
+        let server = try LoopbackGraphQLServer(expectedRequests: 8) { idx, _ in
             switch idx {
             case 0: return #"{"data":{"cacheVolume":{"id":"cache-vol-1"}}}"#
             case 1: return #"{"data":{"container":{"from":{"withMountedCache":{"withExec":{"stdout":"swift-gen-ok"}}}}}}"#
             case 2: return #"{"data":{"directory":{"dockerBuild":{"id":"ctr-swift-1"}}}}"#
-            case 3: return #"{"data":{"version":"v1.0.0-beta.32"}}"#
+            case 3: return #"{"data":{"version":"v1.0.0"}}"#
             case 4: return #"{"data":{"raw_qb":"ok"}}"#
             case 5: return #"{"data":{"swift_async":"ok"}}"#
+            case 6: return #"{"data":{"swift_submit":"ok"}}"#
             default: return #"{"data":{"swift_scoped":"ok"}}"#
             }
         }
@@ -241,7 +276,7 @@ final class DaggerClientTests: XCTestCase {
         XCTAssertEqual(builtId, "ctr-swift-1")
 
         let ver = try q.version()
-        XCTAssertEqual(ver, "v1.0.0-beta.32")
+        XCTAssertEqual(ver, "v1.0.0")
 
         // Low-level C11 QueryBuilder
         let qb = try lib.newQueryBuilder()
@@ -262,7 +297,48 @@ final class DaggerClientTests: XCTestCase {
 
         let events = try client.drainEvents()
         XCTAssertEqual(events.count, 1)
-        XCTAssertTrue(events[0].payload.contains("swift_async"))
+        if let firstEvent = events.first {
+            XCTAssertTrue(firstEvent.payload.contains("swift_async"))
+        }
+
+        // LIBDAGGER_1.2: waitHandle (nil on POSIX) + non-blocking evalSubmit
+        #if !os(Windows)
+        XCTAssertNil(client.waitHandle)
+        #endif
+        let submitId = try client.evalSubmit("{swift_submit}")
+        XCTAssertGreaterThan(submitId, 0)
+        var submitEvents: [DaggerEvent] = []
+        let submitDeadline = Date().addingTimeInterval(5.0)
+        while submitEvents.isEmpty && Date() < submitDeadline {
+            submitEvents = try client.drainEvents()
+            if submitEvents.isEmpty {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }
+        XCTAssertEqual(submitEvents.count, 1)
+        if let firstSubmit = submitEvents.first {
+            XCTAssertEqual(firstSubmit.requestId, submitId)
+            XCTAssertEqual(firstSubmit.status, DaggerStatusCode.ok.rawValue)
+            XCTAssertTrue(firstSubmit.payload.contains("swift_submit"))
+        }
+
+        let preCancelSubmitTok = try lib.newCancelToken()
+        preCancelSubmitTok.cancel()
+        let cancelSubmitId = try client.evalSubmit("{swift_submit_cancel}", cancelToken: preCancelSubmitTok)
+        XCTAssertGreaterThan(cancelSubmitId, submitId)
+        var cancelSubmitEvents: [DaggerEvent] = []
+        let cancelSubmitDeadline = Date().addingTimeInterval(5.0)
+        while cancelSubmitEvents.isEmpty && Date() < cancelSubmitDeadline {
+            cancelSubmitEvents = try client.drainEvents()
+            if cancelSubmitEvents.isEmpty {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }
+        XCTAssertEqual(cancelSubmitEvents.count, 1)
+        if let firstCancel = cancelSubmitEvents.first {
+            XCTAssertEqual(firstCancel.requestId, cancelSubmitId)
+            XCTAssertEqual(firstCancel.status, DaggerStatusCode.cancelled.rawValue)
+        }
 
         // Pre-cancelled CancelToken must reject cleanly without I/O
         let cancelTok = try lib.newCancelToken()
@@ -274,12 +350,13 @@ final class DaggerClientTests: XCTestCase {
             XCTAssertEqual(err.statusCode, DaggerStatusCode.cancelled.rawValue)
         }
 
-        // LIBDAGGER_1.1: Leased Scope parity
+        // LIBDAGGER_1.1: Leased Scope parity (with receipt JSON carried in DaggerError on non-OK)
         do {
             _ = try lib.bootScope(leaseId: "sw-q", scopeURN: "urn:ckx:scope:swift", lastShutdownCause: .quarantine)
             XCTFail("\(backend.rawValue): I9 quarantine boot must fail closed")
         } catch let err as DaggerError {
             XCTAssertEqual(err.statusCode, DaggerStatusCode.scopeQuarantined.rawValue)
+            XCTAssertTrue(err.receiptJSON?.contains("init_failed") ?? false, "\(backend.rawValue): expected init_failed receipt in error, got \(err)")
         }
 
         let (rootScope, bootReceipt) = try lib.bootScope(leaseId: "sw-root", scopeURN: "urn:ckx:scope:swift")
@@ -292,6 +369,13 @@ final class DaggerClientTests: XCTestCase {
         let scopeSt = try rootScope.status()
         XCTAssertEqual(scopeSt.firstCause, .deadline)
         XCTAssertEqual(scopeSt.effectiveCause, .quarantine)
+        do {
+            _ = try client.executeGraphQLScoped(scope: rootScope, query: "{swift_after_cancel}")
+            XCTFail("\(backend.rawValue): cancelled scope must fail closed")
+        } catch let err as DaggerError {
+            XCTAssertEqual(err.statusCode, DaggerStatusCode.cancelled.rawValue)
+            XCTAssertTrue(err.receiptJSON?.contains("cancelled_action") ?? false, "\(backend.rawValue): expected cancelled_action receipt in error, got \(err)")
+        }
         let obs = try rootScope.exportObservability()
         XCTAssertTrue(obs.contains("telemetry") && obs.contains("evidence"))
         let sdReceipt = try rootScope.shutdown()
@@ -300,16 +384,44 @@ final class DaggerClientTests: XCTestCase {
         XCTAssertEqual(closedSt.phase, .closed)
         XCTAssertEqual(closedSt.openChildren, 0)
 
+        // Negative tests: drainEvents bounds & evalAsync error/err_out preservation + closed client
+        for badMax in [0, -1] {
+            do {
+                _ = try client.drainEvents(maxEvents: badMax)
+                XCTFail("\(backend.rawValue): drainEvents(\(badMax)) must fail closed")
+            } catch let err as DaggerError {
+                XCTAssertEqual(err.statusCode, DaggerStatusCode.invalidArg.rawValue)
+            }
+        }
+        let deadClient = try lib.openClient(engineURI: "http://127.0.0.1:1/query")
+        do {
+            _ = try await deadClient.evalAsync("{unreachable}")
+            XCTFail("\(backend.rawValue): unreachable evalAsync must fail")
+        } catch let err as DaggerError {
+            XCTAssertEqual(err.statusCode, DaggerStatusCode.io.rawValue)
+            XCTAssertFalse(
+                err.description.contains("async eval failed (code="),
+                "\(backend.rawValue): expected err_out message preserved instead of generic fallback: \(err)"
+            )
+        }
+        deadClient.close()
+        do {
+            _ = try await deadClient.evalAsync("{after_close}")
+            XCTFail("\(backend.rawValue): evalAsync on closed client must fail")
+        } catch let err as DaggerError {
+            XCTAssertEqual(err.statusCode, DaggerStatusCode.invalidArg.rawValue)
+        }
+
         server.wait()
         let reqs = server.capturedRequests.values
-        XCTAssertEqual(reqs.count, 7)
+        XCTAssertEqual(reqs.count, 8)
         XCTAssertTrue(reqs[1].contains("withMountedCache") && reqs[1].contains("sharing:LOCKED"))
         XCTAssertTrue(reqs[1].contains("withExec") && reqs[1].contains("disableDaggerInDagger:true"))
         XCTAssertTrue(reqs[2].contains("dockerBuild"))
-        XCTAssertTrue(reqs[6].contains("traceparent:"))
-        XCTAssertTrue(reqs[6].contains("x-ckx-lease-id:"))
-        XCTAssertTrue(reqs[6].contains("x-ckx-lease-deadline-ms:"))
-        XCTAssertTrue(reqs[6].contains("x-ckx-lease-token:"))
+        XCTAssertTrue(reqs[7].contains("traceparent:"))
+        XCTAssertTrue(reqs[7].contains("x-ckx-lease-id:"))
+        XCTAssertTrue(reqs[7].contains("x-ckx-lease-deadline-ms:"))
+        XCTAssertTrue(reqs[7].contains("x-ckx-lease-token:"))
     }
 
     func testLiveDaggerEngine() throws {

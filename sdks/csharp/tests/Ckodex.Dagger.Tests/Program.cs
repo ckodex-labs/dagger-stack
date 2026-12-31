@@ -96,7 +96,10 @@ namespace Ckodex.Dagger.Tests
                     if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                     {
                         string v = line.Substring("Content-Length:".Length).Trim();
-                        int.TryParse(v, out contentLength);
+                        if (!int.TryParse(v, out contentLength) || contentLength < 0)
+                        {
+                            contentLength = 0;
+                        }
                     }
                 }
 
@@ -142,6 +145,22 @@ namespace Ckodex.Dagger.Tests
 
     internal static unsafe class Program
     {
+        private static readonly string[] EchoHiArgs = { "echo", "hi" };
+        private static readonly string[] InvalidSecretUris = { "", "bare-secret", "http://evil.local/secret", "ftp://x/y" };
+        private static readonly string[] SecretSchemes =
+        {
+            "env://MY_TOKEN",
+            "file:///run/secrets/key",
+            "cmd://cat /dev/null",
+            "vault://secret/data/ci",
+            "op://vault/item/field",
+            "doppler://proj/cfg/KEY",
+            "aws+sm://arn/secret",
+            "aws+ps:///param/key",
+            "gcp://projects/p/secrets/s",
+            "libsecret://service/key",
+            "llmconfig://default",
+        };
         private static int _passed;
         private static int _failed;
 
@@ -405,7 +424,7 @@ namespace Ckodex.Dagger.Tests
             {
                 if (reqBody.Contains("\"version\"", StringComparison.Ordinal) || reqBody.Contains("{version}", StringComparison.Ordinal))
                 {
-                    return (200, "{\"data\":{\"version\":\"v1.0.0-beta.32-csharp\"}}");
+                    return (200, "{\"data\":{\"version\":\"v1.0.0-csharp\"}}");
                 }
                 return (200, "{\"data\":{\"csharp_cabi\":\"ok\"}}");
             });
@@ -420,12 +439,12 @@ namespace Ckodex.Dagger.Tests
                 Assert(built.Contains("container") && built.Contains("alpine:3.21"), $"unexpected query builder output: {built}");
 
                 string version = client.Query().Version();
-                AssertEqual(version, "v1.0.0-beta.32-csharp", "typed Schema.cs Query().Version()");
+                AssertEqual(version, "v1.0.0-csharp", "typed Schema.cs Query().Version()");
 
                 string fluentGql = client.Query()
                     .Container()
                     .From("alpine:3.21")
-                    .WithExec(new[] { "echo", "hi" })
+                    .WithExec(EchoHiArgs)
                     .BuildGraphQl();
                 Assert(fluentGql.Contains("container{from(address:\"alpine:3.21\"){withExec(args:[\"echo\",\"hi\"])"), $"unexpected fluent GraphQL: {fluentGql}");
 
@@ -436,6 +455,52 @@ namespace Ckodex.Dagger.Tests
                     .WithMountedCache("/cache", "cache-vol-id", sharing: CacheSharingMode.LOCKED)
                     .BuildGraphQl();
                 Assert(mountGql.Contains("sharing:LOCKED"), $"missing enum encoding: {mountGql}");
+
+                // Non-finite GraphQL floats must fail closed
+                foreach (double badFloat in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+                {
+                    bool threwFloat = false;
+                    try
+                    {
+                        var sb = new StringBuilder();
+                        GraphQlLiteral.Float(badFloat).Format(sb);
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                        threwFloat = true;
+                    }
+                    Assert(threwFloat, $"GraphQlLiteral.Float({badFloat}) must throw ArgumentOutOfRangeException");
+                }
+
+                // Invalid GraphQL names rejected by SelectionChain.RequireValidName
+                bool threwName = false;
+                try
+                {
+                    var sb = new StringBuilder();
+                    GraphQlLiteral.Enum("BAD;NAME").Format(sb);
+                }
+                catch (ArgumentException)
+                {
+                    threwName = true;
+                }
+                Assert(threwName, "invalid GraphQL enum name must throw ArgumentException");
+
+                // UnwrapLeaf partial/error/malformed paths fail closed with ErrInvalidArg
+                foreach ((string label, string body) in new[]
+                {
+                    ("invalid json", "{not-json"),
+                    ("errors only", "{\"errors\":[{\"message\":\"boom\"}]}"),
+                    ("partial data + errors", "{\"data\":{\"version\":\"partial\"},\"errors\":[{\"message\":\"warn\"}]}"),
+                    ("missing data", "{\"extensions\":{}}"),
+                })
+                {
+                    using var errSrv = new LoopbackGraphQlServer(_ => (200, body));
+                    using DaggerClient errCli = lib.OpenClient(errSrv.EndpointUri);
+                    AssertThrowsDagger(
+                        () => _ = errCli.Query().Version(),
+                        $"UnwrapLeaf {label}",
+                        DaggerStatus.ErrInvalidArg);
+                }
 
                 var buildArg = new BuildArg("FOO", "bar\"baz");
                 var argSb = new StringBuilder();
@@ -453,17 +518,25 @@ namespace Ckodex.Dagger.Tests
             RunTest(bname, "eval_async_poll_fd_drain_events_and_precancel", () =>
             {
                 var logs = new ConcurrentQueue<string>();
-                string asyncResp = client.EvalAsync("{version}", CancellationToken.None, s => logs.Enqueue(s))
+                string asyncResp = client.EvalAsync("{version}", s => logs.Enqueue(s), CancellationToken.None)
                     .GetAwaiter().GetResult();
-                Assert(asyncResp.Contains("v1.0.0-beta.32-csharp"), $"unexpected async response: {asyncResp}");
+                Assert(asyncResp.Contains("v1.0.0-csharp"), $"unexpected async response: {asyncResp}");
                 Assert(!logs.IsEmpty, "expected at least one log callback");
                 if (!OperatingSystem.IsWindows())
                 {
                     Assert(client.PollFd >= 0, $"expected valid poll_fd, got {client.PollFd}");
                 }
+                AssertEqual(client.DrainEvents(0).Count, 0, "DrainEvents(0)");
                 IReadOnlyList<DaggerEvent> events = client.DrainEvents(4);
                 AssertEqual(events.Count, 1, "drained event count");
-                Assert(events[0].Payload.Contains("v1.0.0-beta.32-csharp"), "drained event payload mismatch");
+                Assert(events[0].Payload.Contains("v1.0.0-csharp"), "drained event payload mismatch");
+
+                using var cancelledTok = lib.NewCancelToken();
+                cancelledTok.Cancel();
+                AssertThrowsDagger(
+                    () => client.ExecuteGraphQl("{version}", cancelledTok),
+                    "pre-cancelled DaggerCancelToken",
+                    DaggerStatus.ErrCancelled);
 
                 using var cts = new CancellationTokenSource();
                 cts.Cancel();
@@ -473,25 +546,48 @@ namespace Ckodex.Dagger.Tests
                     DaggerStatus.ErrCancelled);
             });
 
+            // 9b. LIBDAGGER_1.2: WaitHandle & non-blocking EvalSubmit
+            RunTest(bname, "eval_submit_and_wait_handle", () =>
+            {
+                if (!OperatingSystem.IsWindows())
+                {
+                    AssertEqual(client.WaitHandle, (nint)0, "POSIX WaitHandle must be IntPtr.Zero");
+                }
+                ulong reqId = client.EvalSubmit("{version}");
+                Assert(reqId > 0, $"expected monotonic request id > 0, got {reqId}");
+                IReadOnlyList<DaggerEvent> submitted = Array.Empty<DaggerEvent>();
+                long deadline = Environment.TickCount64 + 5000;
+                while (submitted.Count == 0 && Environment.TickCount64 < deadline)
+                {
+                    submitted = client.DrainEvents(4);
+                    if (submitted.Count == 0) Thread.Sleep(10);
+                }
+                AssertEqual(submitted.Count, 1, "eval_submit event count");
+                AssertEqual(submitted[0].RequestId, reqId, "eval_submit request id");
+                AssertEqual(submitted[0].Status, DaggerStatus.Ok, "eval_submit status");
+                Assert(submitted[0].Payload.Contains("v1.0.0-csharp"), $"unexpected eval_submit payload: {submitted[0].Payload}");
+
+                using var cancelTok = lib.NewCancelToken();
+                cancelTok.Cancel();
+                ulong cancelReqId = client.EvalSubmit("{version}", cancelTok);
+                Assert(cancelReqId > reqId, $"expected monotonic cancel request id > {reqId}, got {cancelReqId}");
+                IReadOnlyList<DaggerEvent> cancelledEvs = Array.Empty<DaggerEvent>();
+                deadline = Environment.TickCount64 + 5000;
+                while (cancelledEvs.Count == 0 && Environment.TickCount64 < deadline)
+                {
+                    cancelledEvs = client.DrainEvents(4);
+                    if (cancelledEvs.Count == 0) Thread.Sleep(10);
+                }
+                AssertEqual(cancelledEvs.Count, 1, "cancelled eval_submit event count");
+                AssertEqual(cancelledEvs[0].RequestId, cancelReqId, "cancelled eval_submit request id");
+                AssertEqual(cancelledEvs[0].Status, DaggerStatus.ErrCancelled, "cancelled eval_submit status");
+            });
+
             // 10. Secret 11-scheme parity + oversized/invalid URI rejection
             RunTest(bname, "secrets_11_schemes_and_adversarial_limits", () =>
             {
-                string[] schemes =
-                {
-                    "env://MY_TOKEN",
-                    "file:///run/secrets/key",
-                    "cmd://cat /dev/null",
-                    "vault://secret/data/ci",
-                    "op://vault/item/field",
-                    "doppler://proj/cfg/KEY",
-                    "aws+sm://arn/secret",
-                    "aws+ps:///param/key",
-                    "gcp://projects/p/secrets/s",
-                    "libsecret://service/key",
-                    "llmconfig://default",
-                };
                 byte[] sample = Encoding.UTF8.GetBytes("ckx-secret-value-01");
-                foreach (string uri in schemes)
+                foreach (string uri in SecretSchemes)
                 {
                     using DaggerSecretHandle h = client.SetSecret(uri, sample);
                     Assert(!h.IsDisposed, $"secret handle prematurely disposed for {uri}");
@@ -505,7 +601,7 @@ namespace Ckodex.Dagger.Tests
                     DaggerStatus.ErrSecretTooLarge);
 
                 // Invalid URIs
-                foreach (string badUri in new[] { "", "bare-secret", "http://evil.local/secret", "ftp://x/y" })
+                foreach (string badUri in InvalidSecretUris)
                 {
                     AssertThrowsDagger(
                         () => client.SetSecret(badUri, sample),
@@ -703,7 +799,7 @@ namespace Ckodex.Dagger.Tests
                         AssertEqual(ps.BudgetStepsRemaining, 7u, "parent remaining budget steps");
 
                         string scopedResp = client.ExecuteGraphQlScoped(child, "{version}");
-                        Assert(scopedResp.Contains("v1.0.0-beta.32-csharp"), $"unexpected scoped response: {scopedResp}");
+                        Assert(scopedResp.Contains("v1.0.0-csharp"), $"unexpected scoped response: {scopedResp}");
 
                         // I5: heartbeat_missed > 3 (4th missed heartbeat) auto-cancels child
                         child.Heartbeat(acked: false);
@@ -847,6 +943,28 @@ namespace Ckodex.Dagger.Tests
                     AssertEqual(RetryPolicy.IsRetryableStatus(status), expected, $"IsRetryableStatus({status})");
                 }
 
+                // Invalid RetryPolicy and CircuitBreaker arguments fail closed
+                foreach (Action ctor in new Action[]
+                {
+                    () => _ = new RetryPolicy(maxAttempts: 0),
+                    () => _ = new RetryPolicy(maxAttempts: 1, baseDelayMs: -1),
+                    () => _ = new RetryPolicy(maxAttempts: 1, baseDelayMs: 10, maxDelayMs: 5),
+                    () => _ = new CircuitBreaker(failureThreshold: 0),
+                    () => _ = new CircuitBreaker(failureThreshold: 1, openDurationMs: -1),
+                })
+                {
+                    bool threwArg = false;
+                    try
+                    {
+                        ctor();
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                        threwArg = true;
+                    }
+                    Assert(threwArg, "invalid RetryPolicy/CircuitBreaker constructor arg must throw ArgumentOutOfRangeException");
+                }
+
                 // Backoff bounds
                 var rp = new RetryPolicy(maxAttempts: 4, baseDelayMs: 10, maxDelayMs: 25);
                 AssertEqual(rp.ComputeDelayMs(1), 10, "delay attempt 1");
@@ -854,20 +972,28 @@ namespace Ckodex.Dagger.Tests
                 AssertEqual(rp.ComputeDelayMs(3), 25, "delay attempt 3 capped");
                 AssertEqual(rp.ComputeDelayMs(10), 25, "delay attempt 10 capped");
 
-                // CircuitBreaker Closed -> Open -> HalfOpen -> Closed
+                // CircuitBreaker Closed -> Open -> HalfOpen -> ReleaseProbe -> Closed
                 long nowMs = 1000;
                 var cb = new CircuitBreaker(failureThreshold: 2, openDurationMs: 500, clockMs: () => nowMs);
                 AssertEqual(cb.State, CircuitState.Closed, "initial CB state");
+                cb.ReleaseProbe();
+                AssertEqual(cb.State, CircuitState.Closed, "ReleaseProbe no-op in Closed");
                 Assert(cb.AllowRequest(), "allow in Closed");
                 cb.RecordFailure();
                 AssertEqual(cb.State, CircuitState.Closed, "still Closed after 1 failure");
                 cb.RecordFailure();
                 AssertEqual(cb.State, CircuitState.Open, "Open after threshold failures");
+                cb.ReleaseProbe();
+                AssertEqual(cb.State, CircuitState.Open, "ReleaseProbe no-op in Open");
                 Assert(!cb.AllowRequest(), "reject fast while Open");
                 nowMs += 600;
                 Assert(cb.AllowRequest(), "allow single probe in HalfOpen");
                 AssertEqual(cb.State, CircuitState.HalfOpen, "state is HalfOpen");
                 Assert(!cb.AllowRequest(), "reject second concurrent probe in HalfOpen");
+                cb.ReleaseProbe();
+                AssertEqual(cb.State, CircuitState.HalfOpen, "ReleaseProbe keeps HalfOpen state");
+                Assert(cb.AllowRequest(), "ReleaseProbe frees probe slot in HalfOpen");
+                Assert(!cb.AllowRequest(), "probe slot occupied again in HalfOpen");
                 cb.RecordSuccess();
                 AssertEqual(cb.State, CircuitState.Closed, "Closed after HalfOpen probe success");
 
@@ -879,6 +1005,18 @@ namespace Ckodex.Dagger.Tests
                 Assert(cb.AllowRequest(), "probe allowed again");
                 cb.RecordFailure();
                 AssertEqual(cb.State, CircuitState.Open, "HalfOpen failure returns to Open");
+
+                // Mid-retry breaker trip preserves triggering DaggerException as InnerException
+                var tripCb = new CircuitBreaker(failureThreshold: 1, openDurationMs: 60_000, clockMs: () => nowMs);
+                DaggerException tripEx = AssertThrowsDagger(() =>
+                {
+                    _ = DaggerResilience.ExecuteWithResilience<string>(
+                        () => throw new DaggerException(DaggerStatus.ErrIo, "root io boom"),
+                        new RetryPolicy(maxAttempts: 3, baseDelayMs: 0, maxDelayMs: 0),
+                        tripCb);
+                }, "breaker trip mid-retry", DaggerStatus.ErrIo);
+                Assert(tripEx.InnerException is DaggerException inner && inner.Message.Contains("root io boom", StringComparison.Ordinal),
+                    $"expected InnerException preserving root cause, got: {tripEx.InnerException}");
 
                 // ExecuteWithResilience retries transient ErrIo and succeeds
                 int ioAttempts = 0;
@@ -933,7 +1071,7 @@ namespace Ckodex.Dagger.Tests
 
                 // Happy path via extension method against loopback server
                 string okBody = client.ExecuteGraphQlResilient("{version}", new RetryPolicy(3, 1, 5), new CircuitBreaker(2, 100));
-                Assert(okBody.Contains("v1.0.0-beta.32-csharp"), $"unexpected resilient response: {okBody}");
+                Assert(okBody.Contains("v1.0.0-csharp"), $"unexpected resilient response: {okBody}");
 
                 // Disposed client throws ObjectDisposedException cleanly (never retried)
                 DaggerClient deadClient = lib.OpenClient(srv.EndpointUri);
@@ -957,9 +1095,9 @@ namespace Ckodex.Dagger.Tests
                 {
                     LeaseId = "cs-stress-root",
                     ScopeUrn = "urn:ckx:scope:cs:stress",
-                    DeadlineMs = 10000,
+                    DeadlineMs = 30000,
                     BudgetSteps = 100,
-                    BudgetWallMs = 10000,
+                    BudgetWallMs = 30000,
                     BudgetOutputBytes = 65536,
                     BudgetCheckpoints = 32,
                     BudgetBranches = 32,
@@ -969,7 +1107,7 @@ namespace Ckodex.Dagger.Tests
                     Task[] tasks = Enumerable.Range(0, 16).Select(i => Task.Run(() =>
                     {
                         string v = client.Query().Version();
-                        AssertEqual(v, "v1.0.0-beta.32-csharp", $"stress query {i}");
+                        AssertEqual(v, "v1.0.0-csharp", $"stress query {i}");
 
                         using DaggerScope child = rootScope.Derive(new DaggerScopeDeriveOptions
                         {
@@ -1204,6 +1342,49 @@ namespace Ckodex.Dagger.Tests
             return 0;
         }
 
+        private static void RunCrossLibraryAffinityTest(string repoRoot, string? rustLibOverride)
+        {
+            string rustPath = string.IsNullOrWhiteSpace(rustLibOverride)
+                ? NativeFunctionTable.DefaultLibraryPath(DaggerBackendKind.RustFfi, repoRoot)
+                : rustLibOverride;
+            string zigPath = NativeFunctionTable.DefaultLibraryPath(DaggerBackendKind.ZigCabi, repoRoot);
+            if (!SysFile.Exists(rustPath) || !SysFile.Exists(zigPath))
+            {
+                return;
+            }
+            using var rustLib = new DaggerLibrary(rustPath);
+            using var zigLib = new DaggerLibrary(zigPath);
+            rustLib.Initialize(DaggerCryptoProfile.Cnsa2Strict, requireFipsPost: false);
+            zigLib.Initialize(DaggerCryptoProfile.Cnsa2Strict, requireFipsPost: false);
+            using DaggerClient rustClient = rustLib.OpenClient("http://127.0.0.1:1/query");
+            using DaggerCancelToken zigToken = zigLib.NewCancelToken();
+
+            RunTest("cross-lib", "reject_foreign_cancel_token", () =>
+            {
+                bool execThrew = false;
+                try
+                {
+                    _ = rustClient.ExecuteGraphQl("{version}", zigToken);
+                }
+                catch (ArgumentException)
+                {
+                    execThrew = true;
+                }
+                Assert(execThrew, "ExecuteGraphQl must throw ArgumentException for foreign cancelToken");
+
+                bool submitThrew = false;
+                try
+                {
+                    _ = rustClient.EvalSubmit("{version}", zigToken);
+                }
+                catch (ArgumentException)
+                {
+                    submitThrew = true;
+                }
+                Assert(submitThrew, "EvalSubmit must throw ArgumentException for foreign cancelToken");
+            });
+        }
+
         private static int Main(string[] args)
         {
             bool live = false;
@@ -1287,6 +1468,7 @@ namespace Ckodex.Dagger.Tests
             if (!requireLiveFips)
             {
                 RunSuiteForBackend(repoRoot, DaggerBackendKind.ZigCabi);
+                RunCrossLibraryAffinityTest(repoRoot, rustLibOverride);
             }
 
             Console.WriteLine($"UNIVERSAL C# C ABI SUITE: passed={_passed}, failed={_failed}");

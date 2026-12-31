@@ -477,11 +477,46 @@ func (p ShutdownPlan) Validate() error {
 	if p.Settle < 0 || p.Cancel < 0 || p.Abort < 0 || p.Release < 0 {
 		return errors.New("invalid shutdown plan (I12): negative phase budget")
 	}
-	sum := p.Settle + p.Cancel + p.Abort + p.Finalize + p.Release
-	if sum < 0 || sum > p.ShutdownDeadline {
-		return fmt.Errorf("invalid shutdown plan (I12): phase sum %v exceeds deadline %v", sum, p.ShutdownDeadline)
+	rem := p.ShutdownDeadline
+	for _, phase := range []time.Duration{p.Settle, p.Cancel, p.Abort, p.Finalize, p.Release} {
+		if phase > rem {
+			return fmt.Errorf("invalid shutdown plan (I12): phase budgets exceed deadline %v", p.ShutdownDeadline)
+		}
+		rem -= phase
 	}
 	return nil
+}
+
+func clampChildShutdownPlan(plan ShutdownPlan, remaining time.Duration) (ShutdownPlan, error) {
+	if remaining <= 0 {
+		return ShutdownPlan{}, errors.New("parent shutdown deadline exhausted")
+	}
+	child := ShutdownPlan{ShutdownDeadline: remaining}
+	left := remaining
+	take := func(want time.Duration) time.Duration {
+		if want <= 0 || left <= 0 {
+			return 0
+		}
+		if want > left {
+			got := left
+			left = 0
+			return got
+		}
+		left -= want
+		return want
+	}
+	child.Finalize = take(plan.Finalize)
+	if child.Finalize <= 0 {
+		return ShutdownPlan{}, errors.New("insufficient remaining shutdown deadline for child finalize")
+	}
+	child.Settle = take(plan.Settle)
+	child.Cancel = take(plan.Cancel)
+	child.Abort = take(plan.Abort)
+	child.Release = take(plan.Release)
+	if err := child.Validate(); err != nil {
+		return ShutdownPlan{}, err
+	}
+	return child, nil
 }
 
 // Receipt types emitted exclusively through EvidenceLease (I7–I8).
@@ -525,6 +560,7 @@ type ChildOutcome struct {
 	FinalPhase       ScopePhase
 	CancelRecord     *CancelRecord
 	CompletedCleanly bool
+	ShutdownError    string
 }
 
 type ShutdownReceipt struct {
@@ -720,8 +756,8 @@ func (e *EvidenceLease) EmitShutdown(rec *CancelRecord, children []ChildOutcome,
 	tp := e.trace.String()
 	var parts []string
 	for _, c := range children {
-		parts = append(parts, fmt.Sprintf("%s:%s:%s:%t:%s",
-			c.ChildLeaseID, c.ScopeURN, c.FinalPhase, c.CompletedCleanly, c.CancelRecord.CanonicalString()))
+		parts = append(parts, fmt.Sprintf("%s:%s:%s:%t:%s:%s",
+			c.ChildLeaseID, c.ScopeURN, c.FinalPhase, c.CompletedCleanly, c.CancelRecord.CanonicalString(), c.ShutdownError))
 	}
 	digest := sha384Hex(fmt.Sprintf("shutdown|%s|%s|%s|%s|%s|%s|%d",
 		e.scopeURN, e.leaseID, rec.CanonicalString(), strings.Join(parts, ";"), strings.Join(rel, ","), tp, nowMs))
@@ -792,11 +828,16 @@ type Scope struct {
 	grantedDeps       []DependencySpec
 	children          []*Scope
 	deriveSeq         uint64
-	wg                sync.WaitGroup
+	activeTasks       int
+	quiescentCh       chan struct{}
 	ctx               context.Context
 	cancelCause       context.CancelCauseFunc
 	stopParentWatch   func() bool
 	stopDeadline      context.CancelFunc
+	closing           bool
+	shutdownOnce      sync.Once
+	shutdownReceipt   *ShutdownReceipt
+	shutdownErr       error
 	hub               *observabilityHub
 }
 
@@ -871,10 +912,15 @@ func BootScope(parentCtx context.Context, cfg BootConfig) (*Scope, *ReadinessRec
 
 		ev, evErr := s.EvidenceLease(s.evidenceDeadline)
 		if evErr != nil {
-			return nil, nil, nil, err
+			s.emitEvent(ChannelEvidence, "I7-I8", "scope.receipt.init_failed_error", evErr.Error(), false)
+			return nil, nil, nil, fmt.Errorf("%w (evidence lease failed: %v)", err, evErr)
 		}
 		defer ev.Close()
-		receipt, _ := ev.EmitInitFailed(failedPhase, err.Error(), cause, rev)
+		receipt, recErr := ev.EmitInitFailed(failedPhase, err.Error(), cause, rev)
+		if recErr != nil {
+			s.emitEvent(ChannelEvidence, "I7-I8", "scope.receipt.init_failed_error", recErr.Error(), false)
+			return nil, nil, nil, fmt.Errorf("%w (init_failed receipt emission failed: %v)", err, recErr)
+		}
 		if receipt != nil {
 			s.emitReceiptEvent("init_failed", receipt.ReceiptSHA384)
 		}
@@ -964,10 +1010,9 @@ func BootScope(parentCtx context.Context, cfg BootConfig) (*Scope, *ReadinessRec
 	}
 	s.emitReceiptEvent("readiness", ready.ReceiptSHA384)
 	s.mu.Lock()
-	s.phase = PhaseReady
 	s.phase = PhaseServing
 	s.mu.Unlock()
-	s.emitEvent(ChannelExecution, "I10", "scope.boot.phase", "ready->serving", true)
+	s.emitEvent(ChannelExecution, "I10", "scope.boot.phase", "verified->serving", true)
 
 	return s, ready, nil, nil
 }
@@ -1006,6 +1051,9 @@ func (s *Scope) Derive(att Attenuation) (*Scope, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.closing {
+		return nil, errors.New("cannot derive while parent scope is draining (I4)")
+	}
 	switch s.phase {
 	case PhaseDraining:
 		return nil, errors.New("cannot derive while parent scope is draining (I4)")
@@ -1169,19 +1217,46 @@ func (s *Scope) EvidenceLease(deadline time.Duration) (*EvidenceLease, error) {
 	}, nil
 }
 
+func cloneCancelRecord(src *CancelRecord) *CancelRecord {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.History = append([]CancelCause(nil), src.History...)
+	return &cp
+}
+
+func (s *Scope) beginTaskLocked() {
+	if s.activeTasks == 0 {
+		s.quiescentCh = make(chan struct{})
+	}
+	s.activeTasks++
+}
+
+func (s *Scope) endTask() {
+	s.mu.Lock()
+	s.activeTasks--
+	if s.activeTasks == 0 && s.quiescentCh != nil {
+		close(s.quiescentCh)
+		s.quiescentCh = nil
+	}
+	s.mu.Unlock()
+}
+
 func (s *Scope) waitQuiescent(timeout time.Duration) bool {
 	if timeout <= 0 {
 		return false
 	}
-	done := make(chan struct{})
-	go func() {
-		s.wg.Wait()
-		close(done)
-	}()
+	s.mu.Lock()
+	ch := s.quiescentCh
+	s.mu.Unlock()
+	if ch == nil {
+		return true
+	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case <-done:
+	case <-ch:
 		return true
 	case <-timer.C:
 		return false
@@ -1189,98 +1264,135 @@ func (s *Scope) waitQuiescent(timeout time.Duration) bool {
 }
 
 // Shutdown executes Drain -> Settle -> Cancel -> Abort -> Finalize -> Release (I8, I11, I12).
+// Shutdown is idempotent: once validated, the teardown runs exactly once and subsequent
+// callers receive the recorded receipt and error.
 func (s *Scope) Shutdown(plan ShutdownPlan, releaseDep func(string)) (*ShutdownReceipt, error) {
 	if err := plan.Validate(); err != nil {
 		return nil, err
 	}
 
-	// Phase 1: Drain.
-	s.mu.Lock()
-	if s.phase != PhaseClosed {
-		s.phase = PhaseDraining
-	}
-	if s.cancelRecord == nil {
-		s.cancelRecord = NewCancelRecord(CancelCause{Kind: CauseShutdown, Detail: string(ShutdownDrain)}, CancelLevel(CancelSoft))
-	} else {
-		s.cancelRecord.Record(CancelCause{Kind: CauseShutdown, Detail: string(ShutdownDrain)}, CancelSoft)
-	}
-	kids := append([]*Scope(nil), s.children...)
-	s.mu.Unlock()
+	s.shutdownOnce.Do(func() {
+		shutdownEnd := time.Now().Add(plan.ShutdownDeadline)
+		childrenDeadline := shutdownEnd.Add(-plan.Finalize - plan.Release)
 
-	// Phase 2: Settle.
-	if !s.waitQuiescent(plan.Settle) {
-		// Phase 3: Cancel (soft).
-		s.Cancel(CancelCause{Kind: CauseShutdown, Detail: string(ShutdownCancel)}, CancelSoft)
-		if !s.waitQuiescent(plan.Cancel) {
-			// Phase 4: Abort (hard).
-			s.Cancel(CancelCause{Kind: CauseShutdown, Detail: string(ShutdownAbort)}, CancelHard)
-			_ = s.waitQuiescent(plan.Abort)
+		// Phase 1: Drain.
+		s.mu.Lock()
+		s.closing = true
+		if s.phase != PhaseClosed {
+			s.phase = PhaseDraining
 		}
-	}
+		if s.cancelRecord == nil {
+			s.cancelRecord = NewCancelRecord(CancelCause{Kind: CauseShutdown, Detail: string(ShutdownDrain)}, CancelLevel(CancelSoft))
+		} else {
+			s.cancelRecord.Record(CancelCause{Kind: CauseShutdown, Detail: string(ShutdownDrain)}, CancelSoft)
+		}
+		kids := append([]*Scope(nil), s.children...)
+		s.mu.Unlock()
 
-	// Close all child scopes recursively so I11 (no orphans) holds by construction.
-	outcomes := make([]ChildOutcome, 0, len(kids))
-	for _, kid := range kids {
-		if kid.Phase() != PhaseClosed {
-			kidPlan := ShutdownPlan{
-				ShutdownDeadline: plan.ShutdownDeadline,
-				Finalize:         plan.Finalize,
+		// Phase 2: Settle.
+		if !s.waitQuiescent(plan.Settle) {
+			// Phase 3: Cancel (soft).
+			s.Cancel(CancelCause{Kind: CauseShutdown, Detail: string(ShutdownCancel)}, CancelSoft)
+			if !s.waitQuiescent(plan.Cancel) {
+				// Phase 4: Abort (hard).
+				s.Cancel(CancelCause{Kind: CauseShutdown, Detail: string(ShutdownAbort)}, CancelHard)
+				if !s.waitQuiescent(plan.Abort) {
+					s.emitEvent(ChannelDecision, "I11-I12", "scope.shutdown.abort_quiesce_timeout", fmt.Sprintf("abort quiesce timed out after %s", plan.Abort), false)
+				}
 			}
-			_, _ = kid.Shutdown(kidPlan, nil)
 		}
-		kidRec := kid.CancelRecord()
-		clean := kidRec == nil || kidRec.EffectiveCause.Kind == CauseShutdown
-		outcomes = append(outcomes, ChildOutcome{
-			ChildLeaseID:     kid.LeaseID(),
-			ScopeURN:         kid.ScopeURN(),
-			FinalPhase:       kid.Phase(),
-			CancelRecord:     kidRec,
-			CompletedCleanly: clean,
-		})
-	}
+
+		// Close all child scopes recursively so I11 (no orphans) holds by construction.
+		outcomes := make([]ChildOutcome, 0, len(kids))
+		for _, kid := range kids {
+			var childErr error
+			if kid.Phase() != PhaseClosed {
+				rem := time.Until(childrenDeadline)
+				if rem <= 0 {
+					rem = time.Until(shutdownEnd)
+				}
+				kidPlan, planErr := clampChildShutdownPlan(plan, rem)
+				if planErr != nil {
+					childErr = fmt.Errorf("child %s shutdown budget exhausted: %w", kid.LeaseID(), planErr)
+				} else if _, err := kid.Shutdown(kidPlan, nil); err != nil {
+					childErr = fmt.Errorf("child %s shutdown failed: %w", kid.LeaseID(), err)
+				}
+				if childErr != nil {
+					s.emitEvent(ChannelDecision, "I11", "scope.shutdown.child_error", childErr.Error(), false)
+				}
+			}
+			kidRec := kid.CancelRecord()
+			clean := childErr == nil && (kidRec == nil || kidRec.EffectiveCause.Kind == CauseShutdown)
+			errMsg := ""
+			if childErr != nil {
+				errMsg = childErr.Error()
+			}
+			outcomes = append(outcomes, ChildOutcome{
+				ChildLeaseID:     kid.LeaseID(),
+				ScopeURN:         kid.ScopeURN(),
+				FinalPhase:       kid.Phase(),
+				CancelRecord:     kidRec,
+				CompletedCleanly: clean,
+				ShutdownError:    errMsg,
+			})
+		}
+
+		s.mu.Lock()
+		rec := cloneCancelRecord(s.cancelRecord)
+		rev := make([]string, 0, len(s.grantedDeps))
+		depsToRelease := make([]DependencySpec, 0, len(s.grantedDeps))
+		for i := len(s.grantedDeps) - 1; i >= 0; i-- {
+			rev = append(rev, s.grantedDeps[i].DepID)
+			depsToRelease = append(depsToRelease, s.grantedDeps[i])
+		}
+		s.mu.Unlock()
+
+		// Phase 5: Finalize via detached EvidenceLease (guarantees ShutdownReceipt even after Abort).
+		ev, err := s.EvidenceLease(plan.Finalize)
+		if err != nil {
+			s.mu.Lock()
+			s.shutdownErr = err
+			s.mu.Unlock()
+			return
+		}
+		defer ev.Close()
+		receipt, err := ev.EmitShutdown(rec, outcomes, rev)
+		if err != nil {
+			s.mu.Lock()
+			s.shutdownErr = err
+			s.mu.Unlock()
+			return
+		}
+		s.emitReceiptEvent("shutdown", receipt.ReceiptSHA384)
+
+		// Phase 6: Release dependencies in reverse topological order and close.
+		for _, d := range depsToRelease {
+			if d.Release != nil {
+				d.Release()
+			}
+			if releaseDep != nil {
+				releaseDep(d.DepID)
+			}
+		}
+		if s.stopParentWatch != nil {
+			s.stopParentWatch()
+		}
+		if s.stopDeadline != nil {
+			s.stopDeadline()
+		}
+		if rec != nil {
+			s.cancelCause(rec.EffectiveCause)
+		}
+		s.mu.Lock()
+		s.phase = PhaseClosed
+		s.shutdownReceipt = receipt
+		s.mu.Unlock()
+	})
 
 	s.mu.Lock()
-	rec := s.cancelRecord
-	rev := make([]string, 0, len(s.grantedDeps))
-	depsToRelease := make([]DependencySpec, 0, len(s.grantedDeps))
-	for i := len(s.grantedDeps) - 1; i >= 0; i-- {
-		rev = append(rev, s.grantedDeps[i].DepID)
-		depsToRelease = append(depsToRelease, s.grantedDeps[i])
-	}
+	receipt, err := s.shutdownReceipt, s.shutdownErr
 	s.mu.Unlock()
-
-	// Phase 5: Finalize via detached EvidenceLease (guarantees ShutdownReceipt even after Abort).
-	ev, err := s.EvidenceLease(plan.Finalize)
-	if err != nil {
-		return nil, err
-	}
-	defer ev.Close()
-	receipt, err := ev.EmitShutdown(rec, outcomes, rev)
-	if err != nil {
-		return nil, err
-	}
-	s.emitReceiptEvent("shutdown", receipt.ReceiptSHA384)
-
-	// Phase 6: Release dependencies in reverse topological order and close.
-	for _, d := range depsToRelease {
-		if d.Release != nil {
-			d.Release()
-		}
-		if releaseDep != nil {
-			releaseDep(d.DepID)
-		}
-	}
-	if s.stopParentWatch != nil {
-		s.stopParentWatch()
-	}
-	if s.stopDeadline != nil {
-		s.stopDeadline()
-	}
-	s.cancelCause(rec.EffectiveCause)
-	s.mu.Lock()
-	s.phase = PhaseClosed
-	s.mu.Unlock()
-	return receipt, nil
+	return receipt, err
 }
 
 // ExecuteGraphQLScoped executes a GraphQL query bound to scope cancellation via context.AfterFunc.
@@ -1288,6 +1400,9 @@ func (s *Scope) Shutdown(plan ShutdownPlan, releaseDep func(string)) (*ShutdownR
 func (c *Client) ExecuteGraphQLScoped(ctx context.Context, scope *Scope, query string) ([]byte, *CancelledActionReceipt, error) {
 	if scope == nil {
 		return nil, nil, errors.New("scope must not be nil")
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, nil, ctx.Err()
 	}
 	opDigest := sha384Hex(query)
 
@@ -1298,10 +1413,15 @@ func (c *Client) ExecuteGraphQLScoped(ctx context.Context, scope *Scope, query s
 		}
 		ev, err := scope.EvidenceLease(1500 * time.Millisecond)
 		if err != nil {
-			return nil, rec.EffectiveCause
+			scope.emitEvent(ChannelEvidence, "I7-I8", "scope.receipt.cancelled_action_error", err.Error(), false)
+			return nil, fmt.Errorf("%w (evidence lease failed: %v)", rec.EffectiveCause, err)
 		}
 		defer ev.Close()
-		receipt, _ := ev.EmitCancelledAction(opDigest, rec)
+		receipt, recErr := ev.EmitCancelledAction(opDigest, rec)
+		if recErr != nil {
+			scope.emitEvent(ChannelEvidence, "I7-I8", "scope.receipt.cancelled_action_error", recErr.Error(), false)
+			return nil, fmt.Errorf("%w (cancelled_action receipt emission failed: %v)", rec.EffectiveCause, recErr)
+		}
 		if receipt != nil {
 			scope.emitReceiptEvent("cancelled_action", receipt.ReceiptSHA384)
 		}
@@ -1310,23 +1430,25 @@ func (c *Client) ExecuteGraphQLScoped(ctx context.Context, scope *Scope, query s
 
 	scope.mu.Lock()
 	phase := scope.phase
+	closing := scope.closing
 	alreadyCancelled := scope.cancelRecord != nil
+	admitted := phase == PhaseServing && !closing && !alreadyCancelled && scope.ctx.Err() == nil
+	if admitted {
+		scope.beginTaskLocked()
+	}
 	scope.mu.Unlock()
 
-	if phase != PhaseServing {
-		if alreadyCancelled {
+	if !admitted {
+		if alreadyCancelled || scope.ctx.Err() != nil {
 			r, err := emitCancel(CancelCause{Kind: CauseDeadline})
 			return nil, r, err
 		}
+		if closing {
+			return nil, nil, fmt.Errorf("scope is draining (phase=%s)", phase)
+		}
 		return nil, nil, fmt.Errorf("scope is not serving (phase=%s)", phase)
 	}
-	if alreadyCancelled || scope.ctx.Err() != nil {
-		r, err := emitCancel(CancelCause{Kind: CauseDeadline})
-		return nil, r, err
-	}
-
-	scope.wg.Add(1)
-	defer scope.wg.Done()
+	defer scope.endTask()
 
 	tok, err := c.lib.NewCancelToken()
 	if err != nil {
@@ -1339,17 +1461,23 @@ func (c *Client) ExecuteGraphQLScoped(ctx context.Context, scope *Scope, query s
 
 	var stopCaller func() bool
 	if ctx != nil && ctx != scope.ctx {
-		stopCaller = context.AfterFunc(ctx, func() {
-			scope.Cancel(CancelCause{Kind: CauseParentCancelled, Detail: "caller-context"}, CancelHard)
-			tok.Cancel()
-		})
+		stopCaller = context.AfterFunc(ctx, tok.Cancel)
 		defer stopCaller()
 	}
 
 	resp, execErr := c.ExecuteGraphQL(query, tok)
 	if execErr != nil {
+		if scope.ctx.Err() != nil {
+			scope.emitEvent(ChannelExecution, "I8", "scope.action", "cancelled", false)
+			r, cErr := emitCancel(CancelCause{Kind: CauseDeadline})
+			return nil, r, cErr
+		}
+		if ctx != nil && ctx.Err() != nil {
+			scope.emitEvent(ChannelExecution, "", "scope.action", "caller-cancelled", false)
+			return nil, nil, ctx.Err()
+		}
 		var abiErr *AbiError
-		if (errors.As(execErr, &abiErr) && abiErr.Status == StatusErrCancelled) || scope.ctx.Err() != nil {
+		if errors.As(execErr, &abiErr) && abiErr.Status == StatusErrCancelled {
 			scope.emitEvent(ChannelExecution, "I8", "scope.action", "cancelled", false)
 			r, cErr := emitCancel(CancelCause{Kind: CauseDeadline})
 			return nil, r, cErr
@@ -1361,6 +1489,10 @@ func (c *Client) ExecuteGraphQLScoped(ctx context.Context, scope *Scope, query s
 		scope.emitEvent(ChannelExecution, "I8", "scope.action", "cancelled", false)
 		r, cErr := emitCancel(CancelCause{Kind: CauseDeadline})
 		return nil, r, cErr
+	}
+	if ctx != nil && ctx.Err() != nil {
+		scope.emitEvent(ChannelExecution, "", "scope.action", "caller-cancelled", false)
+		return nil, nil, ctx.Err()
 	}
 	scope.emitEvent(ChannelExecution, "", "scope.action", "ok", true)
 	return resp, nil, nil

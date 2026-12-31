@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package ckx.zygote.v1;
 
+option go_package = "github.com/ckodex-labs/dagger-stack/gen/ckx/zygote/v1;zygotev1";
+
 enum ContainerState {
   CONTAINER_STATE_UNSPECIFIED = 0;
   CONTAINER_STATE_CREATING = 1;

@@ -19,13 +19,15 @@ pub mod time_guard;
 pub mod tls;
 
 pub use http::{
-    LoopbackSessionClient, UnixSessionClient, WireScopeHeaders, decode_base64, decode_chunked_body,
-    encode_base64, format_http1_graphql_request_scoped,
+    CANCEL_POLL_SLICE, HttpCancel, HttpTarget, LoopbackSessionClient, UnixSessionClient,
+    WireScopeHeaders, decode_base64, decode_chunked_body, encode_base64,
+    execute_http1_graphql_scoped_with_deadline, execute_http1_graphql_with_deadline,
+    format_http1_graphql_request_scoped,
 };
 pub use leased_scope::{
-    BootHooks, EvidenceLease, HeartbeatLoopHandle, LiveScope, RESET_EVIDENCE_CONTEXT,
-    SCOPE_LEASE_TOKEN_CONTEXT, SCOPE_RECEIPT_CONTEXT, ScopeReceiptPayload, SignedResetEvidence,
-    SignedScopeLeaseToken, SignedScopeReceipt, TapHandle, TaskGuard,
+    BootHooks, CancelHookGuard, CancelObserver, EvidenceLease, HeartbeatLoopHandle, LiveScope,
+    RESET_EVIDENCE_CONTEXT, SCOPE_LEASE_TOKEN_CONTEXT, SCOPE_RECEIPT_CONTEXT, ScopeReceiptPayload,
+    SignedResetEvidence, SignedScopeLeaseToken, SignedScopeReceipt, TapHandle, TaskGuard,
 };
 pub use oidc::{
     JwkKey, OidcDiscoveryClient, OidcDiscoveryConfig, OidcProviderMetadata,
@@ -42,11 +44,12 @@ pub use oras::{
 pub use pki_guard::{SanitizedBundleResult, TrustStoreAuditReport, TrustStoreGuard};
 pub use receipt::{
     DSSE_PAYLOAD_TYPE_IN_TOTO, DSSE_SLSA_CONTEXT, DsseEnvelope, DsseSignature, ExecutionReceipt,
-    IN_TOTO_STATEMENT_TYPE, MlDsa87Signer, OFFLINE_BUNDLE_CONTEXT, RECEIPT_CONTEXT,
-    ResetAuthorityEntry, SLSA_PROVENANCE_V1_PREDICATE, SLSA_VSA_V1_PREDICATE, SignedOfflineBundle,
-    TrustedSignerEntry, dsse_pae, parse_reset_authorities, validate_jwks_structured,
-    validate_trusted_root_structured, verify_dsse_slsa_v1, verify_dsse_slsa_vsa_v1,
-    verify_offline_bundle_and_root, verify_offline_bundle_and_root_for_profile,
+    IN_TOTO_STATEMENT_TYPE, MLDSA87_SIG_LEN, MlDsa87Signer, OFFLINE_BUNDLE_CONTEXT,
+    RECEIPT_CONTEXT, ResetAuthorityEntry, SLSA_PROVENANCE_V1_PREDICATE, SLSA_VSA_V1_PREDICATE,
+    SignedOfflineBundle, TrustedSignerEntry, dsse_pae, parse_reset_authorities,
+    validate_jwks_structured, validate_trusted_root_structured, verify_dsse_slsa_v1,
+    verify_dsse_slsa_vsa_v1, verify_offline_bundle_and_root,
+    verify_offline_bundle_and_root_for_profile,
 };
 pub use spiffe::{RotatingSvidSource, SvidWatcherHandle};
 pub use time_guard::{

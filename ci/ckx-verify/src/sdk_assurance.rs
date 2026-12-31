@@ -8,28 +8,11 @@ use std::process::Command;
 use libdagger_adapters::{MlDsa87Signer, OFFLINE_BUNDLE_CONTEXT, SignedOfflineBundle};
 use serde_json::{Value, json};
 
-use crate::{rel_posix, sha256_hex, sha384_hex, walk_files};
+use crate::{
+    SKIP_DIRS, git_commit_and_clean, parse_sha384sums, read_release_version, rel_posix, sha256_hex,
+    sha384_hex, strip_rust_cfg_test_blocks, strip_zig_test_blocks, walk_files,
+};
 
-const SKIP_DIRS: &[&str] = &[
-    "target",
-    "target-cabi",
-    "target-cabi-fips",
-    "target-wasm",
-    ".win-target",
-    ".build",
-    "bin",
-    "obj",
-    ".zig-cache",
-    "zig-out",
-    "zig-out-fips",
-    ".git",
-    ".cache",
-    "artifacts",
-    "__pycache__",
-    "node_modules",
-];
-
-const DEFAULT_SOURCE_DATE_EPOCH: u64 = 1_704_067_200;
 const MANIFEST_SCHEMA: &str = "ckodex.dagger.sdk-release-manifest.v1";
 
 struct SdkSpec {
@@ -117,16 +100,18 @@ fn read_dir_text(dir: &Path, exts: &[&str]) -> Result<String, String> {
     walk_files(dir, SKIP_DIRS, &mut files)?;
     let mut combined = String::new();
     for path in files {
-        let ext_ok = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| exts.contains(&e));
-        if !ext_ok {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !exts.contains(&ext) {
             continue;
         }
-        let content =
+        let raw =
             fs::read_to_string(&path).map_err(|e| format!("read '{}': {e}", path.display()))?;
-        combined.push_str(&content);
+        let active = match ext {
+            "rs" => strip_rust_cfg_test_blocks(&raw),
+            "zig" => strip_zig_test_blocks(&raw),
+            _ => raw,
+        };
+        combined.push_str(&active);
         combined.push('\n');
     }
     Ok(combined)
@@ -177,38 +162,40 @@ pub fn audit(root: &Path) -> Result<SdkAuditReport, String> {
         }
     }
 
-    // Resilience primitives across SDKs.
-    let all_sdks_text = read_dir_text(
-        &root.join("sdks"),
-        &["rs", "zig", "go", "swift", "cs", "py", "mjs"],
-    )?;
-    check_contains(
-        &all_sdks_text,
-        "sdks/*",
-        "RetryPolicy",
-        &mut passed,
-        &mut failures,
-    );
-    check_contains(
-        &all_sdks_text,
-        "sdks/*",
-        "CircuitBreaker",
-        &mut passed,
-        &mut failures,
-    );
-    check_any(
-        &all_sdks_text,
-        "sdks/* (non-retryable security error classification)",
-        &[
-            "is_retryable",
-            "IsRetryable",
-            "non_retryable",
-            "NonRetryable",
-            "isRetryable",
-        ],
-        &mut passed,
-        &mut failures,
-    );
+    // Resilience primitives verified independently per SDK (never globally concatenated).
+    for spec in SDK_SPECS {
+        let sdk_text = read_dir_text(
+            &root.join(spec.dir),
+            &["rs", "zig", "go", "swift", "cs", "py", "mjs"],
+        )?;
+        check_contains(
+            &sdk_text,
+            spec.dir,
+            "RetryPolicy",
+            &mut passed,
+            &mut failures,
+        );
+        check_contains(
+            &sdk_text,
+            spec.dir,
+            "CircuitBreaker",
+            &mut passed,
+            &mut failures,
+        );
+        check_any(
+            &sdk_text,
+            &format!("{} (non-retryable security error classification)", spec.dir),
+            &[
+                "is_retryable",
+                "IsRetryable",
+                "non_retryable",
+                "NonRetryable",
+                "isRetryable",
+            ],
+            &mut passed,
+            &mut failures,
+        );
+    }
 
     // Language-binding memory safety markers.
     let ffi_text = read_dir_text(&root.join("client-core/rust/libdagger-ffi/src"), &["rs"])?;
@@ -404,43 +391,17 @@ pub fn audit(root: &Path) -> Result<SdkAuditReport, String> {
     })
 }
 
-fn source_date_epoch() -> u64 {
-    std::env::var("SOURCE_DATE_EPOCH")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_SOURCE_DATE_EPOCH)
+fn source_date_epoch(root: &Path) -> u64 {
+    crate::resolve_source_date_epoch(root)
 }
 
-fn read_release_version(root: &Path) -> Result<String, String> {
-    let p = root.join("RELEASE_VERSION");
-    let v = fs::read_to_string(&p)
-        .map_err(|e| format!("read '{}': {e}", p.display()))?
-        .trim()
-        .to_string();
-    if v.is_empty() {
-        return Err("RELEASE_VERSION is empty".to_string());
+fn replace_required(text: &str, from: &str, to: &str, rel: &str) -> Result<String, String> {
+    if !text.contains(from) {
+        return Err(format!(
+            "expected rewrite needle '{from}' not found in '{rel}'"
+        ));
     }
-    Ok(v)
-}
-
-fn git_commit_and_clean(root: &Path) -> (String, bool) {
-    let commit = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .unwrap_or_else(|| "0".repeat(40));
-    let clean = Command::new("git")
-        .args(["status", "--short"])
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim().is_empty());
-    (commit, clean)
+    Ok(text.replace(from, to))
 }
 
 fn write_octal(field: &mut [u8], value: u64) {
@@ -555,8 +516,8 @@ fn compute_sdk_bundle_root(entries: &[(&str, &str)]) -> String {
 /// `SDK_RELEASE_MANIFEST.json`, `ML-DSA-87` signature, `trusted-root.json`, and `SHA384SUMS`.
 pub fn package_sdks(root: &Path, out_dir: &Path) -> Result<(), String> {
     let version = read_release_version(root)?;
-    let epoch = source_date_epoch();
-    let (git_commit, git_tree_clean) = git_commit_and_clean(root);
+    let epoch = source_date_epoch(root);
+    let (git_commit, git_tree_clean) = git_commit_and_clean(root)?;
 
     if out_dir.exists() {
         fs::remove_dir_all(out_dir).map_err(|e| format!("clean '{}': {e}", out_dir.display()))?;
@@ -589,10 +550,140 @@ pub fn package_sdks(root: &Path, out_dir: &Path) -> Result<(), String> {
         walk_files(&sdk_root, SKIP_DIRS, &mut raw_files)?;
 
         let mut entries: Vec<(String, PathBuf)> = Vec::new();
+        let stage_dir = out_dir.join(format!(".stage-{}", spec.name));
+        let _ = fs::remove_dir_all(&stage_dir);
+        fs::create_dir_all(&stage_dir)
+            .map_err(|e| format!("mkdir stage '{}': {e}", stage_dir.display()))?;
+
         for f in raw_files {
             let rel = rel_posix(&sdk_root, &f);
             let archive_path = format!("{}/{}", spec.name, rel);
-            entries.push((archive_path, f));
+            let mut src_for_tar = f.clone();
+            if spec.name == "rust" && rel == "dagger-client/Cargo.toml" {
+                let raw =
+                    fs::read_to_string(&f).map_err(|e| format!("read '{}': {e}", f.display()))?;
+                let txt = replace_required(
+                    &raw,
+                    "../../../client-core/rust/",
+                    "../client-core/rust/",
+                    &rel,
+                )?;
+                let rewritten = stage_dir.join("dagger-client.Cargo.toml");
+                fs::write(&rewritten, txt)
+                    .map_err(|e| format!("write '{}': {e}", rewritten.display()))?;
+                src_for_tar = rewritten;
+            } else if spec.name == "wasm-browser" && rel == "kernel/Cargo.toml" {
+                let raw =
+                    fs::read_to_string(&f).map_err(|e| format!("read '{}': {e}", f.display()))?;
+                let txt = replace_required(
+                    &raw,
+                    "../../../client-core/rust/libdagger-domain",
+                    "../client-core/rust/libdagger-domain",
+                    &rel,
+                )?;
+                let rewritten = stage_dir.join("kernel.Cargo.toml");
+                fs::write(&rewritten, txt)
+                    .map_err(|e| format!("write '{}': {e}", rewritten.display()))?;
+                src_for_tar = rewritten;
+            } else if spec.name == "wasm-browser" && rel == "kernel/src/kernel.rs" {
+                let raw =
+                    fs::read_to_string(&f).map_err(|e| format!("read '{}': {e}", f.display()))?;
+                let txt = replace_required(
+                    &raw,
+                    "../../../../specs/policy/",
+                    "../../specs/policy/",
+                    &rel,
+                )?;
+                let rewritten = stage_dir.join("kernel.rs");
+                fs::write(&rewritten, txt)
+                    .map_err(|e| format!("write '{}': {e}", rewritten.display()))?;
+                src_for_tar = rewritten;
+            } else if spec.name == "zig" && rel == "build.zig.zon" {
+                let raw =
+                    fs::read_to_string(&f).map_err(|e| format!("read '{}': {e}", f.display()))?;
+                let txt = replace_required(
+                    &raw,
+                    "../../client-core/zig/libdagger-zig",
+                    "vendor/libdagger-zig",
+                    &rel,
+                )?;
+                let rewritten = stage_dir.join("build.zig.zon");
+                fs::write(&rewritten, txt)
+                    .map_err(|e| format!("write '{}': {e}", rewritten.display()))?;
+                src_for_tar = rewritten;
+            }
+            entries.push((archive_path, src_for_tar));
+        }
+
+        // Bundle local in-repo dependencies so every SDK tarball builds standalone.
+        if spec.name == "rust" {
+            for crate_name in ["libdagger-domain", "libdagger-adapters", "libdagger-ffi"] {
+                let cdir = root.join("client-core/rust").join(crate_name);
+                let mut cfiles = Vec::new();
+                walk_files(&cdir, SKIP_DIRS, &mut cfiles)?;
+                for cf in cfiles {
+                    let crel = rel_posix(&cdir, &cf);
+                    entries.push((format!("rust/client-core/rust/{crate_name}/{crel}"), cf));
+                }
+            }
+            let tc = root.join("rust-toolchain.toml");
+            if !tc.is_file() {
+                return Err("missing root rust-toolchain.toml".to_string());
+            }
+            entries.push(("rust/rust-toolchain.toml".to_string(), tc));
+        } else if spec.name == "wasm-browser" {
+            let cdir = root.join("client-core/rust/libdagger-domain");
+            let mut cfiles = Vec::new();
+            walk_files(&cdir, SKIP_DIRS, &mut cfiles)?;
+            for cf in cfiles {
+                let crel = rel_posix(&cdir, &cf);
+                entries.push((
+                    format!("wasm-browser/client-core/rust/libdagger-domain/{crel}"),
+                    cf,
+                ));
+            }
+            for rego in [
+                "fips_crypto.rego",
+                "zone_boundaries.rego",
+                "supply_chain.rego",
+                "leased_scope.rego",
+            ] {
+                let p = root.join("specs/policy").join(rego);
+                if p.is_file() {
+                    entries.push((format!("wasm-browser/specs/policy/{rego}"), p));
+                }
+            }
+            let tc = root.join("rust-toolchain.toml");
+            if !tc.is_file() {
+                return Err("missing root rust-toolchain.toml".to_string());
+            }
+            entries.push(("wasm-browser/rust-toolchain.toml".to_string(), tc));
+        } else if spec.name == "zig" {
+            let zdir = root.join("client-core/zig/libdagger-zig");
+            for sub in ["build.zig", "build.zig.zon"] {
+                let p = zdir.join(sub);
+                if p.is_file() {
+                    entries.push((format!("zig/vendor/libdagger-zig/{sub}"), p));
+                }
+            }
+            let zsrc = zdir.join("src");
+            let mut zfiles = Vec::new();
+            walk_files(&zsrc, SKIP_DIRS, &mut zfiles)?;
+            for zf in zfiles {
+                let zrel = rel_posix(&zdir, &zf);
+                entries.push((format!("zig/vendor/libdagger-zig/{zrel}"), zf));
+            }
+            for fx in ["signed-bundle-mldsa87.json", "trusted-root.json"] {
+                let p = root.join("specs/conformance/airgap-fixtures").join(fx);
+                if p.is_file() {
+                    entries.push((format!("zig/fixtures/{fx}"), p));
+                }
+            }
+        }
+
+        // Ship root LICENSE and NOTICE inside every SDK tarball.
+        for legal in ["LICENSE", "NOTICE"] {
+            entries.push((format!("{}/{legal}", spec.name), root.join(legal)));
         }
         for (src_rel, dst_rel) in ABI_HEADERS {
             let archive_path = format!("{}/{}", spec.name, dst_rel);
@@ -603,6 +694,7 @@ pub fn package_sdks(root: &Path, out_dir: &Path) -> Result<(), String> {
         let archive_name = format!("ckodex-dagger-sdk-{}-{version}.tar.gz", spec.name);
         let archive_path = out_dir.join(&archive_name);
         let archive_bytes = write_deterministic_tar_gz(&entries, epoch, &archive_path)?;
+        let _ = fs::remove_dir_all(&stage_dir);
         let s256 = sha256_hex(&archive_bytes);
         let s384 = sha384_hex(&archive_bytes);
 
@@ -634,7 +726,7 @@ pub fn package_sdks(root: &Path, out_dir: &Path) -> Result<(), String> {
         epoch,
         &sdk_sbom_entries,
         &abi_sbom_entries,
-    );
+    )?;
     let sbom_bytes =
         serde_json::to_vec_pretty(&sbom_doc).map_err(|e| format!("serialize {sbom_name}: {e}"))?;
     let sbom_path = out_dir.join(sbom_name);
@@ -758,8 +850,13 @@ pub fn verify_package(pkg_dir: &Path) -> Result<(), String> {
         return Err("unexpected SDK_RELEASE_MANIFEST.json schema".to_string());
     }
     let git_commit = manifest["git_commit"].as_str().unwrap_or("");
-    if git_commit.len() != 40 || !git_commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("SDK_RELEASE_MANIFEST.json missing valid 40-hex git_commit".to_string());
+    if git_commit.len() != 40
+        || !git_commit.bytes().all(|b| b.is_ascii_hexdigit())
+        || git_commit.bytes().all(|b| b == b'0')
+    {
+        return Err(
+            "SDK_RELEASE_MANIFEST.json missing valid non-zero 40-hex git_commit".to_string(),
+        );
     }
 
     let sdks = manifest["sdks"]
@@ -791,6 +888,66 @@ pub fn verify_package(pkg_dir: &Path) -> Result<(), String> {
         let got384 = sha384_hex(&bytes);
         if got256 != exp256 || got384 != exp384 {
             return Err(format!("digest mismatch for archive '{archive}'"));
+        }
+        // Verify tarball ships LICENSE, NOTICE, and zero escaping ../ path dependencies.
+        let tar_path = pkg_dir.join(archive);
+        let tar_str = tar_path.to_string_lossy().into_owned();
+        let list_out = Command::new("tar")
+            .args(["-tzf", &tar_str])
+            .output()
+            .map_err(|e| format!("tar -tzf '{archive}': {e}"))?;
+        if !list_out.status.success() {
+            return Err(format!("tar -tzf failed for '{archive}'"));
+        }
+        let members: BTreeSet<String> = String::from_utf8_lossy(&list_out.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .collect();
+        for legal in ["LICENSE", "NOTICE"] {
+            let expected_member = format!("{name}/{legal}");
+            if !members.contains(&expected_member) {
+                return Err(format!(
+                    "archive '{archive}' missing required legal file '{expected_member}'"
+                ));
+            }
+        }
+        if matches!(name, "rust" | "wasm-browser") {
+            let expected_tc = format!("{name}/rust-toolchain.toml");
+            if !members.contains(&expected_tc) {
+                return Err(format!(
+                    "archive '{archive}' missing required toolchain file '{expected_tc}'"
+                ));
+            }
+        }
+        for member in &members {
+            if !(member.ends_with("/Cargo.toml") || member.ends_with("/build.zig.zon")) {
+                continue;
+            }
+            let cat_out = Command::new("tar")
+                .args(["-xOzf", &tar_str, member])
+                .output()
+                .map_err(|e| format!("tar extract '{member}' from '{archive}': {e}"))?;
+            if !cat_out.status.success() {
+                return Err(format!(
+                    "tar extract '{member}' from '{archive}' failed ({}): {}",
+                    cat_out.status,
+                    String::from_utf8_lossy(&cat_out.stderr).trim()
+                ));
+            }
+            let text = String::from_utf8_lossy(&cat_out.stdout);
+            for line in text.lines() {
+                if let Some(pos) = line.find("path = \"../") {
+                    let after = &line[pos + "path = \"".len()..];
+                    let rel_dep = after.split('"').next().unwrap_or("");
+                    let depth = member.matches('/').count().saturating_sub(1);
+                    let ups = rel_dep.split('/').filter(|s| *s == "..").count();
+                    if ups > depth {
+                        return Err(format!(
+                            "archive '{archive}' manifest '{member}' escapes tarball root via '{rel_dep}'"
+                        ));
+                    }
+                }
+            }
         }
         sorted_pairs.push((archive.to_string(), got384.clone()));
         expected_sums.insert(archive.to_string(), got384);
@@ -865,19 +1022,21 @@ pub fn verify_package(pkg_dir: &Path) -> Result<(), String> {
 
     let sums_raw = fs::read_to_string(pkg_dir.join("SHA384SUMS"))
         .map_err(|e| format!("read SHA384SUMS: {e}"))?;
-    let mut seen_sums: BTreeMap<String, String> = BTreeMap::new();
-    for line in sums_raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Some((digest, rel)) = trimmed.split_once("  ") else {
-            return Err(format!("malformed SHA384SUMS line: '{trimmed}'"));
-        };
-        seen_sums.insert(rel.to_string(), digest.to_string());
-    }
+    let seen_sums = parse_sha384sums(&sums_raw)?;
     if seen_sums != expected_sums {
         return Err("SHA384SUMS mismatch against verified SDK package contents".to_string());
+    }
+    let mut disk_files = Vec::new();
+    walk_files(pkg_dir, &[], &mut disk_files)?;
+    let mut expected_disk: BTreeSet<String> = expected_sums.keys().cloned().collect();
+    expected_disk.insert("SHA384SUMS".to_string());
+    let actual_disk: BTreeSet<String> = disk_files.iter().map(|p| rel_posix(pkg_dir, p)).collect();
+    if actual_disk != expected_disk {
+        let extra: Vec<&String> = actual_disk.difference(&expected_disk).collect();
+        let missing: Vec<&String> = expected_disk.difference(&actual_disk).collect();
+        return Err(format!(
+            "SDK package directory contents mismatch: extra={extra:?}, missing={missing:?}"
+        ));
     }
 
     println!(
@@ -896,8 +1055,7 @@ mod tests {
     #[test]
     fn sdk_package_builds_verifies_and_rejects_tamper() {
         let root = default_repo_root();
-        let out_dir =
-            std::env::temp_dir().join(format!("ckx-sdk-package-test-{}", std::process::id()));
+        let out_dir = crate::unique_temp_dir("ckx-sdk-package-test");
         let _ = fs::remove_dir_all(&out_dir);
 
         package_sdks(&root, &out_dir).unwrap();
@@ -931,7 +1089,7 @@ mod tests {
 
     #[test]
     fn sdk_audit_passes_complete_fixture_and_fails_missing_marker() {
-        let tmp = std::env::temp_dir().join(format!("ckx-sdk-audit-test-{}", std::process::id()));
+        let tmp = crate::unique_temp_dir("ckx-sdk-audit-test");
         let _ = fs::remove_dir_all(&tmp);
 
         let files: &[(&str, &str)] = &[
@@ -945,27 +1103,27 @@ mod tests {
             ),
             (
                 "sdks/zig/src/dagger.zig",
-                "fn f() void { errdefer {}; secureZero(); }\n",
+                "const RetryPolicy = struct {}; const CircuitBreaker = struct {}; fn isRetryable() bool { return false; }\nfn f() void { errdefer {}; secureZero(); }\n",
             ),
             (
                 "sdks/go-purego/dagger.go",
-                "package g\nfunc f() { runtime.KeepAlive(nil) }\nfunc Close() {}\n",
+                "package g\ntype RetryPolicy struct{}; type CircuitBreaker struct{}; func isRetryable() bool { return false }\nfunc f() { runtime.KeepAlive(nil) }\nfunc Close() {}\n",
             ),
             (
                 "sdks/swift/Sources/D.swift",
-                "class C { let l = NSLock(); deinit { defer {} } }\n",
+                "struct RetryPolicy {} struct CircuitBreaker {} func isRetryable() -> Bool { false }\nclass C { let l = NSLock(); deinit { defer {} } }\n",
             ),
             (
                 "sdks/csharp/src/D.cs",
-                "class C : SafeHandle { void F() { ZeroMemory(); DangerousAddRef(); } }\n",
+                "class RetryPolicy {} class CircuitBreaker {} static class R { static bool IsRetryable() => false; }\nclass C : SafeHandle { void F() { ZeroMemory(); DangerousAddRef(); } }\n",
             ),
             (
                 "sdks/python-cffi/libdagger_client.py",
-                "import weakref\ndef f():\n    weakref.finalize(object(), lambda: None)\n    try:\n        pass\n    finally:\n        pass\n",
+                "import weakref\nclass RetryPolicy: pass\nclass CircuitBreaker: pass\ndef is_retryable(): return False\ndef f():\n    weakref.finalize(object(), lambda: None)\n    try:\n        pass\n    finally:\n        pass\n",
             ),
             (
                 "sdks/wasm-browser/kernel/src/lib.rs",
-                "const MAX_INPUT_BYTES: usize = 1024; const MAX_DEPTH: usize = 16;\n",
+                "struct RetryPolicy; struct CircuitBreaker; fn is_retryable() -> bool { false }\nconst MAX_INPUT_BYTES: usize = 1024; const MAX_DEPTH: usize = 16;\n",
             ),
             (
                 "third_party/vendor-rust/.cargo/config.toml",
@@ -983,6 +1141,18 @@ mod tests {
         assert_eq!(report.sdks_checked, SDK_SPECS.len());
         assert!(report.failures.is_empty());
 
+        fs::write(
+            tmp.join("sdks/zig/src/dagger.zig"),
+            "fn f() void { errdefer {}; secureZero(); }\n",
+        )
+        .unwrap();
+        assert!(audit(&tmp).is_err());
+
+        fs::write(
+            tmp.join("sdks/zig/src/dagger.zig"),
+            "const RetryPolicy = struct {}; const CircuitBreaker = struct {}; fn isRetryable() bool { return false; }\nfn f() void { errdefer {}; secureZero(); }\n",
+        )
+        .unwrap();
         fs::write(
             tmp.join("third_party/vendor-rust/.cargo/config.toml"),
             "[net]\noffline = true\n",

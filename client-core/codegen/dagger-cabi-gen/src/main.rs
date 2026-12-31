@@ -6,28 +6,24 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use dagger_cabi_gen::{
-    audit_upstream_schema, parse_module_schema, render_c11_header, render_csharp_sdk_module,
-    render_go_module_bindings, render_rust_sdk_module, render_swift_sdk_module,
-    render_upstream_core_c11_header, render_zig_bindings, to_snake_case,
+    JsonValue, audit_upstream_schema, parse_json, parse_module_schema, render_c11_header,
+    render_csharp_sdk_module, render_go_module_bindings, render_rust_sdk_module,
+    render_swift_sdk_module, render_upstream_core_c11_header, render_zig_bindings, to_snake_case,
 };
 
-fn extract_str(json: &str, key: &str) -> String {
-    let needle = format!("\"{key}\"");
-    let Some(pos) = json.find(&needle) else {
-        return "unknown".to_string();
-    };
-    let rest = &json[pos + needle.len()..];
-    let Some(colon) = rest.find(':') else {
-        return "unknown".to_string();
-    };
-    let after = rest[colon + 1..].trim_start();
-    let Some(inner) = after.strip_prefix('"') else {
-        return "unknown".to_string();
-    };
-    let Some(end) = inner.find('"') else {
-        return "unknown".to_string();
-    };
-    inner[..end].to_string()
+fn extract_provenance_field(root: &JsonValue, key: &str) -> Result<String, (u8, String)> {
+    let val = root
+        .as_obj()
+        .and_then(|m| m.get(key))
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            (
+                1,
+                format!("provenance JSON missing non-empty string '{key}'"),
+            )
+        })?;
+    Ok(val.to_string())
 }
 
 fn run() -> Result<(), (u8, String)> {
@@ -95,6 +91,20 @@ fn run() -> Result<(), (u8, String)> {
             }
             other => return Err((2, format!("unknown or incomplete flag: {other}"))),
         }
+    }
+
+    let mode_count = usize::from(input_path.is_some())
+        + usize::from(audit_path.is_some())
+        + usize::from(emit_core_path.is_some())
+        + usize::from(emit_rust_path.is_some())
+        + usize::from(emit_swift_path.is_some())
+        + usize::from(emit_csharp_path.is_some())
+        + usize::from(emit_go_mod_path.is_some());
+    if mode_count > 1 {
+        return Err((
+            2,
+            "mode flags (--input, --audit-upstream, --emit-core, --emit-rust, --emit-swift, --emit-csharp, --emit-go-module) are mutually exclusive".to_string(),
+        ));
     }
 
     if let Some(ap) = audit_path {
@@ -188,12 +198,17 @@ fn run() -> Result<(), (u8, String)> {
         let (upstream_tag, schema_sha384) = if let Some(pp) = provenance_path {
             let p_raw = fs::read_to_string(&pp)
                 .map_err(|e| (1, format!("failed to read provenance {pp}: {e}")))?;
+            let p_json = parse_json(&p_raw)
+                .map_err(|e| (1, format!("invalid provenance JSON {pp}: {e}")))?;
             (
-                extract_str(&p_raw, "upstream_tag"),
-                extract_str(&p_raw, "schema_sha384"),
+                extract_provenance_field(&p_json, "upstream_tag")?,
+                extract_provenance_field(&p_json, "schema_sha384")?,
             )
         } else {
-            ("unknown".to_string(), "unknown".to_string())
+            return Err((
+                2,
+                "--emit-go-module requires --provenance <UPSTREAM_PROVENANCE.json>".to_string(),
+            ));
         };
         let bindings = render_go_module_bindings(&raw, &mod_n, &upstream_tag, &schema_sha384)
             .map_err(|e| (1, format!("emit-go-module failed: {e}")))?;

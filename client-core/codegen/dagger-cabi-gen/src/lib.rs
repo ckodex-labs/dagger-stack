@@ -2,7 +2,7 @@
 //! Zone Z2: Ahead-of-time C ABI & Zig wrapper generator (`dagger-cabi-gen`).
 //!
 //! Parses Dagger 1.0 `clientSchemaIntrospectionJson` (including the full
-//! upstream `v1.0.0-beta.32` 149-type / 980-field introspection schema) with a
+//! upstream `v1.0.0` 158-type / 1034-field introspection schema) with a
 //! zero-dependency RFC 8259 JSON parser, audits GraphQL TypeRef coverage, and
 //! emits deterministic ISO C11 headers and Zig wrappers.
 
@@ -63,6 +63,23 @@ impl fmt::Display for CodegenError {
 
 impl std::error::Error for CodegenError {}
 
+const MAX_JSON_DEPTH: usize = 64;
+
+/// Parses a strict RFC 8259 JSON document (rejecting trailing tokens, excess recursion depth,
+/// unescaped control bytes, malformed numbers, and unpaired UTF-16 surrogates).
+pub fn parse_json(input: &str) -> Result<JsonValue, CodegenError> {
+    let mut parser = Parser::new(input);
+    let val = parser.parse_value(0)?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(CodegenError::Parse(format!(
+            "unexpected trailing token at byte {}",
+            parser.pos
+        )));
+    }
+    Ok(val)
+}
+
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -77,7 +94,9 @@ impl<'a> Parser<'a> {
     }
 
     fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
+        {
             self.pos += 1;
         }
     }
@@ -87,7 +106,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_hex4(&mut self) -> Result<u16, CodegenError> {
-        if self.pos + 4 > self.bytes.len() {
+        if self.pos.saturating_add(4) > self.bytes.len() {
             return Err(CodegenError::Parse("truncated \\uXXXX escape".to_string()));
         }
         let hex_str = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
@@ -97,14 +116,73 @@ impl<'a> Parser<'a> {
             .map_err(|e| CodegenError::Parse(format!("invalid \\uXXXX hex: {e}")))
     }
 
-    fn parse_value(&mut self) -> Result<JsonValue, CodegenError> {
+    fn parse_number(&mut self) -> Result<String, CodegenError> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => {
+                self.pos += 1;
+            }
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => {
+                return Err(CodegenError::Parse(format!(
+                    "invalid JSON number at byte {}",
+                    self.pos
+                )));
+            }
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(CodegenError::Parse(format!(
+                    "invalid JSON fractional number at byte {}",
+                    self.pos
+                )));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(CodegenError::Parse(format!(
+                    "invalid JSON exponent at byte {}",
+                    self.pos
+                )));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        std::str::from_utf8(&self.bytes[start..self.pos])
+            .map(str::to_string)
+            .map_err(|e| CodegenError::Parse(e.to_string()))
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Result<JsonValue, CodegenError> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(CodegenError::Parse(format!(
+                "JSON nesting depth exceeds maximum ({MAX_JSON_DEPTH})"
+            )));
+        }
         self.skip_ws();
         let ch = self
             .peek()
             .ok_or_else(|| CodegenError::Parse("unexpected EOF".to_string()))?;
         match ch {
-            b'{' => self.parse_object(),
-            b'[' => self.parse_array(),
+            b'{' => self.parse_object(depth + 1),
+            b'[' => self.parse_array(depth + 1),
             b'"' => Ok(JsonValue::Str(self.parse_string()?)),
             b't' => {
                 if self.bytes[self.pos..].starts_with(b"true") {
@@ -130,21 +208,10 @@ impl<'a> Parser<'a> {
                     Err(CodegenError::Parse("invalid literal".to_string()))
                 }
             }
-            b'-' | b'0'..=b'9' => {
-                let start = self.pos;
-                while self.pos < self.bytes.len()
-                    && (self.bytes[self.pos].is_ascii_digit()
-                        || matches!(self.bytes[self.pos], b'-' | b'+' | b'.' | b'e' | b'E'))
-                {
-                    self.pos += 1;
-                }
-                let s = std::str::from_utf8(&self.bytes[start..self.pos])
-                    .map_err(|e| CodegenError::Parse(e.to_string()))?;
-                Ok(JsonValue::Number(s.to_string()))
-            }
+            b'-' | b'0'..=b'9' => Ok(JsonValue::Number(self.parse_number()?)),
             _ => Err(CodegenError::Parse(format!(
-                "unexpected byte '{}' at {}",
-                ch as char, self.pos
+                "unexpected byte 0x{ch:02x} at {}",
+                self.pos
             ))),
         }
     }
@@ -161,6 +228,11 @@ impl<'a> Parser<'a> {
             if b == b'"' {
                 return String::from_utf8(out)
                     .map_err(|e| CodegenError::Parse(format!("invalid UTF-8 string: {e}")));
+            }
+            if b < 0x20 {
+                return Err(CodegenError::Parse(format!(
+                    "unescaped control byte 0x{b:02x} in JSON string"
+                )));
             }
             if b == b'\\' {
                 let esc = *self
@@ -180,7 +252,7 @@ impl<'a> Parser<'a> {
                     b'u' => {
                         let code = self.parse_hex4()?;
                         let ch = if (0xD800..=0xDBFF).contains(&code) {
-                            if self.pos + 2 <= self.bytes.len()
+                            if self.pos.saturating_add(2) <= self.bytes.len()
                                 && self.bytes[self.pos] == b'\\'
                                 && self.bytes[self.pos + 1] == b'u'
                             {
@@ -190,15 +262,29 @@ impl<'a> Parser<'a> {
                                     let cp = 0x10000
                                         + (((u32::from(code) - 0xD800) << 10)
                                             | (u32::from(low) - 0xDC00));
-                                    char::from_u32(cp).unwrap_or('\u{FFFD}')
+                                    char::from_u32(cp).ok_or_else(|| {
+                                        CodegenError::Parse(
+                                            "invalid Unicode surrogate pair".to_string(),
+                                        )
+                                    })?
                                 } else {
-                                    '\u{FFFD}'
+                                    return Err(CodegenError::Parse(
+                                        "invalid low surrogate in \\uXXXX escape".to_string(),
+                                    ));
                                 }
                             } else {
-                                '\u{FFFD}'
+                                return Err(CodegenError::Parse(
+                                    "unpaired high surrogate in \\uXXXX escape".to_string(),
+                                ));
                             }
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err(CodegenError::Parse(
+                                "unpaired low surrogate in \\uXXXX escape".to_string(),
+                            ));
                         } else {
-                            char::from_u32(u32::from(code)).unwrap_or('\u{FFFD}')
+                            char::from_u32(u32::from(code)).ok_or_else(|| {
+                                CodegenError::Parse("invalid Unicode scalar value".to_string())
+                            })?
                         };
                         let mut buf = [0u8; 4];
                         out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
@@ -217,7 +303,7 @@ impl<'a> Parser<'a> {
         Err(CodegenError::Parse("unterminated string".to_string()))
     }
 
-    fn parse_array(&mut self) -> Result<JsonValue, CodegenError> {
+    fn parse_array(&mut self, depth: usize) -> Result<JsonValue, CodegenError> {
         self.pos += 1;
         let mut items = Vec::new();
         self.skip_ws();
@@ -226,7 +312,7 @@ impl<'a> Parser<'a> {
             return Ok(JsonValue::Array(items));
         }
         loop {
-            items.push(self.parse_value()?);
+            items.push(self.parse_value(depth)?);
             self.skip_ws();
             match self.peek() {
                 Some(b',') => self.pos += 1,
@@ -239,7 +325,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_object(&mut self) -> Result<JsonValue, CodegenError> {
+    fn parse_object(&mut self, depth: usize) -> Result<JsonValue, CodegenError> {
         self.pos += 1;
         let mut map = BTreeMap::new();
         self.skip_ws();
@@ -255,8 +341,12 @@ impl<'a> Parser<'a> {
                 return Err(CodegenError::Parse("expected ':'".to_string()));
             }
             self.pos += 1;
-            let val = self.parse_value()?;
-            map.insert(key, val);
+            let val = self.parse_value(depth)?;
+            if map.insert(key.clone(), val).is_some() {
+                return Err(CodegenError::Parse(format!(
+                    "duplicate JSON object key '{key}'"
+                )));
+            }
             self.skip_ws();
             match self.peek() {
                 Some(b',') => self.pos += 1,
@@ -303,7 +393,10 @@ impl TypeRef {
                 let name = obj
                     .get("name")
                     .and_then(JsonValue::as_str)
-                    .unwrap_or("Unknown");
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        CodegenError::Parse(format!("TypeRef of kind '{kind}' missing name"))
+                    })?;
                 Ok(Self::Named {
                     kind: kind.to_string(),
                     name: name.to_string(),
@@ -386,10 +479,14 @@ pub fn to_lower_camel(name: &str) -> String {
 }
 
 fn validate_ident(ident: &str) -> Result<(), CodegenError> {
-    if ident.is_empty()
-        || !ident
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    let bytes = ident.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return Err(CodegenError::InvalidIdentifier(ident.to_string()));
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_')
+        || !bytes
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'_')
     {
         return Err(CodegenError::InvalidIdentifier(ident.to_string()));
     }
@@ -401,7 +498,7 @@ pub fn parse_module_schema(
     module_type: &str,
 ) -> Result<ModuleSchema, CodegenError> {
     validate_ident(module_type)?;
-    let root = Parser::new(json_str).parse_value()?;
+    let root = parse_json(json_str)?;
     let types = root
         .as_obj()
         .and_then(|o| o.get("__schema"))
@@ -455,10 +552,11 @@ pub fn parse_module_schema(
                 validate_ident(aname)?;
                 let type_ref = match aobj.get("type") {
                     Some(t) if !matches!(t, JsonValue::Null) => TypeRef::from_json(t)?,
-                    _ => TypeRef::Named {
-                        kind: "SCALAR".to_string(),
-                        name: "String".to_string(),
-                    },
+                    _ => {
+                        return Err(CodegenError::Parse(format!(
+                            "arg '{aname}' on field '{fname}' missing type"
+                        )));
+                    }
                 };
                 args.push(SchemaArg {
                     name: aname.to_string(),
@@ -481,7 +579,7 @@ pub fn parse_module_schema(
 }
 
 pub fn audit_upstream_schema(json_str: &str) -> Result<UpstreamAuditReport, CodegenError> {
-    let root = Parser::new(json_str).parse_value()?;
+    let root = parse_json(json_str)?;
     let types = root
         .as_obj()
         .and_then(|o| o.get("__schema"))
@@ -585,7 +683,7 @@ pub fn audit_upstream_schema(json_str: &str) -> Result<UpstreamAuditReport, Code
 }
 
 pub fn extract_enums(json_str: &str) -> Result<Vec<EnumDef>, CodegenError> {
-    let root = Parser::new(json_str).parse_value()?;
+    let root = parse_json(json_str)?;
     let types = root
         .as_obj()
         .and_then(|o| o.get("__schema"))
@@ -780,9 +878,7 @@ pub fn render_upstream_core_c11_header(json_str: &str) -> Result<String, Codegen
     };
 
     let mut out = String::new();
-    out.push_str(
-        "/* Generated by dagger-cabi-gen from upstream Dagger v1.0.0-beta.32 schema. */\n",
-    );
+    out.push_str("/* Generated by dagger-cabi-gen from upstream Dagger v1.0.0 schema. */\n");
     out.push_str("#ifndef CKODEX_DAGGER_CORE_V1_H\n#define CKODEX_DAGGER_CORE_V1_H\n\n");
     out.push_str("#include \"dagger.h\"\n\n");
     for e in &enums {
@@ -919,7 +1015,7 @@ struct FullSchemaCatalog {
 }
 
 fn parse_full_schema_catalog(json_str: &str) -> Result<FullSchemaCatalog, CodegenError> {
-    let root = Parser::new(json_str).parse_value()?;
+    let root = parse_json(json_str)?;
     let root_obj = root
         .as_obj()
         .ok_or_else(|| CodegenError::Parse("introspection root must be object".to_string()))?;
@@ -1087,12 +1183,7 @@ pub fn render_rust_sdk_module(json_str: &str) -> Result<String, CodegenError> {
 
     let mut out = String::with_capacity(256 * 1024);
     out.push_str("#![forbid(unsafe_code)]\n");
-    out.push_str(
-        "#![allow(clippy::all, dead_code, unused_variables, unused_mut, non_camel_case_types)]\n",
-    );
-    out.push_str(
-        "// @generated by dagger-cabi-gen from upstream Dagger v1.0.0-beta.32 introspection.\n",
-    );
+    out.push_str("// @generated by dagger-cabi-gen from upstream Dagger v1.0.0 introspection.\n");
     out.push_str("// Zero direct network or cryptography code exists here: executes strictly through `crate::DaggerClient`.\n\n");
     out.push_str("use std::fmt::Write as _;\n\n");
     out.push_str("use crate::{DaggerClient, SdkError};\n\n");
@@ -1119,6 +1210,9 @@ fn write_gql_str(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
             c => out.push(c),
         }
     }
@@ -1126,13 +1220,19 @@ fn write_gql_str(out: &mut String, s: &str) {
 }
 
 impl GqlLit {
-    fn format_gql(&self, out: &mut String) {
+    fn format_gql(&self, out: &mut String) -> Result<(), SdkError> {
         match self {
             Self::Str(s) => write_gql_str(out, s),
             Self::Int(n) => {
                 let _ = write!(out, "{n}");
             }
             Self::Float(f) => {
+                if !f.is_finite() {
+                    return Err(SdkError {
+                        code: 1,
+                        message: "GraphQL float argument must be finite".to_string(),
+                    });
+                }
                 let _ = write!(out, "{f}");
             }
             Self::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -1143,7 +1243,7 @@ impl GqlLit {
                     if i > 0 {
                         out.push(',');
                     }
-                    item.format_gql(out);
+                    item.format_gql(out)?;
                 }
                 out.push(']');
             }
@@ -1154,11 +1254,12 @@ impl GqlLit {
                         out.push(',');
                     }
                     let _ = write!(out, "{k}:");
-                    v.format_gql(out);
+                    v.format_gql(out)?;
                 }
                 out.push('}');
             }
         }
+        Ok(())
     }
 }
 
@@ -1224,7 +1325,7 @@ impl SelectionChain {
         next
     }
 
-    fn build_gql(&self) -> String {
+    fn build_gql(&self) -> Result<String, SdkError> {
         let mut out = String::from("{");
         for (i, step) in self.steps.iter().enumerate() {
             if i > 0 {
@@ -1238,7 +1339,7 @@ impl SelectionChain {
                         out.push(',');
                     }
                     let _ = write!(&mut out, "{k}:");
-                    v.format_gql(&mut out);
+                    v.format_gql(&mut out)?;
                 }
                 out.push(')');
             }
@@ -1249,38 +1350,293 @@ impl SelectionChain {
         for _ in 0..self.steps.len() {
             out.push('}');
         }
-        out
+        Ok(out)
+    }
+}
+
+enum GqlJson {
+    Null,
+    Bool(bool),
+    Number(String),
+    Str(String),
+    Array(Vec<GqlJson>),
+    Object(Vec<(String, GqlJson)>),
+}
+
+struct GqlJsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> GqlJsonParser<'a> {
+    fn err(msg: impl Into<String>) -> SdkError {
+        SdkError {
+            code: 1,
+            message: format!("invalid GraphQL JSON response: {}", msg.into()),
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, SdkError> {
+        if self.pos.saturating_add(4) > self.bytes.len() {
+            return Err(Self::err("truncated unicode escape"));
+        }
+        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+            .map_err(|_| Self::err("invalid unicode escape"))?;
+        self.pos += 4;
+        u16::from_str_radix(s, 16).map_err(|_| Self::err("bad hex in unicode escape"))
+    }
+
+    fn parse_str(&mut self) -> Result<String, SdkError> {
+        if self.peek() != Some(b'"') {
+            return Err(Self::err("expected string"));
+        }
+        self.pos += 1;
+        let mut out = Vec::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            self.pos += 1;
+            if b == b'"' {
+                return String::from_utf8(out).map_err(|_| Self::err("invalid UTF-8 string"));
+            }
+            if b < 0x20 {
+                return Err(Self::err("unescaped control byte"));
+            }
+            if b == b'\\' {
+                let esc = *self
+                    .bytes
+                    .get(self.pos)
+                    .ok_or_else(|| Self::err("truncated escape"))?;
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push(b'"'),
+                    b'\\' => out.push(b'\\'),
+                    b'/' => out.push(b'/'),
+                    b'b' => out.push(0x08),
+                    b'f' => out.push(0x0c),
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'u' => {
+                        let code = self.parse_hex4()?;
+                        let ch = if (0xD800..=0xDBFF).contains(&code) {
+                            if self.pos.saturating_add(2) <= self.bytes.len()
+                                && self.bytes[self.pos] == b'\\'
+                                && self.bytes[self.pos + 1] == b'u'
+                            {
+                                self.pos += 2;
+                                let low = self.parse_hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err(Self::err("invalid low surrogate"));
+                                }
+                                let cp = 0x10000
+                                    + (((u32::from(code) - 0xD800) << 10)
+                                        | (u32::from(low) - 0xDC00));
+                                char::from_u32(cp)
+                                    .ok_or_else(|| Self::err("invalid surrogate scalar"))?
+                            } else {
+                                return Err(Self::err("unpaired high surrogate"));
+                            }
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err(Self::err("unpaired low surrogate"));
+                        } else {
+                            char::from_u32(u32::from(code))
+                                .ok_or_else(|| Self::err("invalid scalar"))?
+                        };
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    }
+                    _ => return Err(Self::err("unsupported escape")),
+                }
+            } else {
+                out.push(b);
+            }
+        }
+        Err(Self::err("unterminated string"))
+    }
+
+    fn parse_number(&mut self) -> Result<String, SdkError> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(Self::err("invalid number")),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(Self::err("invalid fraction"));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(Self::err("invalid exponent"));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        std::str::from_utf8(&self.bytes[start..self.pos])
+            .map(str::to_string)
+            .map_err(|_| Self::err("invalid UTF-8 number"))
+    }
+
+    fn parse_val(&mut self, depth: usize) -> Result<GqlJson, SdkError> {
+        if depth > 64 {
+            return Err(Self::err("JSON nesting depth exceeded"));
+        }
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => {
+                self.pos += 1;
+                let mut entries = Vec::new();
+                self.skip_ws();
+                if self.peek() == Some(b'}') {
+                    self.pos += 1;
+                    return Ok(GqlJson::Object(entries));
+                }
+                loop {
+                    self.skip_ws();
+                    let k = self.parse_str()?;
+                    self.skip_ws();
+                    if self.peek() != Some(b':') {
+                        return Err(Self::err("expected ':'"));
+                    }
+                    self.pos += 1;
+                    let v = self.parse_val(depth + 1)?;
+                    entries.push((k, v));
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b'}') => {
+                            self.pos += 1;
+                            return Ok(GqlJson::Object(entries));
+                        }
+                        _ => return Err(Self::err("expected ',' or '}'")),
+                    }
+                }
+            }
+            Some(b'[') => {
+                self.pos += 1;
+                let mut items = Vec::new();
+                self.skip_ws();
+                if self.peek() == Some(b']') {
+                    self.pos += 1;
+                    return Ok(GqlJson::Array(items));
+                }
+                loop {
+                    items.push(self.parse_val(depth + 1)?);
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b']') => {
+                            self.pos += 1;
+                            return Ok(GqlJson::Array(items));
+                        }
+                        _ => return Err(Self::err("expected ',' or ']'")),
+                    }
+                }
+            }
+            Some(b'"') => Ok(GqlJson::Str(self.parse_str()?)),
+            Some(b't') if self.bytes[self.pos..].starts_with(b"true") => {
+                self.pos += 4;
+                Ok(GqlJson::Bool(true))
+            }
+            Some(b'f') if self.bytes[self.pos..].starts_with(b"false") => {
+                self.pos += 5;
+                Ok(GqlJson::Bool(false))
+            }
+            Some(b'n') if self.bytes[self.pos..].starts_with(b"null") => {
+                self.pos += 4;
+                Ok(GqlJson::Null)
+            }
+            Some(b'-' | b'0'..=b'9') => Ok(GqlJson::Number(self.parse_number()?)),
+            _ => Err(Self::err("unexpected token")),
+        }
     }
 }
 
 fn execute_leaf_raw(client: &DaggerClient, chain: &SelectionChain) -> Result<String, SdkError> {
-    let gql = chain.build_gql();
+    let gql = chain.build_gql()?;
     let resp = client.execute_graphql(&gql, None)?;
-    if resp.contains("\"errors\"") && !resp.contains("\"data\"") {
-        return Err(SdkError {
-            code: 12,
-            message: format!("GraphQL domain error: {resp}"),
-        });
+    let mut parser = GqlJsonParser {
+        bytes: resp.as_bytes(),
+        pos: 0,
+    };
+    let root = parser.parse_val(0)?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(GqlJsonParser::err("trailing data after JSON response"));
     }
-    Ok(extract_leaf_token(&resp).unwrap_or(resp))
+    let GqlJson::Object(entries) = root else {
+        return Ok(resp);
+    };
+    let mut data_val: Option<GqlJson> = None;
+    for (k, v) in entries {
+        if k == "errors" {
+            let has_err = match &v {
+                GqlJson::Null => false,
+                GqlJson::Array(items) => !items.is_empty(),
+                _ => true,
+            };
+            if has_err {
+                return Err(SdkError {
+                    code: 1,
+                    message: format!("GraphQL domain error: {resp}"),
+                });
+            }
+        } else if k == "data" {
+            data_val = Some(v);
+        }
+    }
+    let mut cur = data_val.ok_or_else(|| SdkError {
+        code: 1,
+        message: format!("GraphQL response missing data field: {resp}"),
+    })?;
+    while let GqlJson::Object(mut obj) = cur {
+        if obj.len() == 1 {
+            let (_, v) = obj.pop().ok_or_else(|| GqlJsonParser::err("empty object"))?;
+            cur = v;
+        } else {
+            return Ok(resp);
+        }
+    }
+    Ok(match cur {
+        GqlJson::Str(s) => s,
+        GqlJson::Bool(b) => if b { "true" } else { "false" }.to_string(),
+        GqlJson::Number(n) => n,
+        GqlJson::Null => String::new(),
+        GqlJson::Array(_) | GqlJson::Object(_) => resp,
+    })
 }
 
-fn extract_leaf_token(resp: &str) -> Option<String> {
-    let trimmed = resp.trim();
-    let no_end = trimmed.trim_end_matches(|c: char| c == '}' || c.is_ascii_whitespace());
-    if let Some(colon) = no_end.rfind(':') {
-        let val = no_end[colon + 1..].trim();
-        if let Some(stripped) = val.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-            return Some(stripped.replace("\\\"", "\"").replace("\\n", "\n"));
-        }
-        if !val.is_empty() && !val.starts_with('{') && !val.starts_with('[') {
-            return Some(val.to_string());
-        }
-    }
-    None
-}
-
-/// Entry point for the generated 100%-coverage Dagger `v1.0.0-beta.32` client.
+/// Entry point for the generated 100%-coverage Dagger `v1.0.0` client.
 #[must_use]
 pub fn query(client: &DaggerClient) -> Query<'_> {
     Query {
@@ -1297,16 +1653,18 @@ pub fn query(client: &DaggerClient) -> Query<'_> {
         out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]\n");
         out.push_str(&format!("pub enum {} {{\n", e.name));
         for (idx, val) in e.values.iter().enumerate() {
+            let vident = to_pascal_case(val);
             if idx == 0 {
                 out.push_str("    #[default]\n");
             }
-            out.push_str(&format!("    {val},\n"));
+            out.push_str(&format!("    {vident},\n"));
         }
         out.push_str("}\n\n");
         out.push_str(&format!("impl {} {{\n", e.name));
         out.push_str("    #[must_use]\n    pub fn as_gql_enum(&self) -> &'static str {\n        match self {\n");
         for val in &e.values {
-            out.push_str(&format!("            Self::{val} => \"{val}\",\n"));
+            let vident = to_pascal_case(val);
+            out.push_str(&format!("            Self::{vident} => \"{val}\",\n"));
         }
         out.push_str("        }\n    }\n}\n\n");
         out.push_str(&format!(
@@ -1329,22 +1687,39 @@ pub fn query(client: &DaggerClient) -> Query<'_> {
             }
         }
         out.push_str("}\n\n");
+        let has_opt_inp = inp
+            .fields
+            .iter()
+            .any(|f| !matches!(f.type_ref, TypeRef::NonNull(_)));
         out.push_str(&format!(
-            "impl ToGqlLit for {} {{\n    fn to_gql_lit(&self) -> GqlLit {{\n        let mut fields = Vec::new();\n",
+            "impl ToGqlLit for {} {{\n    fn to_gql_lit(&self) -> GqlLit {{\n",
             inp.name
         ));
-        for f in &inp.fields {
-            let rname = rust_ident(&f.name);
-            let gname = &f.name;
-            if matches!(f.type_ref, TypeRef::NonNull(_)) {
+        if has_opt_inp {
+            out.push_str("        let mut fields = Vec::new();\n");
+            for f in &inp.fields {
+                let rname = rust_ident(&f.name);
+                let gname = &f.name;
+                if matches!(f.type_ref, TypeRef::NonNull(_)) {
+                    out.push_str(&format!(
+                        "        fields.push((\"{gname}\", self.{rname}.to_gql_lit()));\n"
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "        if let Some(ref v) = self.{rname} {{\n            fields.push((\"{gname}\", v.to_gql_lit()));\n        }}\n"
+                    ));
+                }
+            }
+        } else {
+            out.push_str("        let fields = vec![\n");
+            for f in &inp.fields {
+                let rname = rust_ident(&f.name);
+                let gname = &f.name;
                 out.push_str(&format!(
-                    "        fields.push((\"{gname}\", self.{rname}.to_gql_lit()));\n"
-                ));
-            } else {
-                out.push_str(&format!(
-                    "        if let Some(ref v) = self.{rname} {{\n            fields.push((\"{gname}\", v.to_gql_lit()));\n        }}\n"
+                    "            (\"{gname}\", self.{rname}.to_gql_lit()),\n"
                 ));
             }
+            out.push_str("        ];\n");
         }
         out.push_str("        GqlLit::InputObj(fields)\n    }\n}\n\n");
     }
@@ -1433,21 +1808,21 @@ pub fn query(client: &DaggerClient) -> Query<'_> {
                             "Result<bool, SdkError>".to_string(),
                             "None".to_string(),
                             false,
-                            "execute_leaf_raw(self.client, &chain).and_then(|s| s.parse::<bool>().map_err(|_| SdkError { code: 12, message: format!(\"expected bool, got '{s}'\") }))".to_string(),
+                            "execute_leaf_raw(self.client, &chain).and_then(|s| s.parse::<bool>().map_err(|_| SdkError { code: 1, message: format!(\"expected bool, got '{s}'\") }))".to_string(),
                         )
                     } else if !is_list_type(rt) && bname == "Int" {
                         (
                             "Result<i64, SdkError>".to_string(),
                             "None".to_string(),
                             false,
-                            "execute_leaf_raw(self.client, &chain).and_then(|s| s.parse::<i64>().map_err(|_| SdkError { code: 12, message: format!(\"expected i64, got '{s}'\") }))".to_string(),
+                            "execute_leaf_raw(self.client, &chain).and_then(|s| s.parse::<i64>().map_err(|_| SdkError { code: 1, message: format!(\"expected i64, got '{s}'\") }))".to_string(),
                         )
                     } else if !is_list_type(rt) && bname == "Float" {
                         (
                             "Result<f64, SdkError>".to_string(),
                             "None".to_string(),
                             false,
-                            "execute_leaf_raw(self.client, &chain).and_then(|s| s.parse::<f64>().map_err(|_| SdkError { code: 12, message: format!(\"expected f64, got '{s}'\") }))".to_string(),
+                            "execute_leaf_raw(self.client, &chain).and_then(|s| s.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| SdkError { code: 1, message: format!(\"expected finite f64, got '{s}'\") }))".to_string(),
                         )
                     } else {
                         (
@@ -1478,19 +1853,21 @@ pub fn query(client: &DaggerClient) -> Query<'_> {
                 out.push_str(&format!(
                     "    pub fn {rfield}(&self{req_sig}) -> {ret_rust_ty} {{\n"
                 ));
-                out.push_str("        let mut gql_args = Vec::new();\n");
-                for a in &req_args {
-                    let pname = rust_ident(&a.name);
-                    let (_, conv) = rust_required_param_type(&a.type_ref);
-                    let expr = if conv.is_empty() {
-                        format!("{pname}.to_gql_lit()")
-                    } else {
-                        format!("{pname}.{conv}.to_gql_lit()")
-                    };
-                    out.push_str(&format!(
-                        "        gql_args.push((\"{}\", {expr}));\n",
-                        a.name
-                    ));
+                if req_args.is_empty() {
+                    out.push_str("        let gql_args = Vec::new();\n");
+                } else {
+                    out.push_str("        let gql_args = vec![\n");
+                    for a in &req_args {
+                        let pname = rust_ident(&a.name);
+                        let (_, conv) = rust_required_param_type(&a.type_ref);
+                        let expr = if conv.is_empty() {
+                            format!("{pname}.to_gql_lit()")
+                        } else {
+                            format!("{pname}.{conv}.to_gql_lit()")
+                        };
+                        out.push_str(&format!("            (\"{}\", {expr}),\n", a.name));
+                    }
+                    out.push_str("        ];\n");
                 }
                 out.push_str(&format!(
                     "        let chain = self.chain.push(\"{}\", gql_args, {subsel_lit});\n",
@@ -1529,19 +1906,21 @@ pub fn query(client: &DaggerClient) -> Query<'_> {
                 out.push_str(&format!(
                     "    pub fn {rfield_opts}(&self{req_sig}, opts: {opts_struct}) -> {ret_rust_ty} {{\n"
                 ));
-                out.push_str("        let mut gql_args = Vec::new();\n");
-                for a in &req_args {
-                    let pname = rust_ident(&a.name);
-                    let (_, conv) = rust_required_param_type(&a.type_ref);
-                    let expr = if conv.is_empty() {
-                        format!("{pname}.to_gql_lit()")
-                    } else {
-                        format!("{pname}.{conv}.to_gql_lit()")
-                    };
-                    out.push_str(&format!(
-                        "        gql_args.push((\"{}\", {expr}));\n",
-                        a.name
-                    ));
+                if req_args.is_empty() {
+                    out.push_str("        let mut gql_args = Vec::new();\n");
+                } else {
+                    out.push_str("        let mut gql_args = vec![\n");
+                    for a in &req_args {
+                        let pname = rust_ident(&a.name);
+                        let (_, conv) = rust_required_param_type(&a.type_ref);
+                        let expr = if conv.is_empty() {
+                            format!("{pname}.to_gql_lit()")
+                        } else {
+                            format!("{pname}.{conv}.to_gql_lit()")
+                        };
+                        out.push_str(&format!("            (\"{}\", {expr}),\n", a.name));
+                    }
+                    out.push_str("        ];\n");
                 }
                 for a in &opt_args {
                     let pname = rust_ident(&a.name);
@@ -1609,7 +1988,7 @@ pub fn render_swift_sdk_module(json_str: &str) -> Result<String, CodegenError> {
 
     let mut out = String::with_capacity(256 * 1024);
     out.push_str(
-        r#"// @generated by dagger-cabi-gen from upstream Dagger v1.0.0-beta.32 introspection.
+        r#"// @generated by dagger-cabi-gen from upstream Dagger v1.0.0 introspection.
 // Zero direct network or cryptography code exists here: executes strictly through `DaggerClient`.
 
 import Foundation
@@ -1623,24 +2002,35 @@ public indirect enum GraphQLLiteral: Sendable {
     case list([GraphQLLiteral])
     case inputObject([(String, GraphQLLiteral)])
 
-    fileprivate func formatGraphQL(into out: inout String) {
+    fileprivate func formatGraphQL(into out: inout String) throws {
         switch self {
         case .string(let s):
             out.append("\"")
-            for ch in s {
-                switch ch {
-                case "\\": out.append("\\\\")
-                case "\"": out.append("\\\"")
-                case "\n": out.append("\\n")
-                case "\r": out.append("\\r")
-                case "\t": out.append("\\t")
-                default: out.append(ch)
+            for scalar in s.unicodeScalars {
+                switch scalar.value {
+                case 0x5c: out.append("\\\\")
+                case 0x22: out.append("\\\"")
+                case 0x0a: out.append("\\n")
+                case 0x0d: out.append("\\r")
+                case 0x09: out.append("\\t")
+                case 0x00..<0x20:
+                    let hex = String(scalar.value, radix: 16, uppercase: false)
+                    let pad = String(repeating: "0", count: max(0, 4 - hex.count))
+                    out.append("\\u\(pad)\(hex)")
+                default:
+                    out.unicodeScalars.append(scalar)
                 }
             }
             out.append("\"")
         case .int(let n):
             out.append(String(n))
         case .double(let f):
+            guard f.isFinite else {
+                throw DaggerError.abiError(
+                    code: DaggerStatusCode.invalidArg.rawValue,
+                    message: "GraphQL float argument must be finite"
+                )
+            }
             out.append(String(f))
         case .bool(let b):
             out.append(b ? "true" : "false")
@@ -1650,7 +2040,7 @@ public indirect enum GraphQLLiteral: Sendable {
             out.append("[")
             for (idx, item) in items.enumerated() {
                 if idx > 0 { out.append(",") }
-                item.formatGraphQL(into: &out)
+                try item.formatGraphQL(into: &out)
             }
             out.append("]")
         case .inputObject(let fields):
@@ -1659,7 +2049,7 @@ public indirect enum GraphQLLiteral: Sendable {
                 if idx > 0 { out.append(",") }
                 out.append(pair.0)
                 out.append(":")
-                pair.1.formatGraphQL(into: &out)
+                try pair.1.formatGraphQL(into: &out)
             }
             out.append("}")
         }
@@ -1711,7 +2101,7 @@ public struct SelectionChain: Sendable {
         return SelectionChain(steps: next)
     }
 
-    public func buildGraphQL() -> String {
+    public func buildGraphQL() throws -> String {
         var out = "{"
         for (i, step) in steps.enumerated() {
             if i > 0 { out.append("{") }
@@ -1722,7 +2112,7 @@ public struct SelectionChain: Sendable {
                     if j > 0 { out.append(",") }
                     out.append(pair.0)
                     out.append(":")
-                    pair.1.formatGraphQL(into: &out)
+                    try pair.1.formatGraphQL(into: &out)
                 }
                 out.append(")")
             }
@@ -1741,21 +2131,45 @@ public struct SelectionChain: Sendable {
 
 private func unwrapLeafJSONValue(from rawJSON: String) throws -> Any {
     guard let data = rawJSON.data(using: .utf8) else {
-        throw DaggerError.ioError("non-UTF8 GraphQL response")
+        throw DaggerError.abiError(
+            code: DaggerStatusCode.invalidArg.rawValue,
+            message: "non-UTF8 GraphQL response"
+        )
     }
     let parsed: Any
     do {
-        parsed = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        parsed = try JSONSerialization.jsonObject(with: data, options: [])
     } catch {
-        throw DaggerError.ioError("invalid GraphQL JSON response: \(error)")
+        throw DaggerError.abiError(
+            code: DaggerStatusCode.invalidArg.rawValue,
+            message: "invalid GraphQL JSON response: \(error)"
+        )
     }
     guard let root = parsed as? [String: Any] else {
         return parsed
     }
-    if root["errors"] != nil && (root["data"] == nil || root["data"] is NSNull) {
-        throw DaggerError.ioError("GraphQL domain error: \(rawJSON)")
+    if let errVal = root["errors"], !(errVal is NSNull) {
+        if let errArr = errVal as? [Any] {
+            if !errArr.isEmpty {
+                throw DaggerError.abiError(
+                    code: DaggerStatusCode.invalidArg.rawValue,
+                    message: "GraphQL domain error: \(rawJSON)"
+                )
+            }
+        } else {
+            throw DaggerError.abiError(
+                code: DaggerStatusCode.invalidArg.rawValue,
+                message: "GraphQL domain error: \(rawJSON)"
+            )
+        }
     }
-    var cur: Any = root["data"] ?? root
+    guard let dataRoot = root["data"], !(dataRoot is NSNull) else {
+        throw DaggerError.abiError(
+            code: DaggerStatusCode.invalidArg.rawValue,
+            message: "GraphQL response missing data field: \(rawJSON)"
+        )
+    }
+    var cur: Any = dataRoot
     while let dict = cur as? [String: Any], dict.count == 1, let onlyVal = dict.values.first {
         cur = onlyVal
     }
@@ -1763,7 +2177,7 @@ private func unwrapLeafJSONValue(from rawJSON: String) throws -> Any {
 }
 
 private func executeLeafString(_ client: DaggerClient, chain: SelectionChain) throws -> String {
-    let raw = try client.executeGraphQL(chain.buildGraphQL())
+    let raw = try client.executeGraphQL(try chain.buildGraphQL())
     let val = try unwrapLeafJSONValue(from: raw)
     if let s = val as? String {
         return s
@@ -1774,17 +2188,29 @@ private func executeLeafString(_ client: DaggerClient, chain: SelectionChain) th
     if val is NSNull {
         return ""
     }
-    if JSONSerialization.isValidJSONObject(val),
-       let d = try? JSONSerialization.data(withJSONObject: val, options: [.sortedKeys]),
-       let s = String(data: d, encoding: .utf8)
-    {
+    if JSONSerialization.isValidJSONObject(val) {
+        let d: Data
+        do {
+            d = try JSONSerialization.data(withJSONObject: val, options: [.sortedKeys])
+        } catch {
+            throw DaggerError.abiError(
+                code: DaggerStatusCode.invalidArg.rawValue,
+                message: "failed to encode GraphQL response JSON: \(error)"
+            )
+        }
+        guard let s = String(data: d, encoding: .utf8) else {
+            throw DaggerError.abiError(
+                code: DaggerStatusCode.invalidArg.rawValue,
+                message: "GraphQL response JSON was not valid UTF-8"
+            )
+        }
         return s
     }
     return raw
 }
 
 private func executeLeafBool(_ client: DaggerClient, chain: SelectionChain) throws -> Bool {
-    let raw = try client.executeGraphQL(chain.buildGraphQL())
+    let raw = try client.executeGraphQL(try chain.buildGraphQL())
     let val = try unwrapLeafJSONValue(from: raw)
     if let n = val as? NSNumber {
         return n.boolValue
@@ -1793,11 +2219,14 @@ private func executeLeafBool(_ client: DaggerClient, chain: SelectionChain) thro
         if s.lowercased() == "true" { return true }
         if s.lowercased() == "false" { return false }
     }
-    throw DaggerError.ioError("expected Bool from GraphQL response: \(raw)")
+    throw DaggerError.abiError(
+        code: DaggerStatusCode.invalidArg.rawValue,
+        message: "expected Bool from GraphQL response: \(raw)"
+    )
 }
 
 private func executeLeafInt(_ client: DaggerClient, chain: SelectionChain) throws -> Int {
-    let raw = try client.executeGraphQL(chain.buildGraphQL())
+    let raw = try client.executeGraphQL(try chain.buildGraphQL())
     let val = try unwrapLeafJSONValue(from: raw)
     if let n = val as? NSNumber {
         return n.intValue
@@ -1805,23 +2234,29 @@ private func executeLeafInt(_ client: DaggerClient, chain: SelectionChain) throw
     if let s = val as? String, let i = Int(s) {
         return i
     }
-    throw DaggerError.ioError("expected Int from GraphQL response: \(raw)")
+    throw DaggerError.abiError(
+        code: DaggerStatusCode.invalidArg.rawValue,
+        message: "expected Int from GraphQL response: \(raw)"
+    )
 }
 
 private func executeLeafDouble(_ client: DaggerClient, chain: SelectionChain) throws -> Double {
-    let raw = try client.executeGraphQL(chain.buildGraphQL())
+    let raw = try client.executeGraphQL(try chain.buildGraphQL())
     let val = try unwrapLeafJSONValue(from: raw)
-    if let n = val as? NSNumber {
+    if let n = val as? NSNumber, n.doubleValue.isFinite {
         return n.doubleValue
     }
-    if let s = val as? String, let d = Double(s) {
+    if let s = val as? String, let d = Double(s), d.isFinite {
         return d
     }
-    throw DaggerError.ioError("expected Double from GraphQL response: \(raw)")
+    throw DaggerError.abiError(
+        code: DaggerStatusCode.invalidArg.rawValue,
+        message: "expected finite Double from GraphQL response: \(raw)"
+    )
 }
 
 extension DaggerClient {
-    /// Entry point for the generated 100%-coverage Dagger `v1.0.0-beta.32` Swift client.
+    /// Entry point for the generated 100%-coverage Dagger `v1.0.0` Swift client.
     public func query() -> Query {
         Query(_client: self, _chain: SelectionChain())
     }
@@ -2121,7 +2556,7 @@ pub fn render_csharp_sdk_module(json_str: &str) -> Result<String, CodegenError> 
 
     let mut out = String::with_capacity(320 * 1024);
     out.push_str(
-        r#"// @generated by dagger-cabi-gen from upstream Dagger v1.0.0-beta.32 introspection.
+        r#"// @generated by dagger-cabi-gen from upstream Dagger v1.0.0 introspection.
 // Zero direct network or cryptography code exists here: executes strictly through `DaggerClient`.
 
 #nullable enable
@@ -2188,8 +2623,11 @@ namespace Ckodex.Dagger
         public static GraphQlLiteral Bool(bool value) =>
             new(sb => sb.Append(value ? "true" : "false"));
 
-        public static GraphQlLiteral Enum(string enumName) =>
-            new(sb => sb.Append(enumName));
+        public static GraphQlLiteral Enum(string enumName)
+        {
+            SelectionChain.RequireValidName(enumName, nameof(enumName));
+            return new(sb => sb.Append(enumName));
+        }
 
         public static GraphQlLiteral FromList<T>(IReadOnlyList<T> items, Func<T, GraphQlLiteral> encode) =>
             new(sb =>
@@ -2203,8 +2641,13 @@ namespace Ckodex.Dagger
                 sb.Append(']');
             });
 
-        public static GraphQlLiteral InputObject(IReadOnlyList<(string Name, GraphQlLiteral Value)> fields) =>
-            new(sb =>
+        public static GraphQlLiteral InputObject(IReadOnlyList<(string Name, GraphQlLiteral Value)> fields)
+        {
+            for (int i = 0; i < fields.Count; i++)
+            {
+                SelectionChain.RequireValidName(fields[i].Name, nameof(fields));
+            }
+            return new(sb =>
             {
                 sb.Append('{');
                 for (int i = 0; i < fields.Count; i++)
@@ -2216,6 +2659,7 @@ namespace Ckodex.Dagger
                 }
                 sb.Append('}');
             });
+        }
 
         public void Format(StringBuilder sb) => _write(sb);
     }
@@ -2250,8 +2694,36 @@ namespace Ckodex.Dagger
             _steps = steps;
         }
 
+        internal static void RequireValidName(string name, string paramName)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                throw new ArgumentException("GraphQL name must not be empty.", paramName);
+            }
+            char first = name[0];
+            bool firstOk = (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_';
+            if (!firstOk)
+            {
+                throw new ArgumentException($"Invalid GraphQL name '{name}'.", paramName);
+            }
+            for (int i = 1; i < name.Length; i++)
+            {
+                char ch = name[i];
+                bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
+                if (!ok)
+                {
+                    throw new ArgumentException($"Invalid GraphQL name '{name}'.", paramName);
+                }
+            }
+        }
+
         public SelectionChain Push(string field, IReadOnlyList<(string Name, GraphQlLiteral Value)> args, string? subFields)
         {
+            RequireValidName(field, nameof(field));
+            for (int i = 0; i < args.Count; i++)
+            {
+                RequireValidName(args[i].Name, nameof(args));
+            }
             var next = new SelectionStep[_steps.Count + 1];
             for (int i = 0; i < _steps.Count; i++)
             {
@@ -2307,7 +2779,7 @@ namespace Ckodex.Dagger
             }
             catch (JsonException ex)
             {
-                throw new DaggerException(DaggerStatus.ErrIo, $"invalid GraphQL JSON response: {ex.Message}");
+                throw new DaggerException(DaggerStatus.ErrInvalidArg, $"invalid GraphQL JSON response: {ex.Message}");
             }
 
             JsonElement cur = doc.RootElement;
@@ -2316,17 +2788,24 @@ namespace Ckodex.Dagger
                 return cur;
             }
 
-            bool hasErrors = cur.TryGetProperty("errors", out JsonElement errProp) && errProp.ValueKind != JsonValueKind.Null;
-            bool hasData = cur.TryGetProperty("data", out JsonElement dataProp) && dataProp.ValueKind != JsonValueKind.Null;
-            if (hasErrors && !hasData)
+            if (cur.TryGetProperty("errors", out JsonElement errProp) && errProp.ValueKind != JsonValueKind.Null)
             {
-                doc.Dispose();
-                throw new DaggerException(DaggerStatus.ErrIo, $"GraphQL domain error: {rawJson}");
+                bool hasErr = errProp.ValueKind != JsonValueKind.Array || errProp.GetArrayLength() > 0;
+                if (hasErr)
+                {
+                    doc.Dispose();
+                    throw new DaggerException(DaggerStatus.ErrInvalidArg, $"GraphQL domain error: {rawJson}");
+                }
             }
 
-            if (hasData)
+            if (cur.TryGetProperty("data", out JsonElement dataProp) && dataProp.ValueKind != JsonValueKind.Null)
             {
                 cur = dataProp;
+            }
+            else
+            {
+                doc.Dispose();
+                throw new DaggerException(DaggerStatus.ErrInvalidArg, $"GraphQL response missing data field: {rawJson}");
             }
 
             while (cur.ValueKind == JsonValueKind.Object)
@@ -2376,7 +2855,7 @@ namespace Ckodex.Dagger
                 if (val.ValueKind == JsonValueKind.True) return true;
                 if (val.ValueKind == JsonValueKind.False) return false;
                 if (val.ValueKind == JsonValueKind.String && bool.TryParse(val.GetString(), out bool b)) return b;
-                throw new DaggerException(DaggerStatus.ErrIo, $"expected bool from GraphQL response: {raw}");
+                throw new DaggerException(DaggerStatus.ErrInvalidArg, $"expected bool from GraphQL response: {raw}");
             }
         }
 
@@ -2388,7 +2867,7 @@ namespace Ckodex.Dagger
             {
                 if (val.ValueKind == JsonValueKind.Number && val.TryGetInt64(out long n)) return n;
                 if (val.ValueKind == JsonValueKind.String && long.TryParse(val.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long p)) return p;
-                throw new DaggerException(DaggerStatus.ErrIo, $"expected int64 from GraphQL response: {raw}");
+                throw new DaggerException(DaggerStatus.ErrInvalidArg, $"expected int64 from GraphQL response: {raw}");
             }
         }
 
@@ -2398,16 +2877,16 @@ namespace Ckodex.Dagger
             JsonElement val = UnwrapLeaf(raw, out JsonDocument doc);
             using (doc)
             {
-                if (val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out double d)) return d;
-                if (val.ValueKind == JsonValueKind.String && double.TryParse(val.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double p)) return p;
-                throw new DaggerException(DaggerStatus.ErrIo, $"expected double from GraphQL response: {raw}");
+                if (val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out double d) && !double.IsNaN(d) && !double.IsInfinity(d)) return d;
+                if (val.ValueKind == JsonValueKind.String && double.TryParse(val.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double p) && !double.IsNaN(p) && !double.IsInfinity(p)) return p;
+                throw new DaggerException(DaggerStatus.ErrInvalidArg, $"expected finite double from GraphQL response: {raw}");
             }
         }
     }
 
     public static class DaggerClientSchemaExtensions
     {
-        /// <summary>Entry point for the generated 100%-coverage Dagger v1.0.0-beta.32 C# client.</summary>
+        /// <summary>Entry point for the generated 100%-coverage Dagger v1.0.0 C# client.</summary>
         public static Query Query(this DaggerClient client) => new(client, SelectionChain.Empty);
     }
 
@@ -2677,13 +3156,31 @@ pub fn render_go_module_bindings(
     {
         return Err(CodegenError::InvalidIdentifier(module_name.to_string()));
     }
+    if upstream_tag.is_empty()
+        || upstream_tag
+            .bytes()
+            .any(|b| b == b'\r' || b == b'\n' || b == 0)
+        || !upstream_tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+    {
+        return Err(CodegenError::InvalidIdentifier(format!(
+            "unsafe upstream_tag: {upstream_tag}"
+        )));
+    }
+    if schema_sha384.len() != 96 || !schema_sha384.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CodegenError::InvalidIdentifier(format!(
+            "schema_sha384 must be 96 hex chars, got length {}",
+            schema_sha384.len()
+        )));
+    }
     // Validate the upstream schema before emitting bindings.
     let _report = audit_upstream_schema(json_str)?;
 
     let stamp = format!(
         "// Code generated by dagger-cabi-gen from {upstream_tag} (schema_sha384={schema_sha384}); DO NOT EDIT."
     );
-    let go_mod = format!("module dagger/{module_name}\n\ngo 1.25.0\n");
+    let go_mod = format!("module dagger/{module_name}\n\ngo 1.27.0\n");
     let dagger_gen_go = format!(
         "{stamp}\n\npackage main\n\nimport \"dagger/{module_name}/internal/dagger\"\n\n// dag is the package-level Dagger 1.0 client bound to the active session.\nvar dag = dagger.Connect()\n\nfunc main() {{}}\n"
     );
@@ -2703,7 +3200,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // CacheSharingMode defines how mounted CacheVolume instances are shared across execs.
@@ -2727,17 +3223,101 @@ type ContainerWithMountedCacheOpts struct {{
 	Sharing CacheSharingMode
 }}
 
+type gqlStep struct {{
+	name    string
+	args    []string
+	sharing CacheSharingMode
+	depArg  string
+	depDir  *Directory
+	depFile *File
+	depVol  *CacheVolume
+}}
+
+func renderBalancedChain(steps []gqlStep, resolvedArgs []string, leaf string) string {{
+	var out strings.Builder
+	out.WriteByte('{{')
+	for i, st := range steps {{
+		if i > 0 {{
+			out.WriteByte('{{')
+		}}
+		out.WriteString(st.name)
+		var args []string
+		args = append(args, st.args...)
+		if st.sharing != "" {{
+			args = append(args, fmt.Sprintf("sharing:%s", st.sharing))
+		}}
+		if st.depArg != "" && resolvedArgs[i] != "" {{
+			args = append(args, fmt.Sprintf("%s:%s", st.depArg, gqlStr(resolvedArgs[i])))
+		}}
+		if len(args) > 0 {{
+			out.WriteByte('(')
+			out.WriteString(strings.Join(args, ","))
+			out.WriteByte(')')
+		}}
+	}}
+	if leaf != "" {{
+		out.WriteByte('{{')
+		out.WriteString(leaf)
+		out.WriteByte('}}')
+	}}
+	out.WriteString(strings.Repeat("}}", len(steps)))
+	return out.String()
+}}
+
+func resolveSteps(ctx context.Context, steps []gqlStep) ([]string, error) {{
+	resolved := make([]string, len(steps))
+	for i, st := range steps {{
+		switch st.sharing {{
+		case "", CacheSharingModeShared, CacheSharingModePrivate, CacheSharingModeLocked:
+		default:
+			return nil, fmt.Errorf("invalid CacheSharingMode %q (must be SHARED, PRIVATE, or LOCKED)", st.sharing)
+		}}
+		if st.depArg != "" && st.depDir == nil && st.depFile == nil && st.depVol == nil {{
+			return nil, fmt.Errorf("nil dependency passed for GraphQL argument %q on step %q", st.depArg, st.name)
+		}}
+		switch {{
+		case st.depDir != nil:
+			id, err := st.depDir.ID(ctx)
+			if err != nil {{
+				return nil, err
+			}}
+			resolved[i] = id
+		case st.depFile != nil:
+			id, err := st.depFile.ID(ctx)
+			if err != nil {{
+				return nil, err
+			}}
+			resolved[i] = id
+		case st.depVol != nil:
+			id, err := st.depVol.ID(ctx)
+			if err != nil {{
+				return nil, err
+			}}
+			resolved[i] = id
+		}}
+	}}
+	return resolved, nil
+}}
+
+func cloneAndAppendStep(base []gqlStep, next gqlStep) []gqlStep {{
+	out := make([]gqlStep, len(base)+1)
+	copy(out, base)
+	out[len(base)] = next
+	return out
+}}
+
 // Client executes GraphQL selections against DAGGER_SESSION_PORT over loopback HTTP.
 type Client struct {{
 	endpoint string
 	authHdr  string
+	hasToken bool
 	httpCli  *http.Client
 }}
 
 // Connect constructs a zero-dependency Dagger 1.0 session client.
 func Connect() *Client {{
 	port := strings.TrimSpace(os.Getenv("DAGGER_SESSION_PORT"))
-	token := os.Getenv("DAGGER_SESSION_TOKEN")
+	token := strings.TrimSpace(os.Getenv("DAGGER_SESSION_TOKEN"))
 	endpoint := ""
 	if port != "" {{
 		if p, err := strconv.ParseUint(port, 10, 16); err == nil && p > 0 {{
@@ -2745,60 +3325,113 @@ func Connect() *Client {{
 		}}
 	}}
 	authHdr := ""
-	if token != "" {{
+	hasToken := token != ""
+	if hasToken {{
 		authHdr = "Basic " + base64.StdEncoding.EncodeToString([]byte(token+":"))
 	}}
 	return &Client{{
 		endpoint: endpoint,
 		authHdr:  authHdr,
-		httpCli:  &http.Client{{Timeout: 60 * time.Second}},
+		hasToken: hasToken,
+		httpCli: &http.Client{{
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {{
+				return http.ErrUseLastResponse
+			}},
+		}},
 	}}
 }}
 
 // Container returns a new Container builder bound to the active client.
 func (c *Client) Container() *Container {{
-	return &Container{{client: c, chain: "container"}}
+	return &Container{{client: c, steps: []gqlStep{{{{name: "container"}}}}}}
 }}
 
 // Directory returns a new Directory builder bound to the active client.
 func (c *Client) Directory() *Directory {{
-	return &Directory{{client: c, chain: "directory"}}
+	return &Directory{{client: c, steps: []gqlStep{{{{name: "directory"}}}}}}
 }}
 
 // CacheVolume returns a named CacheVolume handle.
 func (c *Client) CacheVolume(key string) *CacheVolume {{
-	return &CacheVolume{{key: key}}
+	return &CacheVolume{{client: c, key: key}}
 }}
 
-func (c *Client) execQuery(ctx context.Context, query string) (string, error) {{
+type gqlEnvelope struct {{
+	Data   json.RawMessage `json:"data"`
+	Errors []struct {{
+		Message string `json:"message"`
+	}} `json:"errors"`
+}}
+
+const maxResponseBytes = 16 * 1024 * 1024
+
+func (c *Client) execQuery(ctx context.Context, query string) (json.RawMessage, error) {{
 	if c.endpoint == "" {{
-		return "", fmt.Errorf("DAGGER_SESSION_PORT is not set; run under dagger api with-session")
+		return nil, fmt.Errorf("DAGGER_SESSION_PORT is not set; run under dagger api with-session")
+	}}
+	if !c.hasToken {{
+		return nil, fmt.Errorf("DAGGER_SESSION_TOKEN is required and must be non-empty")
 	}}
 	payload, err := json.Marshal(map[string]string{{"query": query}})
 	if err != nil {{
-		return "", err
+		return nil, err
 	}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
 	if err != nil {{
-		return "", err
+		return nil, err
 	}}
 	req.Header.Set("Content-Type", "application/json")
-	if c.authHdr != "" {{
-		req.Header.Set("Authorization", c.authHdr)
-	}}
+	req.Header.Set("Authorization", c.authHdr)
 	resp, err := c.httpCli.Do(req)
 	if err != nil {{
-		return "", err
+		return nil, err
 	}}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {{
+		return nil, err
+	}}
+	if len(body) > maxResponseBytes {{
+		return nil, fmt.Errorf("dagger engine response exceeded %d bytes", maxResponseBytes)
+	}}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {{
+		return nil, fmt.Errorf("dagger engine HTTP %d: %s", resp.StatusCode, string(body))
+	}}
+	var env gqlEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {{
+		return nil, fmt.Errorf("invalid GraphQL response JSON: %w", err)
+	}}
+	if len(env.Errors) > 0 {{
+		msgs := make([]string, len(env.Errors))
+		for i, e := range env.Errors {{
+			msgs[i] = e.Message
+		}}
+		return nil, fmt.Errorf("dagger GraphQL error: %s", strings.Join(msgs, "; "))
+	}}
+	return env.Data, nil
+}}
+
+func extractLeafString(data json.RawMessage, path []string) (string, error) {{
+	var cur any
+	if err := json.Unmarshal(data, &cur); err != nil {{
 		return "", err
 	}}
-	if resp.StatusCode >= 400 {{
-		return "", fmt.Errorf("dagger engine HTTP %d: %s", resp.StatusCode, string(body))
+	for _, k := range path {{
+		m, ok := cur.(map[string]any)
+		if !ok {{
+			return "", fmt.Errorf("expected JSON object at field %q", k)
+		}}
+		next, exists := m[k]
+		if !exists {{
+			return "", fmt.Errorf("missing JSON field %q", k)
+		}}
+		cur = next
 	}}
-	return string(body), nil
+	s, ok := cur.(string)
+	if !ok {{
+		return "", fmt.Errorf("expected string leaf value")
+	}}
+	return s, nil
 }}
 
 // Workspace represents the injected Dagger 1.0 split workspace.
@@ -2823,47 +3456,115 @@ func (w *Workspace) Directory(path string, opts ...WorkspaceDirectoryOpts) *Dire
 	}}
 	return &Directory{{
 		client: w.client,
-		chain:  fmt.Sprintf("workspace{{directory(%s)", strings.Join(args, ",")),
+		steps: []gqlStep{{
+			{{name: "workspace"}},
+			{{name: "directory", args: args}},
+		}},
 	}}
 }}
 
 // CacheVolume represents a persistent named cache volume.
 type CacheVolume struct {{
-	key string
+	client *Client
+	key    string
+}}
+
+// ID resolves the engine CacheVolumeID via GraphQL.
+func (v *CacheVolume) ID(ctx context.Context) (string, error) {{
+	if v == nil || v.client == nil {{
+		return "", fmt.Errorf("nil CacheVolume receiver")
+	}}
+	q := fmt.Sprintf("{{cacheVolume(key:%s){{id}}}}", gqlStr(v.key))
+	data, err := v.client.execQuery(ctx, q)
+	if err != nil {{
+		return "", err
+	}}
+	return extractLeafString(data, []string{{"cacheVolume", "id"}})
 }}
 
 // File represents a file artifact inside the Dagger DAG.
 type File struct {{
 	client *Client
-	chain  string
+	steps  []gqlStep
+}}
+
+// ID resolves the engine FileID via GraphQL.
+func (f *File) ID(ctx context.Context) (string, error) {{
+	if f == nil || f.client == nil {{
+		return "", fmt.Errorf("nil File receiver")
+	}}
+	resolved, err := resolveSteps(ctx, f.steps)
+	if err != nil {{
+		return "", err
+	}}
+	q := renderBalancedChain(f.steps, resolved, "id")
+	data, err := f.client.execQuery(ctx, q)
+	if err != nil {{
+		return "", err
+	}}
+	path := make([]string, len(f.steps)+1)
+	for i, st := range f.steps {{
+		path[i] = st.name
+	}}
+	path[len(f.steps)] = "id"
+	return extractLeafString(data, path)
 }}
 
 // Directory represents a directory artifact inside the Dagger DAG.
 type Directory struct {{
 	client *Client
-	chain  string
+	steps  []gqlStep
+}}
+
+// ID resolves the engine DirectoryID via GraphQL.
+func (d *Directory) ID(ctx context.Context) (string, error) {{
+	if d == nil || d.client == nil {{
+		return "", fmt.Errorf("nil Directory receiver")
+	}}
+	resolved, err := resolveSteps(ctx, d.steps)
+	if err != nil {{
+		return "", err
+	}}
+	q := renderBalancedChain(d.steps, resolved, "id")
+	data, err := d.client.execQuery(ctx, q)
+	if err != nil {{
+		return "", err
+	}}
+	path := make([]string, len(d.steps)+1)
+	for i, st := range d.steps {{
+		path[i] = st.name
+	}}
+	path[len(d.steps)] = "id"
+	return extractLeafString(data, path)
 }}
 
 // WithDirectory copies a directory into the receiver at path.
 func (d *Directory) WithDirectory(path string, src *Directory) *Directory {{
-	_ = src
 	return &Directory{{
 		client: d.client,
-		chain:  fmt.Sprintf("%s{{withDirectory(path:%s)", d.chain, gqlStr(path)),
+		steps: cloneAndAppendStep(d.steps, gqlStep{{
+			name:   "withDirectory",
+			args:   []string{{fmt.Sprintf("path:%s", gqlStr(path))}},
+			depArg: "directory",
+			depDir: src,
+		}}),
 	}}
 }}
 
 // Container represents a sandboxed OCI container build/exec step.
 type Container struct {{
 	client *Client
-	chain  string
+	steps  []gqlStep
 }}
 
 // From initializes the container from an immutable digest-pinned image reference.
 func (c *Container) From(address string) *Container {{
 	return &Container{{
 		client: c.client,
-		chain:  fmt.Sprintf("%s{{from(address:%s)", c.chain, gqlStr(address)),
+		steps: cloneAndAppendStep(c.steps, gqlStep{{
+			name: "from",
+			args: []string{{fmt.Sprintf("address:%s", gqlStr(address))}},
+		}}),
 	}}
 }}
 
@@ -2871,34 +3572,49 @@ func (c *Container) From(address string) *Container {{
 func (c *Container) WithWorkdir(path string) *Container {{
 	return &Container{{
 		client: c.client,
-		chain:  fmt.Sprintf("%s{{withWorkdir(path:%s)", c.chain, gqlStr(path)),
+		steps: cloneAndAppendStep(c.steps, gqlStep{{
+			name: "withWorkdir",
+			args: []string{{fmt.Sprintf("path:%s", gqlStr(path))}},
+		}}),
 	}}
 }}
 
 // WithDirectory copies a directory into the container.
 func (c *Container) WithDirectory(path string, src *Directory) *Container {{
-	_ = src
 	return &Container{{
 		client: c.client,
-		chain:  fmt.Sprintf("%s{{withDirectory(path:%s)", c.chain, gqlStr(path)),
+		steps: cloneAndAppendStep(c.steps, gqlStep{{
+			name:   "withDirectory",
+			args:   []string{{fmt.Sprintf("path:%s", gqlStr(path))}},
+			depArg: "source",
+			depDir: src,
+		}}),
 	}}
 }}
 
 // WithMountedDirectory mounts a directory read-only into the container.
 func (c *Container) WithMountedDirectory(path string, src *Directory) *Container {{
-	_ = src
 	return &Container{{
 		client: c.client,
-		chain:  fmt.Sprintf("%s{{withMountedDirectory(path:%s)", c.chain, gqlStr(path)),
+		steps: cloneAndAppendStep(c.steps, gqlStep{{
+			name:   "withMountedDirectory",
+			args:   []string{{fmt.Sprintf("path:%s", gqlStr(path))}},
+			depArg: "source",
+			depDir: src,
+		}}),
 	}}
 }}
 
 // WithFile copies a file into the container.
 func (c *Container) WithFile(path string, src *File) *Container {{
-	_ = src
 	return &Container{{
 		client: c.client,
-		chain:  fmt.Sprintf("%s{{withFile(path:%s)", c.chain, gqlStr(path)),
+		steps: cloneAndAppendStep(c.steps, gqlStep{{
+			name:    "withFile",
+			args:    []string{{fmt.Sprintf("path:%s", gqlStr(path))}},
+			depArg:  "source",
+			depFile: src,
+		}}),
 	}}
 }}
 
@@ -2906,7 +3622,13 @@ func (c *Container) WithFile(path string, src *File) *Container {{
 func (c *Container) WithEnvVariable(name string, value string) *Container {{
 	return &Container{{
 		client: c.client,
-		chain:  fmt.Sprintf("%s{{withEnvVariable(name:%s,value:%s)", c.chain, gqlStr(name), gqlStr(value)),
+		steps: cloneAndAppendStep(c.steps, gqlStep{{
+			name: "withEnvVariable",
+			args: []string{{
+				fmt.Sprintf("name:%s", gqlStr(name)),
+				fmt.Sprintf("value:%s", gqlStr(value)),
+			}},
+		}}),
 	}}
 }}
 
@@ -2916,13 +3638,17 @@ func (c *Container) WithMountedCache(path string, cache *CacheVolume, opts ...Co
 	if len(opts) > 0 && opts[0].Sharing != "" {{
 		sharing = opts[0].Sharing
 	}}
-	key := ""
-	if cache != nil {{
-		key = cache.key
-	}}
 	return &Container{{
 		client: c.client,
-		chain:  fmt.Sprintf("%s{{withMountedCache(path:%s,cache:%s,sharing:%s)", c.chain, gqlStr(path), gqlStr(key), sharing),
+		steps: cloneAndAppendStep(c.steps, gqlStep{{
+			name: "withMountedCache",
+			args: []string{{
+				fmt.Sprintf("path:%s", gqlStr(path)),
+			}},
+			sharing: sharing,
+			depArg:  "cache",
+			depVol:  cache,
+		}}),
 	}}
 }}
 
@@ -2930,7 +3656,10 @@ func (c *Container) WithMountedCache(path string, cache *CacheVolume, opts ...Co
 func (c *Container) WithExec(args []string) *Container {{
 	return &Container{{
 		client: c.client,
-		chain:  fmt.Sprintf("%s{{withExec(args:%s)", c.chain, gqlList(args)),
+		steps: cloneAndAppendStep(c.steps, gqlStep{{
+			name: "withExec",
+			args: []string{{fmt.Sprintf("args:%s", gqlList(args))}},
+		}}),
 	}}
 }}
 
@@ -2938,7 +3667,10 @@ func (c *Container) WithExec(args []string) *Container {{
 func (c *Container) File(path string) *File {{
 	return &File{{
 		client: c.client,
-		chain:  fmt.Sprintf("%s{{file(path:%s)", c.chain, gqlStr(path)),
+		steps: cloneAndAppendStep(c.steps, gqlStep{{
+			name: "file",
+			args: []string{{fmt.Sprintf("path:%s", gqlStr(path))}},
+		}}),
 	}}
 }}
 
@@ -2946,19 +3678,40 @@ func (c *Container) File(path string) *File {{
 func (c *Container) Directory(path string) *Directory {{
 	return &Directory{{
 		client: c.client,
-		chain:  fmt.Sprintf("%s{{directory(path:%s)", c.chain, gqlStr(path)),
+		steps: cloneAndAppendStep(c.steps, gqlStep{{
+			name: "directory",
+			args: []string{{fmt.Sprintf("path:%s", gqlStr(path))}},
+		}}),
 	}}
 }}
 
 // Stdout executes the built query chain and returns stdout.
 func (c *Container) Stdout(ctx context.Context) (string, error) {{
-	depth := strings.Count(c.chain, "{{") + 1
-	query := "{{" + c.chain + "{{stdout" + strings.Repeat("}}", depth)
-	return c.client.execQuery(ctx, query)
+	if c == nil || c.client == nil {{
+		return "", fmt.Errorf("nil Container receiver")
+	}}
+	resolved, err := resolveSteps(ctx, c.steps)
+	if err != nil {{
+		return "", err
+	}}
+	query := renderBalancedChain(c.steps, resolved, "stdout")
+	data, err := c.client.execQuery(ctx, query)
+	if err != nil {{
+		return "", err
+	}}
+	path := make([]string, len(c.steps)+1)
+	for i, st := range c.steps {{
+		path[i] = st.name
+	}}
+	path[len(c.steps)] = "stdout"
+	return extractLeafString(data, path)
 }}
 
 func gqlStr(s string) string {{
-	b, _ := json.Marshal(s)
+	b, err := json.Marshal(s)
+	if err != nil {{
+		return "\"\""
+	}}
 	return string(b)
 }}
 
@@ -3019,14 +3772,13 @@ mod tests {
     }
 
     #[test]
-    fn audits_full_upstream_v1_0_beta32_schema_149_types_980_fields() {
-        let upstream =
-            include_str!("../../../../specs/upstream/dagger-v1.0.0-beta.32-introspection.json");
+    fn audits_full_upstream_v1_0_schema_158_types_1034_fields() {
+        let upstream = include_str!("../../../../specs/upstream/dagger-v1.0.0-introspection.json");
         let report = audit_upstream_schema(upstream).unwrap();
-        assert_eq!(report.total_types, 149);
-        assert_eq!(report.object_types, 102);
-        assert_eq!(report.enum_types, 30);
-        assert_eq!(report.total_fields, 980);
+        assert_eq!(report.total_types, 158);
+        assert_eq!(report.object_types, 109);
+        assert_eq!(report.enum_types, 31);
+        assert_eq!(report.total_fields, 1034);
         assert_eq!(report.core_types_verified.len(), 12);
 
         let core_h = render_upstream_core_c11_header(upstream).unwrap();
@@ -3050,6 +3802,8 @@ mod tests {
         assert!(swift_src.contains("public struct BuildArg: Sendable"));
         assert!(swift_src.contains("public func withExec("));
         assert!(swift_src.contains("public func dockerBuild("));
+        assert!(swift_src.contains("d = try JSONSerialization.data(withJSONObject: val"));
+        assert!(!swift_src.contains("code: DaggerStatusCode.invalidArg,"));
 
         let cs_src = render_csharp_sdk_module(upstream).unwrap();
         assert!(cs_src.contains("public sealed class Query"));
@@ -3073,13 +3827,12 @@ mod tests {
 
     #[test]
     fn emits_go_module_bindings_stamped_with_schema_sha384() {
-        let upstream =
-            include_str!("../../../../specs/upstream/dagger-v1.0.0-beta.32-introspection.json");
+        let upstream = include_str!("../../../../specs/upstream/dagger-v1.0.0-introspection.json");
         let bindings = render_go_module_bindings(
             upstream,
             "rust-ci",
-            "v1.0.0-beta.32",
-            "156e00c487140f275a0feca52d942bc195fbb5896e41c53496641b764009e014f6970166e25b5f72dc8f9e22171ac48c",
+            "v1.0.0",
+            "9b9fd5b83ba4f3e3529a7f29cb96573f4508eb76561f36e83264ea7651d508678247d02c810a244cca7c2a3d7599a86e",
         )
         .unwrap();
         assert!(bindings.go_mod.contains("module dagger/rust-ci"));
@@ -3087,7 +3840,7 @@ mod tests {
         assert!(
             bindings
                 .dagger_gen_go
-                .contains("schema_sha384=156e00c487140f27")
+                .contains("schema_sha384=9b9fd5b83ba4f3e3")
         );
         assert!(
             bindings
@@ -3099,5 +3852,54 @@ mod tests {
                 .internal_dagger_gen_go
                 .contains("WorkspaceDirectoryOpts")
         );
+        assert!(bindings.internal_dagger_gen_go.contains("CheckRedirect"));
+        assert!(
+            bindings
+                .internal_dagger_gen_go
+                .contains("maxResponseBytes+1")
+        );
+        assert!(!bindings.internal_dagger_gen_go.contains("60 * time.Second"));
+        assert!(
+            render_go_module_bindings(
+                upstream,
+                "rust-ci",
+                "v1.0.0\n//evil",
+                "9b9fd5b83ba4f3e3529a7f29cb96573f4508eb76561f36e83264ea7651d508678247d02c810a244cca7c2a3d7599a86e",
+            )
+            .is_err()
+        );
+        assert!(render_go_module_bindings(upstream, "rust-ci", "v1.0.0", "badsha").is_err());
+    }
+
+    #[test]
+    fn strict_json_parser_and_schema_validation_fail_closed() {
+        assert!(parse_json(r#"{"a":1} trailing"#).is_err());
+        assert!(parse_json(r#"{"a":1,"a":2}"#).is_err());
+        assert!(parse_json(r#"{"a":01}"#).is_err());
+        assert!(parse_json(r#"{"a":-}"#).is_err());
+        assert!(parse_json(r#"{"a":1.}"#).is_err());
+        assert!(parse_json("{\"a\":\"\x01\"}").is_err());
+        assert!(parse_json(r#"{"a":"\uD800"}"#).is_err());
+        assert!(parse_json(r#"{"a":"\uDC00"}"#).is_err());
+        let deep = format!("{}{}", "[".repeat(66), "]".repeat(66));
+        assert!(parse_json(&deep).is_err());
+        assert!(parse_json(r#"{"ok":"\uD83D\uDE00","n":-1.5e+2}"#).is_ok());
+
+        let lead_digit =
+            r#"{"__schema":{"types":[{"name":"Bad","fields":[{"name":"1abc","args":[]}]}]}}"#;
+        assert!(matches!(
+            parse_module_schema(lead_digit, "Bad"),
+            Err(CodegenError::InvalidIdentifier(_))
+        ));
+        let missing_arg_ty = r#"{"__schema":{"types":[{"name":"Bad","fields":[{"name":"ok","args":[{"name":"x"}]}]}]}}"#;
+        assert!(matches!(
+            parse_module_schema(missing_arg_ty, "Bad"),
+            Err(CodegenError::Parse(_))
+        ));
+        let missing_type_name = r#"{"__schema":{"types":[{"name":"Bad","fields":[{"name":"ok","args":[],"type":{"kind":"SCALAR"}}]}]}}"#;
+        assert!(matches!(
+            parse_module_schema(missing_type_name, "Bad"),
+            Err(CodegenError::Parse(_))
+        ));
     }
 }

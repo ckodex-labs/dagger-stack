@@ -1,11 +1,11 @@
 [package]
 name = "ckx-zygote"
-version = "0.1.0"
+version = "1.0.0-rc.2"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
-ckx-container = { path = "../../../../ckodex-libcontainer/crates/ckx-container" }
+ckx-oci-contract = { path = "../ckx-oci-contract" }
 oci-spec = { version = "0.10.0", default-features = false, features = ["runtime"] }
 serde_json = "1.0.157"

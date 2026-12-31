@@ -84,7 +84,7 @@ var bannedCryptoTokens = []string{
 	"ecdh.X" + "25519",
 	"ecdh." + "P256",
 	"tls.VersionTLS" + "12",
-	"tls.X" + "25519MLKEM768",
+	"tls.X" + "25519" + "MLKEM" + "768",
 }
 
 func main() {
@@ -211,11 +211,6 @@ func main() {
 			add("QUAL-001", "FAIL", fmt.Sprintf("parse qualification-results.json: %v", err))
 		} else {
 			expectedWS := 12
-			if os.Getenv("AIRGAP_STANDALONE") == "1" {
-				expectedWS = 11
-			} else if _, statErr := os.Stat(filepath.Join(repoRoot, "..", "ckodex-libcontainer", "crates", "ckx-container", "Cargo.toml")); statErr != nil {
-				expectedWS = 11
-			}
 			if len(res.Workspaces) != expectedWS {
 				add("QUAL-001", "FAIL", fmt.Sprintf("expected %d workspace results, got %d", expectedWS, len(res.Workspaces)))
 			} else {

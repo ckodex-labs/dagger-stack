@@ -1,10 +1,11 @@
 //! L7 Session-Affine Reverse Proxy for Dagger 1.0 Engines.
 
+use std::collections::HashSet;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -19,6 +20,124 @@ const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_GATE_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_UPSTREAM_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CONSECUTIVE_ACCEPT_ERRORS: u32 = 50;
+const MAX_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const GATE_IO_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn is_transient_accept_error(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        ErrorKind::WouldBlock
+            | ErrorKind::Interrupted
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionReset
+            | ErrorKind::TimedOut
+            | ErrorKind::OutOfMemory
+    )
+}
+
+fn drain_finished_workers(workers: &Mutex<Vec<JoinHandle<()>>>) {
+    let finished: Vec<JoinHandle<()>> = match workers.lock() {
+        Ok(mut guard) => {
+            let mut keep = Vec::with_capacity(guard.len());
+            let mut done = Vec::new();
+            for h in guard.drain(..) {
+                if h.is_finished() {
+                    done.push(h);
+                } else {
+                    keep.push(h);
+                }
+            }
+            *guard = keep;
+            done
+        }
+        Err(_) => {
+            eprintln!("dagger-lb-rs: worker tracking mutex poisoned");
+            return;
+        }
+    };
+    for h in finished {
+        if h.join().is_err() {
+            eprintln!("dagger-lb-rs: connection worker panicked");
+        }
+    }
+}
+
+fn join_all_workers(workers: &Mutex<Vec<JoinHandle<()>>>) {
+    let remaining: Vec<JoinHandle<()>> = match workers.lock() {
+        Ok(mut guard) => guard.drain(..).collect(),
+        Err(_) => {
+            eprintln!("dagger-lb-rs: worker tracking mutex poisoned during shutdown");
+            return;
+        }
+    };
+    for h in remaining {
+        if h.join().is_err() {
+            eprintln!("dagger-lb-rs: connection worker panicked during shutdown");
+        }
+    }
+}
+
+fn is_reserved_ckodex_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("x-ckodex-")
+}
+
+fn is_singleton_security_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "host"
+            | ":authority"
+            | ":method"
+            | ":path"
+            | ":scheme"
+            | "content-length"
+            | "transfer-encoding"
+            | "x-ckodex-spiffe-id"
+            | "x-ckodex-auth-identity"
+            | "x-ckodex-branch-tier"
+            | "x-ckodex-workspace"
+            | "x-ckodex-check-target"
+            | "x-ckodex-policy-epoch"
+            | "x-ckodex-artifact-ref"
+            | "x-ckodex-anti-violations"
+            | "x-ckodex-cache-mode"
+            | "x-ckodex-cache-partition"
+            | "x-ckodex-gate-receipt-root"
+            | "x-ckodex-gate-leaf-index"
+            | "x-ckodex-selected-engine"
+            | "x-ckodex-pool"
+            | "x-docker-expose-session-uuid"
+            | "x-dagger-session-id"
+            | "x-ckx-lease-id"
+            | "x-ckx-lease-deadline-ms"
+    )
+}
+
+fn has_header_ctl(key: &str, val: &str) -> bool {
+    key.is_empty()
+        || key.bytes().any(|b| b <= 0x20 || b >= 0x7f)
+        || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+}
+
+fn connect_tcp_with_timeout(target_addr: &str, timeout: Duration) -> std::io::Result<TcpStream> {
+    let addrs: Vec<SocketAddr> = target_addr.to_socket_addrs()?.collect();
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            ErrorKind::AddrNotAvailable,
+            format!("no socket addresses resolved for '{target_addr}'"),
+        ));
+    }
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err
+        .unwrap_or_else(|| std::io::Error::new(ErrorKind::ConnectionRefused, "TCP connect failed")))
+}
 
 struct InflightGuard(Arc<AtomicUsize>);
 
@@ -90,6 +209,7 @@ pub struct DaggerLoadBalancerServer {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl DaggerLoadBalancerServer {
@@ -103,22 +223,34 @@ impl DaggerLoadBalancerServer {
     where
         F: Fn(TcpStream, &RwLock<RendezvousRouter>, &dyn AuditSink) + Send + Sync + 'static,
     {
+        if max_inflight == 0 {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "max_inflight must be >= 1",
+            ));
+        }
         let listener = TcpListener::bind(bind_addr)?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
         let inflight = Arc::new(AtomicUsize::new(0));
+        let workers: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
+        let workers_bg = Arc::clone(&workers);
         let handler = Arc::new(on_conn);
 
         let handle = thread::spawn(move || {
+            let mut consecutive_errs = 0u32;
             while !stop_bg.load(Ordering::SeqCst) {
+                drain_finished_workers(&workers_bg);
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        consecutive_errs = 0;
                         let Some(_guard) = InflightGuard::try_acquire(&inflight, max_inflight)
                         else {
                             let mut s = stream;
                             let _ = s.set_nonblocking(false);
+                            let _ = s.set_write_timeout(Some(Duration::from_millis(250)));
                             let _ = write_simple_response(
                                 &mut s,
                                 "503 Service Unavailable",
@@ -130,15 +262,43 @@ impl DaggerLoadBalancerServer {
                         let r_clone = Arc::clone(&router);
                         let a_clone = Arc::clone(&audit);
                         let h_clone = Arc::clone(&handler);
-                        thread::spawn(move || {
+                        let worker = thread::spawn(move || {
                             let _g = _guard;
-                            h_clone(stream, &r_clone, a_clone.as_ref());
+                            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                h_clone(stream, &r_clone, a_clone.as_ref());
+                            }))
+                            .is_err()
+                            {
+                                eprintln!("dagger-lb-rs: connection worker panicked");
+                            }
                         });
+                        match workers_bg.lock() {
+                            Ok(mut guard) => guard.push(worker),
+                            Err(_) => {
+                                eprintln!("dagger-lb-rs: worker tracking mutex poisoned");
+                                let _ = worker.join();
+                            }
+                        }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        consecutive_errs = 0;
                         thread::sleep(Duration::from_millis(5));
                     }
-                    Err(_) => break,
+                    Err(e) if is_transient_accept_error(&e) => {
+                        consecutive_errs = 0;
+                        eprintln!("dagger-lb-rs: transient accept error: {e}");
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => {
+                        consecutive_errs = consecutive_errs.saturating_add(1);
+                        eprintln!(
+                            "dagger-lb-rs: accept error ({consecutive_errs}/{MAX_CONSECUTIVE_ACCEPT_ERRORS}): {e}"
+                        );
+                        if consecutive_errs >= MAX_CONSECUTIVE_ACCEPT_ERRORS {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(25));
+                    }
                 }
             }
         });
@@ -147,6 +307,7 @@ impl DaggerLoadBalancerServer {
             addr,
             stop,
             handle: Some(handle),
+            workers,
         })
     }
 
@@ -179,16 +340,27 @@ impl DaggerLoadBalancerServer {
             audit,
             max_inflight,
             move |mut stream, r, a| {
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                let _ = handle_stream(
+                if let Err(e) = stream.set_nonblocking(false) {
+                    eprintln!("dagger-lb-rs: failed to clear nonblocking mode: {e}");
+                    return;
+                }
+                if let Err(e) = stream.set_read_timeout(Some(Duration::from_secs(5))) {
+                    eprintln!("dagger-lb-rs: failed to set client read timeout: {e}");
+                    return;
+                }
+                if let Err(e) = stream.set_write_timeout(Some(Duration::from_secs(5))) {
+                    eprintln!("dagger-lb-rs: failed to set client write timeout: {e}");
+                    return;
+                }
+                if let Err(e) = handle_stream(
                     &mut stream,
                     IdentityAuthMode::PlaintextHeaderOnly,
                     r,
                     a,
                     &gov,
-                );
+                ) {
+                    eprintln!("dagger-lb-rs: plaintext stream error: {e}");
+                }
             },
         )
     }
@@ -228,21 +400,37 @@ impl DaggerLoadBalancerServer {
             audit,
             max_inflight,
             move |stream, r, a| {
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                if let Err(e) = stream.set_nonblocking(false) {
+                    eprintln!("dagger-lb-rs: failed to clear nonblocking mode: {e}");
+                    return;
+                }
+                if let Err(e) = stream.set_read_timeout(Some(Duration::from_secs(5))) {
+                    eprintln!("dagger-lb-rs: failed to set client read timeout: {e}");
+                    return;
+                }
+                if let Err(e) = stream.set_write_timeout(Some(Duration::from_secs(5))) {
+                    eprintln!("dagger-lb-rs: failed to set client write timeout: {e}");
+                    return;
+                }
                 let Ok(mut tls_stream) = acceptor.accept(stream) else {
                     // Handshake violations (TLS 1.2, 256-bit ECC, missing client cert) fail closed.
                     return;
                 };
                 let peer_spiffe = tls_stream.peer_spiffe_id().map(str::to_string);
-                let _ = handle_stream(
+                if let Err(e) = handle_stream(
                     &mut tls_stream,
                     IdentityAuthMode::VerifiedMtlsSvid(peer_spiffe.as_deref()),
                     r,
                     a,
                     &gov,
-                );
+                ) {
+                    eprintln!("dagger-lb-rs: TLS stream error: {e}");
+                }
+                if let Err(e) = tls_stream.set_nonblocking(false) {
+                    eprintln!(
+                        "dagger-lb-rs: failed to restore blocking mode before TLS close: {e}"
+                    );
+                }
                 tls_stream.close_gracefully();
             },
         )
@@ -254,18 +442,24 @@ impl DaggerLoadBalancerServer {
 
     pub fn shutdown(mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if let Some(h) = self.handle.take()
+            && h.join().is_err()
+        {
+            eprintln!("dagger-lb-rs: accept loop panicked during shutdown");
         }
+        join_all_workers(&self.workers);
     }
 }
 
 impl Drop for DaggerLoadBalancerServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if let Some(h) = self.handle.take()
+            && h.join().is_err()
+        {
+            eprintln!("dagger-lb-rs: accept loop panicked during drop");
         }
+        join_all_workers(&self.workers);
     }
 }
 
@@ -296,20 +490,29 @@ fn read_http_request<R: Read>(
     let header_str = std::str::from_utf8(&raw[..header_end - 4]).map_err(|_| "invalid UTF-8")?;
     let mut lines = header_str.split("\r\n");
     let req_line = lines.next().ok_or("missing request line")?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().ok_or("missing method")?.to_string();
-    let path = parts.next().ok_or("missing path")?.to_string();
-    if method.contains('\r')
-        || method.contains('\n')
-        || method.contains('\0')
-        || path.contains('\r')
-        || path.contains('\n')
-        || path.contains('\0')
+    if !req_line.is_ascii()
+        || req_line.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || req_line.split(' ').count() != 3
     {
-        return Err("CRLF or NUL injection rejected in request line");
+        return Err("malformed HTTP request line");
     }
+    let mut parts = req_line.split(' ');
+    let (Some(method_raw), Some(path_raw), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err("malformed HTTP request line");
+    };
+    if method_raw.is_empty() || path_raw.is_empty() || !path_raw.starts_with('/') {
+        return Err("invalid HTTP method or path");
+    }
+    if version != "HTTP/1.1" && version != "HTTP/1.0" {
+        return Err("unsupported HTTP version");
+    }
+    let method = method_raw.to_string();
+    let path = path_raw.to_string();
 
     let mut headers = Vec::new();
+    let mut seen_singletons: HashSet<String> = HashSet::new();
     let mut content_len: Option<usize> = None;
     let mut has_transfer_encoding = false;
     for line in lines {
@@ -321,15 +524,11 @@ fn read_http_request<R: Read>(
         };
         let key = k.trim().to_string();
         let val = v.trim().to_string();
-        if key.is_empty()
-            || key.contains('\r')
-            || key.contains('\n')
-            || key.contains('\0')
-            || val.contains('\r')
-            || val.contains('\n')
-            || val.contains('\0')
-        {
-            return Err("CRLF or NUL injection rejected in HTTP header");
+        if has_header_ctl(&key, &val) {
+            return Err("CTL or invalid character rejected in HTTP header");
+        }
+        if is_singleton_security_header(&key) && !seen_singletons.insert(key.to_ascii_lowercase()) {
+            return Err("duplicate security or routing HTTP header rejected");
         }
         if key.eq_ignore_ascii_case("transfer-encoding") {
             has_transfer_encoding = true;
@@ -390,7 +589,8 @@ fn write_simple_response<W: Write>(
     }
     resp.push_str("\r\n");
     resp.push_str(body);
-    stream.write_all(resp.as_bytes())
+    stream.write_all(resp.as_bytes())?;
+    stream.flush()
 }
 
 enum IdentityAuthMode<'a> {
@@ -427,13 +627,36 @@ fn consult_ckodex_gate(
     gate_addr: &str,
     req_payload: &GateRouteRequest<'_>,
 ) -> Result<GateRouteResponse, GateError> {
+    let addrs: Vec<SocketAddr> = gate_addr
+        .to_socket_addrs()
+        .map_err(|e| {
+            GateError::Unavailable(format!("invalid ckodex-gate address '{gate_addr}': {e}"))
+        })?
+        .collect();
+    if addrs.is_empty() {
+        return Err(GateError::Unavailable(format!(
+            "ckodex-gate address '{gate_addr}' resolved to zero endpoints"
+        )));
+    }
+    if addrs.iter().any(|a| !a.ip().is_loopback()) {
+        return Err(GateError::Unavailable(format!(
+            "ckodex-gate address '{gate_addr}' must be loopback-only"
+        )));
+    }
+
     let body = serde_json::to_string(req_payload)
         .map_err(|e| GateError::Unavailable(format!("gate request serialize failed: {e}")))?;
-    let mut stream = TcpStream::connect(gate_addr).map_err(|e| {
+    let mut stream = connect_tcp_with_timeout(gate_addr, GATE_IO_TIMEOUT).map_err(|e| {
         GateError::Unavailable(format!("ckodex-gate unreachable at {gate_addr}: {e}"))
     })?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    stream
+        .set_read_timeout(Some(GATE_IO_TIMEOUT))
+        .map_err(|e| GateError::Unavailable(format!("ckodex-gate set read timeout failed: {e}")))?;
+    stream
+        .set_write_timeout(Some(GATE_IO_TIMEOUT))
+        .map_err(|e| {
+            GateError::Unavailable(format!("ckodex-gate set write timeout failed: {e}"))
+        })?;
 
     let http_req = format!(
         "POST /v1/authorize-route HTTP/1.1\r\nHost: {gate_addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -441,6 +664,7 @@ fn consult_ckodex_gate(
     );
     stream
         .write_all(http_req.as_bytes())
+        .and_then(|()| stream.flush())
         .map_err(|e| GateError::Unavailable(format!("ckodex-gate write error: {e}")))?;
 
     let mut raw = Vec::new();
@@ -454,15 +678,34 @@ fn consult_ckodex_gate(
         ));
     }
     let raw_str = String::from_utf8_lossy(&raw);
-    let (_, resp_body) = raw_str
+    let (resp_head, resp_body) = raw_str
         .split_once("\r\n\r\n")
         .ok_or_else(|| GateError::Unavailable("malformed ckodex-gate HTTP response".to_string()))?;
-    let parsed: GateRouteResponse = serde_json::from_str(resp_body)
-        .map_err(|e| GateError::Unavailable(format!("malformed ckodex-gate JSON: {e}")))?;
-    if !parsed.allowed {
-        return Err(GateError::Denied(parsed.decision));
+    let status_line = resp_head.lines().next().unwrap_or("");
+    let status_code = status_line
+        .strip_prefix("HTTP/1.1 ")
+        .or_else(|| status_line.strip_prefix("HTTP/1.0 "))
+        .and_then(|r| r.split_whitespace().next())
+        .unwrap_or("");
+    match status_code {
+        "200" => {
+            let parsed: GateRouteResponse = serde_json::from_str(resp_body)
+                .map_err(|e| GateError::Unavailable(format!("malformed ckodex-gate JSON: {e}")))?;
+            if !parsed.allowed {
+                return Err(GateError::Denied(parsed.decision));
+            }
+            Ok(parsed)
+        }
+        "403" => {
+            let parsed: GateRouteResponse = serde_json::from_str(resp_body).map_err(|e| {
+                GateError::Unavailable(format!("malformed ckodex-gate 403 JSON: {e}"))
+            })?;
+            Err(GateError::Denied(parsed.decision))
+        }
+        other => Err(GateError::Unavailable(format!(
+            "unexpected ckodex-gate HTTP status '{other}'"
+        ))),
     }
-    Ok(parsed)
 }
 
 enum ForwardError {
@@ -494,6 +737,9 @@ fn forward_over_stream<U: Read + Write, C: Read + Write>(
         route.cache_partition,
         route.policy_epoch
     );
+    if route.mtls_authenticated {
+        fwd.push_str(&format!("X-Ckodex-Auth-Identity: {}\r\n", route.spiffe_id));
+    }
     if let Some(gate) = route.gate_receipt.as_ref() {
         fwd.push_str(&format!(
             "X-Ckodex-Gate-Receipt-Root: {}\r\nX-Ckodex-Gate-Leaf-Index: {}\r\n",
@@ -503,11 +749,7 @@ fn forward_over_stream<U: Read + Write, C: Read + Write>(
     for (k, v) in &req.headers {
         if !k.eq_ignore_ascii_case("connection")
             && !k.eq_ignore_ascii_case("host")
-            && !k.eq_ignore_ascii_case("x-ckodex-cache-mode")
-            && !k.eq_ignore_ascii_case("x-ckodex-cache-partition")
-            && !k.eq_ignore_ascii_case("x-ckodex-policy-epoch")
-            && !k.eq_ignore_ascii_case("x-ckodex-gate-receipt-root")
-            && !k.eq_ignore_ascii_case("x-ckodex-gate-leaf-index")
+            && !is_reserved_ckodex_header(k)
         {
             fwd.push_str(&format!("{k}: {v}\r\n"));
         }
@@ -615,6 +857,24 @@ fn authorize_and_resolve(
     audit: &dyn AuditSink,
     governance: &ProxyGovernanceConfig,
 ) -> Result<AuthorizedRoute, RouteDeny> {
+    let mut seen_singletons: HashSet<String> = HashSet::new();
+    for (k, v) in headers {
+        if has_header_ctl(k, v) {
+            return Err(RouteDeny {
+                http_status: "400 Bad Request",
+                grpc_status: "3",
+                message: "CTL or invalid character rejected in header".to_string(),
+            });
+        }
+        if is_singleton_security_header(k) && !seen_singletons.insert(k.to_ascii_lowercase()) {
+            return Err(RouteDeny {
+                http_status: "400 Bad Request",
+                grpc_status: "3",
+                message: "duplicate security or routing header rejected".to_string(),
+            });
+        }
+    }
+
     let hdr_spiffe = find_header(headers, "x-ckodex-spiffe-id")
         .unwrap_or("")
         .trim();
@@ -881,9 +1141,29 @@ fn authorize_and_resolve(
     };
 
     let (decision, backend_addr) = {
-        let mut r = router
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut r = match router.write() {
+            Ok(guard) => guard,
+            Err(_) => {
+                audit.emit(AuditRecord {
+                    timestamp_unix_s: AuditRecord::now_unix_s(),
+                    spiffe_id,
+                    session_uuid,
+                    workspace_identity: workspace,
+                    check_target,
+                    target_pool: target_pool.as_str().to_string(),
+                    selected_engine_id: "NONE".to_string(),
+                    spilled_over: false,
+                    from_existing_pin: false,
+                    verdict: AuditVerdict::Deny,
+                    reason: "router state lock poisoned (fail-closed)".to_string(),
+                });
+                return Err(RouteDeny {
+                    http_status: "503 Service Unavailable",
+                    grpc_status: "14",
+                    message: "router state lock poisoned".to_string(),
+                });
+            }
+        };
         let decision =
             match r.resolve_route(&session_uuid, &workspace, &check_target, protected_branch) {
                 Ok(d) => d,
@@ -951,6 +1231,55 @@ fn read_protocol_prefix<R: Read>(stream: &mut R) -> Result<(Vec<u8>, bool), &'st
     Ok((prefix, true))
 }
 
+fn build_sanitized_h2_headers(
+    orig_headers: &[(String, String)],
+    route: &AuthorizedRoute,
+) -> Vec<(String, String)> {
+    let cache_mode = if route.decision.cache_read_only {
+        "read-only"
+    } else {
+        "read-write"
+    };
+    let mut sanitized = Vec::with_capacity(orig_headers.len() + 6);
+    // RFC 9113 §8.3: pseudo-headers must precede regular header fields.
+    for (k, v) in orig_headers {
+        if k.starts_with(':') {
+            sanitized.push((k.clone(), v.clone()));
+        }
+    }
+    for (k, v) in orig_headers {
+        if !k.starts_with(':') && !is_reserved_ckodex_header(k) {
+            sanitized.push((k.to_ascii_lowercase(), v.clone()));
+        }
+    }
+    sanitized.push(("x-ckodex-cache-mode".to_string(), cache_mode.to_string()));
+    sanitized.push((
+        "x-ckodex-cache-partition".to_string(),
+        route.cache_partition.clone(),
+    ));
+    sanitized.push((
+        "x-ckodex-policy-epoch".to_string(),
+        route.policy_epoch.clone(),
+    ));
+    if route.mtls_authenticated {
+        sanitized.push((
+            "x-ckodex-auth-identity".to_string(),
+            route.spiffe_id.clone(),
+        ));
+    }
+    if let Some(gate) = route.gate_receipt.as_ref() {
+        sanitized.push((
+            "x-ckodex-gate-receipt-root".to_string(),
+            gate.merkle_root_sha384.clone(),
+        ));
+        sanitized.push((
+            "x-ckodex-gate-leaf-index".to_string(),
+            gate.merkle_leaf_index.to_string(),
+        ));
+    }
+    sanitized
+}
+
 fn handle_h2_stream<S: DuplexIo>(
     client: &mut S,
     prefix: &[u8],
@@ -961,8 +1290,8 @@ fn handle_h2_stream<S: DuplexIo>(
 ) -> std::io::Result<()> {
     let h2_req = match h2::read_initial_h2_request(client, prefix) {
         Ok(r) => r,
-        Err(msg) => {
-            return h2::write_h2_error_response(client, 1, "400", "3", msg);
+        Err(err) => {
+            return h2::write_h2_error_response(client, err.stream_id, "400", "3", err.message);
         }
     };
     let req_path = h2_req.header(":path").unwrap_or("/").to_string();
@@ -981,6 +1310,31 @@ fn handle_h2_stream<S: DuplexIo>(
         }
     };
 
+    let sanitized_headers = build_sanitized_h2_headers(&h2_req.headers, &route);
+    let encoded_headers = match h2::encode_h2_headers_frame(
+        h2_req.stream_id,
+        &sanitized_headers,
+        h2_req.end_stream,
+    ) {
+        Ok(b) => b,
+        Err(e) => {
+            return h2::write_h2_error_response(
+                client,
+                h2_req.stream_id,
+                "400",
+                "3",
+                &format!("invalid header encoding: {e}"),
+            );
+        }
+    };
+    let scope_max_dur = route
+        .scope_deadline_ms
+        .map(|ms| Duration::from_millis(ms.max(1)));
+    let connect_timeout = governance
+        .upstream_timeout
+        .min(MAX_CONNECT_TIMEOUT)
+        .min(scope_max_dur.unwrap_or(MAX_CONNECT_TIMEOUT));
+
     let pool_str = route.decision.pool.as_str().to_string();
     let allow_record = AuditRecord {
         timestamp_unix_s: AuditRecord::now_unix_s(),
@@ -997,7 +1351,7 @@ fn handle_h2_stream<S: DuplexIo>(
     };
     let pump_res = match &governance.upstream {
         UpstreamTransport::Plaintext => {
-            let mut upstream = match TcpStream::connect(&route.target_addr) {
+            let mut upstream = match connect_tcp_with_timeout(&route.target_addr, connect_timeout) {
                 Ok(s) => s,
                 Err(e) => {
                     audit.emit(AuditRecord {
@@ -1022,12 +1376,21 @@ fn handle_h2_stream<S: DuplexIo>(
                     );
                 }
             };
-            upstream.set_read_timeout(Some(governance.upstream_timeout))?;
-            upstream.set_write_timeout(Some(governance.upstream_timeout))?;
-            upstream.write_all(&h2_req.raw_bytes)?;
+            let eff_timeout = scope_max_dur
+                .map(|d| governance.upstream_timeout.min(d))
+                .unwrap_or(governance.upstream_timeout);
+            upstream.set_read_timeout(Some(eff_timeout))?;
+            upstream.set_write_timeout(Some(eff_timeout))?;
+            upstream.write_all(&h2_req.prefix_frames)?;
+            upstream.write_all(&encoded_headers)?;
             upstream.flush()?;
             audit.emit(allow_record);
-            h2::pump_bidirectional(client, &mut upstream, governance.h2_idle_timeout)
+            h2::pump_bidirectional_with_deadline(
+                client,
+                &mut upstream,
+                governance.h2_idle_timeout,
+                scope_max_dur,
+            )
         }
         UpstreamTransport::Cnsa2Mtls(spec) => {
             let server_name = spec.server_name_override.clone().unwrap_or_else(|| {
@@ -1047,8 +1410,8 @@ fn handle_h2_stream<S: DuplexIo>(
                     key_path: Some(spec.key_path.clone()),
                 },
                 profile: spec.profile,
-                session_token: String::new(),
-                timeout: governance.upstream_timeout,
+                session_token: String::new().into(),
+                timeout: connect_timeout,
             };
             let mut tls_upstream = match tls_client.connect_verified_duplex_with_alpn(&[b"h2"]) {
                 Ok(stream) => stream,
@@ -1075,19 +1438,31 @@ fn handle_h2_stream<S: DuplexIo>(
                     );
                 }
             };
-            tls_upstream.write_all(&h2_req.raw_bytes)?;
+            tls_upstream.write_all(&h2_req.prefix_frames)?;
+            tls_upstream.write_all(&encoded_headers)?;
             tls_upstream.flush()?;
             audit.emit(allow_record);
-            h2::pump_bidirectional(client, &mut tls_upstream, governance.h2_idle_timeout)
+            let res = h2::pump_bidirectional_with_deadline(
+                client,
+                &mut tls_upstream,
+                governance.h2_idle_timeout,
+                scope_max_dur,
+            );
+            tls_upstream.close_gracefully();
+            res
         }
     };
     pump_res?;
 
     if req_path == "/shutdown" || req_path.ends_with("/Shutdown") {
-        router
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .release_pin(&route.session_uuid);
+        match router.write() {
+            Ok(mut r) => {
+                r.release_pin(&route.session_uuid);
+            }
+            Err(_) => {
+                eprintln!("dagger-lb-rs: router lock poisoned during H2 /shutdown pin release");
+            }
+        }
     }
     Ok(())
 }
@@ -1126,11 +1501,18 @@ fn handle_stream<S: DuplexIo>(
         }
     };
 
-    if req.path == "/healthz" {
-        let json = router
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .health_json();
+    if req.method == "GET" && req.path == "/healthz" {
+        let json = match router.read() {
+            Ok(r) => r.health_json(),
+            Err(_) => {
+                return write_simple_response(
+                    client,
+                    "503 Service Unavailable",
+                    r#"{"error":"router lock poisoned"}"#,
+                    &[],
+                );
+            }
+        };
         return write_simple_response(client, "200 OK", &json, &[]);
     }
 
@@ -1150,7 +1532,16 @@ fn handle_stream<S: DuplexIo>(
 
     let fwd_res = match &governance.upstream {
         UpstreamTransport::Plaintext => {
-            let mut upstream = match TcpStream::connect(&route.target_addr) {
+            let eff_timeout = route
+                .scope_deadline_ms
+                .map(|ms| {
+                    governance
+                        .upstream_timeout
+                        .min(Duration::from_millis(ms.max(1)))
+                })
+                .unwrap_or(governance.upstream_timeout);
+            let connect_timeout = eff_timeout.min(MAX_CONNECT_TIMEOUT);
+            let mut upstream = match connect_tcp_with_timeout(&route.target_addr, connect_timeout) {
                 Ok(s) => s,
                 Err(e) => {
                     audit.emit(AuditRecord {
@@ -1174,14 +1565,6 @@ fn handle_stream<S: DuplexIo>(
                     );
                 }
             };
-            let eff_timeout = route
-                .scope_deadline_ms
-                .map(|ms| {
-                    governance
-                        .upstream_timeout
-                        .min(Duration::from_millis(ms.max(1)))
-                })
-                .unwrap_or(governance.upstream_timeout);
             upstream.set_read_timeout(Some(eff_timeout))?;
             upstream.set_write_timeout(Some(eff_timeout))?;
             forward_over_stream(&mut upstream, client, &req, &route)
@@ -1212,7 +1595,7 @@ fn handle_stream<S: DuplexIo>(
                     key_path: Some(spec.key_path.clone()),
                 },
                 profile: spec.profile,
-                session_token: String::new(),
+                session_token: String::new().into(),
                 timeout: eff_timeout,
             };
             let (mut tls_upstream, _) = match tls_client.connect_verified() {
@@ -1269,10 +1652,14 @@ fn handle_stream<S: DuplexIo>(
     }
 
     if req.path == "/shutdown" {
-        router
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .release_pin(&route.session_uuid);
+        match router.write() {
+            Ok(mut r) => {
+                r.release_pin(&route.session_uuid);
+            }
+            Err(_) => {
+                eprintln!("dagger-lb-rs: router lock poisoned during /shutdown pin release");
+            }
+        }
     }
 
     audit.emit(AuditRecord {

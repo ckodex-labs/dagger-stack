@@ -210,10 +210,11 @@ LOG_CB = CFUNCTYPE(None, c_void_p, POINTER(c_uint8), c_size_t)
 
 
 class DaggerAbiError(RuntimeError):
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, receipt_json: str | None = None) -> None:
         super().__init__(f"Dagger ABI error {status}: {message}")
         self.status = status
         self.message = message
+        self.receipt_json = receipt_json
 
 
 def _encode_c_str(value: str, field: str) -> bytes:
@@ -233,35 +234,53 @@ def _scrub_bytearray(buf: bytearray) -> None:
         buf[i] = 0
 
 
+@dataclass
+class _HandleState:
+    ptr: int | None
+    closing: bool = False
+    active_borrows: int = 0
+
+
 def _destroy_handle_once(
     cond: threading.Condition,
-    state: dict[str, object],
+    state: _HandleState,
     c_lib: ctypes.CDLL,
     destroy_fn_name: str,
+    on_destroy: Callable[[int], None] | None = None,
 ) -> None:
     with cond:
-        state["closing"] = True
-        while int(state["active_borrows"]) > 0:  # type: ignore[arg-type]
+        state.closing = True
+        while state.active_borrows > 0:
             cond.wait()
-        raw_ptr = state["ptr"]
+        raw_ptr = state.ptr
         if raw_ptr is None or raw_ptr == 0:
-            state["ptr"] = None
+            state.ptr = None
             return
-        state["ptr"] = None
-    getattr(c_lib, destroy_fn_name)(c_void_p(int(raw_ptr)))  # type: ignore[arg-type]
+        state.ptr = None
+    try:
+        if on_destroy is not None:
+            on_destroy(raw_ptr)
+    finally:
+        getattr(c_lib, destroy_fn_name)(c_void_p(raw_ptr))
 
 
 class _ManagedHandle:
     """Thread-safe RAII wrapper with borrow-counted close, weakref.finalize, and strong library retention."""
 
-    def __init__(self, api: LibDagger, raw_ptr: c_void_p, destroy_fn_name: str) -> None:
+    def __init__(
+        self,
+        api: LibDagger,
+        raw_ptr: c_void_p,
+        destroy_fn_name: str,
+        on_destroy: Callable[[int], None] | None = None,
+    ) -> None:
         ptr_val = raw_ptr.value if isinstance(raw_ptr, c_void_p) else int(raw_ptr)
         if not ptr_val:
             raise DaggerAbiError(DAGGER_ERR_INTERNAL, f"null native handle for {type(self).__name__}")
         self._api = api
         self._c_lib = api.lib
         self._cond = threading.Condition(threading.Lock())
-        self._state: dict[str, object] = {"ptr": ptr_val, "closing": False, "active_borrows": 0}
+        self._state = _HandleState(ptr=ptr_val)
         self._finalizer = weakref.finalize(
             self,
             _destroy_handle_once,
@@ -269,28 +288,29 @@ class _ManagedHandle:
             self._state,
             self._c_lib,
             destroy_fn_name,
+            on_destroy,
         )
         self._destroy_fn_name = destroy_fn_name
 
     @property
     def closed(self) -> bool:
         with self._cond:
-            return self._state["closing"] is True or self._state["ptr"] is None
+            return self._state.closing or self._state.ptr is None
 
     @contextmanager
     def _borrow_ptr(self) -> Iterator[c_void_p]:
         with self._cond:
-            raw_ptr = self._state["ptr"]
-            if self._state["closing"] is True or raw_ptr is None:
+            raw_ptr = self._state.ptr
+            if self._state.closing or raw_ptr is None:
                 raise RuntimeError(f"{type(self).__name__} is closed")
-            self._state["active_borrows"] = int(self._state["active_borrows"]) + 1  # type: ignore[arg-type]
-            borrowed = c_void_p(int(raw_ptr))  # type: ignore[arg-type]
+            self._state.active_borrows += 1
+            borrowed = c_void_p(raw_ptr)
         try:
             yield borrowed
         finally:
             with self._cond:
-                remaining = int(self._state["active_borrows"]) - 1  # type: ignore[arg-type]
-                self._state["active_borrows"] = remaining
+                remaining = self._state.active_borrows - 1
+                self._state.active_borrows = remaining
                 if remaining == 0:
                     self._cond.notify_all()
 
@@ -307,7 +327,7 @@ class _ManagedHandle:
 
 class CancelToken(_ManagedHandle):
     def __init__(self, api: LibDagger, raw_ptr: c_void_p) -> None:
-        super().__init__(api, raw_ptr, "dagger_cancel_token_free")
+        super().__init__(api, raw_ptr, "dagger_cancel_token_free", on_destroy=api._unregister_token)
 
     def cancel(self) -> None:
         with self._borrow_ptr() as ptr:
@@ -426,9 +446,27 @@ class DaggerClient(_ManagedHandle):
         with self._borrow_ptr() as ptr:
             return int(self._c_lib.dagger_client_poll_fd(ptr))
 
+    def wait_handle(self) -> int:
+        with self._borrow_ptr() as ptr:
+            return self._api.wait_handle(ptr)
+
+    def _ensure_same_library(self, handle: CancelToken | DaggerScope) -> None:
+        if handle._api is not self._api:
+            label = "cancel_token" if isinstance(handle, CancelToken) else "scope"
+            raise ValueError(f"{label} belongs to a different LibDagger instance")
+
+    def eval_submit(self, query: str, cancel_token: CancelToken | c_void_p | None = None) -> int:
+        with self._borrow_ptr() as ptr:
+            if isinstance(cancel_token, CancelToken):
+                self._ensure_same_library(cancel_token)
+                with cancel_token._borrow_ptr() as tok_ptr:
+                    return self._api.eval_submit(ptr, query, tok_ptr)
+            return self._api.eval_submit(ptr, query, cancel_token)
+
     def execute_graphql(self, query: str, cancel_token: CancelToken | c_void_p | None = None) -> bytes:
         with self._borrow_ptr() as ptr:
             if isinstance(cancel_token, CancelToken):
+                self._ensure_same_library(cancel_token)
                 with cancel_token._borrow_ptr() as tok_ptr:
                     return self._api.execute_graphql(ptr, query, tok_ptr)
             return self._api.execute_graphql(ptr, query, cancel_token)
@@ -436,6 +474,7 @@ class DaggerClient(_ManagedHandle):
     def execute_graphql_scoped(self, scope: DaggerScope | c_void_p, query: str) -> bytes:
         with self._borrow_ptr() as ptr:
             if isinstance(scope, DaggerScope):
+                self._ensure_same_library(scope)
                 with scope._borrow_ptr() as scope_ptr:
                     return self._api.execute_graphql_scoped(ptr, scope_ptr, query)
             return self._api.execute_graphql_scoped(ptr, scope, query)
@@ -474,15 +513,35 @@ class DaggerClient(_ManagedHandle):
             count = c_size_t(0)
             err = c_void_p()
             st = self._c_lib.dagger_client_drain_events(ptr, ev_arr, max_events, byref(count), byref(err))
-            self._api._raise_if_err(st, err)
-            out: list[tuple[int, int, bytes]] = []
-            for i in range(count.value):
-                try:
-                    payload = ev_arr[i].payload.to_bytes()
-                finally:
-                    self._c_lib.dagger_bytes_free(byref(ev_arr[i].payload))
-                out.append((int(ev_arr[i].request_id), int(ev_arr[i].status), payload))
-            return out
+            raw_count = int(count.value)
+            drained = min(raw_count, max_events)
+            freed_up_to = 0
+            try:
+                if raw_count > max_events:
+                    if err:
+                        self._c_lib.dagger_error_free(err)
+                    raise DaggerAbiError(
+                        DAGGER_ERR_INTERNAL,
+                        f"dagger_client_drain_events returned count {raw_count} > max_events {max_events}",
+                    )
+                self._api._raise_if_err(st, err)
+                out: list[tuple[int, int, bytes]] = []
+                for i in range(drained):
+                    freed_up_to = i + 1
+                    try:
+                        payload = ev_arr[i].payload.to_bytes()
+                    finally:
+                        self._c_lib.dagger_bytes_free(byref(ev_arr[i].payload))
+                        ev_arr[i].payload.data = None
+                        ev_arr[i].payload.len = 0
+                    out.append((int(ev_arr[i].request_id), int(ev_arr[i].status), payload))
+                return out
+            finally:
+                for j in range(freed_up_to, drained):
+                    if ev_arr[j].payload.data:
+                        self._c_lib.dagger_bytes_free(byref(ev_arr[j].payload))
+                        ev_arr[j].payload.data = None
+                        ev_arr[j].payload.len = 0
 
     def verify_artifact(
         self,
@@ -635,16 +694,56 @@ def execute_graphql_resilient(
             if delay_s > 0:
                 sleep_fn(delay_s)
             attempt += 1
-        except Exception:
+        except BaseException:
             if circuit_breaker is not None:
                 circuit_breaker.release_probe()
             raise
 
 
+_ALL_TOKEN_OWNERS_LOCK = threading.Lock()
+_ALL_TOKEN_OWNERS: dict[int, weakref.ReferenceType[LibDagger]] = {}
+
+
 class LibDagger:
     def __init__(self, shared_lib_path: str | Path) -> None:
         self.lib = ctypes.CDLL(str(shared_lib_path))
+        self._tokens: set[int] = set()
+        self._tokens_lock = threading.Lock()
         self._bind()
+
+    def _register_token(self, ptr_val: int) -> None:
+        with self._tokens_lock:
+            self._tokens.add(ptr_val)
+        with _ALL_TOKEN_OWNERS_LOCK:
+            _ALL_TOKEN_OWNERS[ptr_val] = weakref.ref(self)
+
+    def _unregister_token(self, ptr_val: int) -> None:
+        with self._tokens_lock:
+            self._tokens.discard(ptr_val)
+        with _ALL_TOKEN_OWNERS_LOCK:
+            owner_ref = _ALL_TOKEN_OWNERS.get(ptr_val)
+            if owner_ref is not None:
+                owner = owner_ref()
+                if owner is None or owner is self:
+                    _ALL_TOKEN_OWNERS.pop(ptr_val, None)
+
+    def _validate_cancel_token(self, cancel_token: c_void_p | None) -> None:
+        if cancel_token is None:
+            return
+        raw_val = cancel_token.value if isinstance(cancel_token, c_void_p) else int(cancel_token)
+        if not raw_val:
+            return
+        with self._tokens_lock:
+            if raw_val in self._tokens:
+                return
+        with _ALL_TOKEN_OWNERS_LOCK:
+            owner_ref = _ALL_TOKEN_OWNERS.get(raw_val)
+            if owner_ref is not None:
+                owner = owner_ref()
+                if owner is None:
+                    _ALL_TOKEN_OWNERS.pop(raw_val, None)
+                elif owner is not self:
+                    raise ValueError("cancel_token pointer belongs to a different LibDagger instance")
 
     def _bind(self) -> None:
         L = self.lib
@@ -665,6 +764,9 @@ class LibDagger:
 
         L.dagger_client_poll_fd.argtypes = [c_void_p]
         L.dagger_client_poll_fd.restype = c_int
+
+        L.dagger_client_wait_handle.argtypes = [c_void_p]
+        L.dagger_client_wait_handle.restype = c_void_p
 
         L.dagger_client_drain_events.argtypes = [
             c_void_p,
@@ -714,6 +816,16 @@ class LibDagger:
             POINTER(c_void_p),
         ]
         L.dagger_eval_async.restype = c_int
+
+        L.dagger_eval_submit.argtypes = [
+            c_void_p,
+            c_char_p,
+            c_size_t,
+            c_void_p,
+            POINTER(c_uint64),
+            POINTER(c_void_p),
+        ]
+        L.dagger_eval_submit.restype = c_int
 
         L.dagger_cancel_token_new.argtypes = [POINTER(c_void_p), POINTER(c_void_p)]
         L.dagger_cancel_token_new.restype = c_int
@@ -774,7 +886,7 @@ class LibDagger:
         L.dagger_error_free.argtypes = [c_void_p]
         L.dagger_error_free.restype = None
 
-    def _raise_if_err(self, status: int, err_ptr: c_void_p) -> None:
+    def _raise_if_err(self, status: int, err_ptr: c_void_p, receipt_json: str | None = None) -> None:
         if status == DAGGER_OK:
             if err_ptr:
                 self.lib.dagger_error_free(err_ptr)
@@ -787,7 +899,7 @@ class LibDagger:
         finally:
             if err_ptr:
                 self.lib.dagger_error_free(err_ptr)
-        raise DaggerAbiError(status, msg)
+        raise DaggerAbiError(status, msg, receipt_json=receipt_json)
 
     def abi_version(self) -> int:
         return int(self.lib.dagger_abi_version())
@@ -797,6 +909,7 @@ class LibDagger:
         profile: int = DAGGER_CRYPTO_CNSA2_STRICT,
         simulate_post_failure: bool = False,
         require_fips_post: bool = True,
+        trusted_root_path: str | None = None,
     ) -> None:
         opts = DaggerInitOptions(
             struct_size=sizeof(DaggerInitOptions),
@@ -804,7 +917,7 @@ class LibDagger:
             crypto_profile=profile,
             require_fips_post=require_fips_post,
             simulate_post_failure=simulate_post_failure,
-            trusted_root_path=None,
+            trusted_root_path=_encode_opt_c_str(trusted_root_path, "trusted_root_path"),
         )
         err = c_void_p()
         st = self.lib.dagger_init(byref(opts), byref(err))
@@ -851,6 +964,8 @@ class LibDagger:
         err = c_void_p()
         st = self.lib.dagger_cancel_token_new(byref(tok), byref(err))
         self._raise_if_err(st, err)
+        if tok.value:
+            self._register_token(int(tok.value))
         return CancelToken(self, tok)
 
     def set_secret(
@@ -902,7 +1017,8 @@ class LibDagger:
             self.close_client(client)
 
     def execute_graphql(self, client: c_void_p, query: str, cancel_token: c_void_p | None = None) -> bytes:
-        q_bytes = query.encode("utf-8")
+        self._validate_cancel_token(cancel_token)
+        q_bytes = _encode_c_str(query, "query")
         resp = DaggerBytes()
         err = c_void_p()
         st = self.lib.dagger_execute_graphql(client, q_bytes, len(q_bytes), cancel_token, byref(resp), byref(err))
@@ -911,6 +1027,20 @@ class LibDagger:
             return resp.to_bytes()
         finally:
             self.lib.dagger_bytes_free(byref(resp))
+
+    def wait_handle(self, client: c_void_p) -> int:
+        return int(self.lib.dagger_client_wait_handle(client) or 0)
+
+    def eval_submit(self, client: c_void_p, query: str, cancel_token: c_void_p | None = None) -> int:
+        self._validate_cancel_token(cancel_token)
+        q_bytes = _encode_c_str(query, "query")
+        request_id = c_uint64(0)
+        err = c_void_p()
+        st = self.lib.dagger_eval_submit(
+            client, q_bytes, len(q_bytes), cancel_token, byref(request_id), byref(err)
+        )
+        self._raise_if_err(st, err)
+        return int(request_id.value)
 
     def boot_scope(
         self,
@@ -925,23 +1055,28 @@ class LibDagger:
         last_shutdown_cause: int = DAGGER_CANCEL_CAUSE_NONE,
         reset_evidence_json: str | None = None,
         allow_network: bool = False,
+        capability_lock_sha384: str | None = None,
+        policy_bundle_sha384: str | None = None,
+        heartbeat_interval_ms: int = 500,
+        budget_checkpoints: int = 4,
+        budget_branches: int = 2,
     ) -> tuple[c_void_p, bytes]:
         opts = DaggerScopeOptions(
             struct_size=sizeof(DaggerScopeOptions),
             flags=0,
             lease_id=_encode_c_str(lease_id, "lease_id"),
             scope_urn=_encode_c_str(scope_urn, "scope_urn"),
-            capability_lock_sha384=None,
-            policy_bundle_sha384=None,
+            capability_lock_sha384=_encode_opt_c_str(capability_lock_sha384, "capability_lock_sha384"),
+            policy_bundle_sha384=_encode_opt_c_str(policy_bundle_sha384, "policy_bundle_sha384"),
             reset_evidence_json=_encode_opt_c_str(reset_evidence_json, "reset_evidence_json"),
             deadline_ms=deadline_ms,
             evidence_deadline_ms=evidence_deadline_ms,
-            heartbeat_interval_ms=500,
+            heartbeat_interval_ms=heartbeat_interval_ms,
             budget_wall_ms=budget_wall_ms,
             budget_output_bytes=budget_output_bytes,
             budget_steps=budget_steps,
-            budget_checkpoints=4,
-            budget_branches=2,
+            budget_checkpoints=budget_checkpoints,
+            budget_branches=budget_branches,
             allowed_pool=allowed_pool,
             last_shutdown_cause=last_shutdown_cause,
             allow_network=allow_network,
@@ -952,14 +1087,50 @@ class LibDagger:
         st = self.lib.dagger_scope_boot(byref(opts), byref(scope), byref(rcpt), byref(err))
         try:
             rcpt_bytes = rcpt.to_bytes()
-            self._raise_if_err(st, err)
+            rcpt_str = rcpt_bytes.decode("utf-8", errors="replace") if rcpt_bytes else None
+            self._raise_if_err(st, err, receipt_json=rcpt_str)
             return scope, rcpt_bytes
         finally:
             self.lib.dagger_bytes_free(byref(rcpt))
 
-    def boot_scope_handle(self, *args: object, **kwargs: object) -> tuple[DaggerScope, bytes]:
+    def boot_scope_handle(
+        self,
+        lease_id: str,
+        scope_urn: str,
+        deadline_ms: int = 5000,
+        evidence_deadline_ms: int = 500,
+        budget_steps: int = 10,
+        budget_wall_ms: int = 5000,
+        budget_output_bytes: int = 4096,
+        allowed_pool: int = DAGGER_POOL_ISOLATED_PR_RO,
+        last_shutdown_cause: int = DAGGER_CANCEL_CAUSE_NONE,
+        reset_evidence_json: str | None = None,
+        allow_network: bool = False,
+        capability_lock_sha384: str | None = None,
+        policy_bundle_sha384: str | None = None,
+        heartbeat_interval_ms: int = 500,
+        budget_checkpoints: int = 4,
+        budget_branches: int = 2,
+    ) -> tuple[DaggerScope, bytes]:
         """Boot a managed DaggerScope handle with finalizer and use-after-close guard."""
-        scope_ptr, rcpt = self.boot_scope(*args, **kwargs)  # type: ignore[arg-type]
+        scope_ptr, rcpt = self.boot_scope(
+            lease_id=lease_id,
+            scope_urn=scope_urn,
+            deadline_ms=deadline_ms,
+            evidence_deadline_ms=evidence_deadline_ms,
+            budget_steps=budget_steps,
+            budget_wall_ms=budget_wall_ms,
+            budget_output_bytes=budget_output_bytes,
+            allowed_pool=allowed_pool,
+            last_shutdown_cause=last_shutdown_cause,
+            reset_evidence_json=reset_evidence_json,
+            allow_network=allow_network,
+            capability_lock_sha384=capability_lock_sha384,
+            policy_bundle_sha384=policy_bundle_sha384,
+            heartbeat_interval_ms=heartbeat_interval_ms,
+            budget_checkpoints=budget_checkpoints,
+            budget_branches=budget_branches,
+        )
         return DaggerScope(self, scope_ptr), rcpt
 
     def free_scope(self, scope: c_void_p) -> None:
@@ -973,7 +1144,7 @@ class LibDagger:
         return st_out
 
     def execute_graphql_scoped(self, client: c_void_p, scope: c_void_p, query: str) -> bytes:
-        q_bytes = query.encode("utf-8")
+        q_bytes = _encode_c_str(query, "query")
         resp = DaggerBytes()
         cancel_rcpt = DaggerBytes()
         err = c_void_p()
@@ -981,7 +1152,9 @@ class LibDagger:
             client, scope, q_bytes, len(q_bytes), byref(resp), byref(cancel_rcpt), byref(err)
         )
         try:
-            self._raise_if_err(rc, err)
+            rcpt_bytes = cancel_rcpt.to_bytes()
+            rcpt_str = rcpt_bytes.decode("utf-8", errors="replace") if rcpt_bytes else None
+            self._raise_if_err(rc, err, receipt_json=rcpt_str)
             return resp.to_bytes()
         finally:
             self.lib.dagger_bytes_free(byref(resp))
@@ -1012,7 +1185,9 @@ class LibDagger:
         err = c_void_p()
         rc = self.lib.dagger_scope_shutdown(scope, byref(opts), byref(rcpt), byref(err))
         try:
-            self._raise_if_err(rc, err)
-            return rcpt.to_bytes()
+            rcpt_bytes = rcpt.to_bytes()
+            rcpt_str = rcpt_bytes.decode("utf-8", errors="replace") if rcpt_bytes else None
+            self._raise_if_err(rc, err, receipt_json=rcpt_str)
+            return rcpt_bytes
         finally:
             self.lib.dagger_bytes_free(byref(rcpt))

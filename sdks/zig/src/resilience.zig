@@ -4,6 +4,31 @@
 //! Security, cryptographic, FIPS, SLSA, scope-authority, invalid-argument, and
 //! cancellation errors are strictly non-retryable and fail closed immediately.
 const std = @import("std");
+const builtin = @import("builtin");
+
+const Mutex = if (builtin.os.tag == .windows) struct {
+    locked: std.atomic.Value(bool) = .init(false),
+
+    pub fn lock(self: *@This()) void {
+        while (self.locked.cmpxchgWeak(false, true, .acquire, .monotonic) != null) {
+            std.atomic.spinLoopHint();
+        }
+    }
+
+    pub fn unlock(self: *@This()) void {
+        self.locked.store(false, .release);
+    }
+} else struct {
+    inner: std.c.pthread_mutex_t = std.c.PTHREAD_MUTEX_INITIALIZER,
+
+    pub fn lock(self: *@This()) void {
+        _ = std.c.pthread_mutex_lock(&self.inner);
+    }
+
+    pub fn unlock(self: *@This()) void {
+        _ = std.c.pthread_mutex_unlock(&self.inner);
+    }
+};
 
 pub const DAGGER_OK: c_int = 0;
 pub const DAGGER_ERR_INVALID_ARG: c_int = 1;
@@ -62,14 +87,16 @@ pub const CircuitState = enum {
     half_open,
 };
 
-/// Bounded circuit breaker (`closed -> open -> half_open -> closed`).
+/// Thread-safe bounded circuit breaker (`closed -> open -> half_open -> closed`).
 /// Uses explicit monotonic timestamps (nanoseconds) so tests are deterministic.
 pub const CircuitBreaker = struct {
+    mutex: Mutex = .{},
     failure_threshold: u32,
     open_cooldown_ns: u64,
     current_state: CircuitState = .closed,
     consecutive_failures: u32 = 0,
     opened_at_ns: ?u64 = null,
+    half_open_probe_in_flight: bool = false,
 
     pub fn init(failure_threshold: u32, open_cooldown_ns: u64) CircuitBreaker {
         return .{
@@ -78,47 +105,76 @@ pub const CircuitBreaker = struct {
         };
     }
 
-    fn refreshState(self: *CircuitBreaker, now_ns: u64) void {
+    fn refreshStateLocked(self: *CircuitBreaker, now_ns: u64) void {
         if (self.current_state == .open) {
             if (self.opened_at_ns) |opened| {
                 if (now_ns >= opened and (now_ns - opened) >= self.open_cooldown_ns) {
                     self.current_state = .half_open;
+                    self.half_open_probe_in_flight = false;
                 }
             }
         }
     }
 
     pub fn stateAt(self: *CircuitBreaker, now_ns: u64) CircuitState {
-        self.refreshState(now_ns);
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        self.refreshStateLocked(now_ns);
         return self.current_state;
     }
 
     pub fn allowRequest(self: *CircuitBreaker, now_ns: u64) bool {
-        self.refreshState(now_ns);
-        return self.current_state == .closed or self.current_state == .half_open;
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        self.refreshStateLocked(now_ns);
+        return switch (self.current_state) {
+            .closed => true,
+            .open => false,
+            .half_open => {
+                if (self.half_open_probe_in_flight) return false;
+                self.half_open_probe_in_flight = true;
+                return true;
+            },
+        };
+    }
+
+    pub fn releaseProbe(self: *CircuitBreaker) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (self.current_state == .half_open) {
+            self.half_open_probe_in_flight = false;
+        }
     }
 
     pub fn recordSuccess(self: *CircuitBreaker) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         self.current_state = .closed;
         self.consecutive_failures = 0;
         self.opened_at_ns = null;
+        self.half_open_probe_in_flight = false;
     }
 
     pub fn recordFailure(self: *CircuitBreaker, now_ns: u64) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         switch (self.current_state) {
             .half_open => {
                 self.current_state = .open;
                 self.opened_at_ns = now_ns;
+                self.half_open_probe_in_flight = false;
             },
             .closed => {
                 self.consecutive_failures +|= 1;
                 if (self.consecutive_failures >= self.failure_threshold) {
                     self.current_state = .open;
                     self.opened_at_ns = now_ns;
+                    self.half_open_probe_in_flight = false;
                 }
             },
             .open => {
-                self.opened_at_ns = now_ns;
+                // Preserve initial opened_at_ns so cooldown expires deterministically.
+                self.half_open_probe_in_flight = false;
             },
         }
     }
@@ -177,15 +233,22 @@ test "CircuitBreaker transitions closed -> open -> half_open -> closed" {
 
     try std.testing.expectEqual(CircuitState.half_open, cb.stateAt(1200));
     try std.testing.expect(cb.allowRequest(1200));
+    // Second concurrent probe in half_open must be denied while probe is in flight.
+    try std.testing.expect(!cb.allowRequest(1201));
+    cb.releaseProbe();
+    try std.testing.expect(cb.allowRequest(1202));
 
     // Failure in half_open reopens immediately.
     cb.recordFailure(1250);
     try std.testing.expectEqual(CircuitState.open, cb.stateAt(1300));
-
-    // Cooldown elapses again; success closes the breaker.
+    // Repeated failure while already open preserves opened_at_ns.
+    cb.recordFailure(1900);
     try std.testing.expectEqual(CircuitState.half_open, cb.stateAt(2250));
+    // Calling releaseProbe outside half_open must not perturb closed/open state.
     cb.recordSuccess();
     try std.testing.expectEqual(CircuitState.closed, cb.stateAt(2300));
+    cb.releaseProbe();
+    try std.testing.expectEqual(CircuitState.closed, cb.stateAt(2301));
 }
 
 test "zero leaks with testing allocator" {

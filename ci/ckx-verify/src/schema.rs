@@ -738,6 +738,9 @@ fn fetch_text_https(root: &Path, url: &str) -> Result<String, String> {
     run_cmd_checked(
         "curl",
         &[
+            "--proto",
+            "=https",
+            "--tlsv1.3",
             "-fsSL",
             "--max-time",
             "30",
@@ -923,7 +926,17 @@ pub fn parity_sync(
         let url = format!("{DL_BASE}/{ver_no_v}/{tar_name}");
         run_cmd_checked(
             "curl",
-            &["-fsSL", "--max-time", "120", "-o", &tar_str, &url],
+            &[
+                "--proto",
+                "=https",
+                "--tlsv1.3",
+                "-fsSL",
+                "--max-time",
+                "120",
+                "-o",
+                &tar_str,
+                &url,
+            ],
             root,
             &[],
         )?;
@@ -948,28 +961,22 @@ pub fn parity_sync(
     let cli_str = cli_bin.to_string_lossy().into_owned();
 
     let intro_query = "query IntrospectionQuery { __schema { queryType { name } types { kind name description fields(includeDeprecated: true) { name description args { name description type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } defaultValue } type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } isDeprecated deprecationReason } inputFields { name description type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } defaultValue } enumValues(includeDeprecated: true) { name description isDeprecated deprecationReason } possibleTypes { kind name } } } }";
-    let res = run_cmd(
-        &cli_str,
-        &[
-            "api",
-            "with-session",
-            "cargo",
-            "run",
-            "--offline",
-            "--locked",
-            "--quiet",
-            "--manifest-path",
-            "services/ckx-dagger/Cargo.toml",
-            "--",
-            "query",
-            "--gql",
-            intro_query,
-            "--json",
-        ],
-        root,
-        &[("DO_NOT_TRACK", "1")],
-        None,
-    )?;
+    let mut query_args = vec!["api", "with-session", "cargo", "run"];
+    if crate::cargo_offline_enabled() {
+        query_args.push("--offline");
+    }
+    query_args.extend([
+        "--locked",
+        "--quiet",
+        "--manifest-path",
+        "services/ckx-dagger/Cargo.toml",
+        "--",
+        "query",
+        "--gql",
+        intro_query,
+        "--json",
+    ]);
+    let res = run_cmd(&cli_str, &query_args, root, &[("DO_NOT_TRACK", "1")], None)?;
     if res.code != 0 {
         return Err(format!(
             "live schema extraction failed:\n{}\n{}",
@@ -1046,6 +1053,33 @@ pub fn parity_sync(
         fs::write(&new_schema_path, &canonical).map_err(|e| format!("write new schema: {e}"))?;
         let prov_out = serde_json::to_string_pretty(&new_prov).map_err(|e| e.to_string())? + "\n";
         fs::write(&prov_path, &prov_out).map_err(|e| format!("write new provenance: {e}"))?;
+        // Regenerate all 6 Go CI module bindings with the new provenance stamp before formal checks.
+        for mod_name in crate::CI_MODULES {
+            let out_dir = format!("ci/modules/{mod_name}");
+            let mut gen_args = vec!["run"];
+            if crate::cargo_offline_enabled() {
+                gen_args.push("--offline");
+            }
+            gen_args.extend([
+                "--locked",
+                "--quiet",
+                "--manifest-path",
+                "client-core/codegen/dagger-cabi-gen/Cargo.toml",
+                "--",
+                "--emit-go-module",
+                &new_schema_rel,
+                "--module",
+                mod_name,
+                "--out-dir",
+                &out_dir,
+                "--provenance",
+                "specs/upstream/UPSTREAM_PROVENANCE.json",
+            ]);
+            run_cmd_checked("cargo", &gen_args, root, &[])?;
+            let gen_a = format!("{out_dir}/dagger.gen.go");
+            let gen_b = format!("{out_dir}/internal/dagger/dagger.gen.go");
+            run_cmd_checked("gofmt", &["-w", &gen_a, &gen_b], root, &[])?;
+        }
         run_cmd_checked(
             "make",
             &[

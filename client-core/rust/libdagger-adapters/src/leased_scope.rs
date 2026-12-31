@@ -11,7 +11,6 @@
 //! - 6-phase reverse-order graceful shutdown with no-orphans guarantee (I11–I12)
 
 use std::collections::VecDeque;
-use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -30,8 +29,12 @@ use libdagger_domain::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::http::{WireScopeHeaders, decode_base64, encode_base64};
+use crate::http::{
+    WireScopeHeaders, decode_base64, encode_base64, has_crlf_or_nul,
+    send_and_read_http1_response_bounded, split_host_and_port, truncate_utf8_prefix,
+};
 use crate::receipt::MlDsa87Signer;
 
 /// Domain separation context for cross-process `ML-DSA-87` scope lease tokens.
@@ -57,9 +60,20 @@ fn now_unix_s() -> u64 {
         .unwrap_or(0)
 }
 
+/// Read-only observer for a [`LiveScope`]'s cancellation flag.
+#[derive(Clone, Debug)]
+pub struct CancelObserver(Arc<AtomicBool>);
+
+impl CancelObserver {
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// Wire representation of a signed Leased Scope token (§12 schema delta).
 /// Carries `deadline_remaining_ms` (relative duration) so clock skew cannot extend a lease.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedScopeLeaseToken {
     pub kind: String,
     pub lease_id: String,
@@ -87,6 +101,45 @@ pub struct SignedScopeLeaseToken {
     pub algorithm: String,
     pub verifying_key_hex: String,
     pub signature_hex: String,
+}
+
+impl std::fmt::Debug for SignedScopeLeaseToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignedScopeLeaseToken")
+            .field("kind", &self.kind)
+            .field("lease_id", &self.lease_id)
+            .field("parent_urn", &self.parent_urn)
+            .field("scope_urn", &self.scope_urn)
+            .field("deadline_remaining_ms", &self.deadline_remaining_ms)
+            .field("phase", &self.phase)
+            .field("evidence_deadline_ms", &self.evidence_deadline_ms)
+            .field("heartbeat_interval_ms", &self.heartbeat_interval_ms)
+            .field("revocable_by", &self.revocable_by)
+            .field("traceparent", &self.traceparent)
+            .field("issuer_spiffe_id", &self.issuer_spiffe_id)
+            .field("subject_spiffe_id", &self.subject_spiffe_id)
+            .field("allowed_pool", &self.allowed_pool)
+            .field("allowed_secret_schemes", &self.allowed_secret_schemes)
+            .field("allow_network", &self.allow_network)
+            .field("allowed_mounts", &self.allowed_mounts)
+            .field("budget_steps", &self.budget_steps)
+            .field("budget_wall_ms", &self.budget_wall_ms)
+            .field("budget_checkpoints", &self.budget_checkpoints)
+            .field("budget_branches", &self.budget_branches)
+            .field("budget_output_bytes", &self.budget_output_bytes)
+            .field("budget_cpu_millicores", &self.budget_cpu_millicores)
+            .field("budget_memory_mib", &self.budget_memory_mib)
+            .field("algorithm", &self.algorithm)
+            .field("verifying_key_hex", &self.verifying_key_hex)
+            .field("signature_hex", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for SignedScopeLeaseToken {
+    fn drop(&mut self) {
+        self.signature_hex.zeroize();
+    }
 }
 
 impl SignedScopeLeaseToken {
@@ -183,14 +236,16 @@ impl SignedScopeLeaseToken {
 
     /// Encodes the signed token as a Base64 header value for `x-ckx-lease-token`.
     pub fn encode_wire_header(&self) -> Result<String, DomainError> {
-        let json = serde_json::to_vec(self)
-            .map_err(|e| DomainError::InvalidArgument(format!("serialize lease token: {e}")))?;
+        let json =
+            Zeroizing::new(serde_json::to_vec(self).map_err(|e| {
+                DomainError::InvalidArgument(format!("serialize lease token: {e}"))
+            })?);
         Ok(encode_base64(&json))
     }
 
     /// Decodes and verifies a Base64 `x-ckx-lease-token` wire header value.
     pub fn decode_wire_header(raw: &str) -> Result<Self, DomainError> {
-        let bytes = decode_base64(raw)?;
+        let bytes = Zeroizing::new(decode_base64(raw)?);
         let tok: Self = serde_json::from_slice(&bytes)
             .map_err(|e| DomainError::InvalidArgument(format!("parse lease token JSON: {e}")))?;
         tok.verify()?;
@@ -544,13 +599,24 @@ fn scope_state_vector(lease: &ScopeLease) -> StateVector {
     }
 }
 
+const MAX_ERROR_SUMMARY_BYTES: usize = 256;
+
 fn build_obs_event(
     lease: &ScopeLease,
     deadline_remaining_ms: u64,
     channel: TruthChannel,
     invariant: Option<&str>,
-    event: ScopeEventKind,
+    mut event: ScopeEventKind,
 ) -> ScopeObservabilityEvent {
+    if let ScopeEventKind::ActionExecuted {
+        error_summary: Some(summary),
+        ..
+    } = &mut event
+        && summary.len() > MAX_ERROR_SUMMARY_BYTES
+    {
+        let truncated = truncate_utf8_prefix(summary, MAX_ERROR_SUMMARY_BYTES).to_string();
+        *summary = truncated;
+    }
     ScopeObservabilityEvent {
         seq: 0,
         timestamp_unix_ms: now_unix_ms(),
@@ -722,18 +788,47 @@ impl EvidenceLease {
 
 type CancelHook = Box<dyn Fn(&CancelRecord) + Send + Sync>;
 
+/// RAII guard unregistering a cancel hook registered via [`LiveScope::on_cancel_guarded`].
+pub struct CancelHookGuard {
+    hook_id: Option<u64>,
+    node: Weak<ScopeNode>,
+}
+
+impl CancelHookGuard {
+    /// Detaches the registered cancel hook immediately if it has not yet fired.
+    pub fn detach(&mut self) {
+        if let Some(id) = self.hook_id.take()
+            && let Some(node) = self.node.upgrade()
+        {
+            let mut st = node
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.cancel_hooks
+                .retain(|(existing_id, _)| *existing_id != id);
+        }
+    }
+}
+
+impl Drop for CancelHookGuard {
+    fn drop(&mut self) {
+        self.detach();
+    }
+}
+
 struct ScopeNodeState {
     lease: ScopeLease,
     heartbeat: HeartbeatTracker,
     active_tasks: usize,
     children: Vec<LiveScope>,
-    cancel_hooks: Vec<CancelHook>,
+    next_hook_id: u64,
+    cancel_hooks: Vec<(u64, CancelHook)>,
 }
 
 struct ScopeNode {
     state: Mutex<ScopeNodeState>,
     cv: Condvar,
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
     created_at: Instant,
     deadline_at: Instant,
     signer: Arc<MlDsa87Signer>,
@@ -766,20 +861,27 @@ pub struct LiveScope {
 }
 
 fn validate_loopback_addr(addr: &str) -> Result<String, DomainError> {
-    let trimmed = addr
-        .trim()
-        .strip_prefix("http://")
-        .unwrap_or_else(|| addr.trim());
-    let host_port = trimmed.split('/').next().unwrap_or("");
-    if !(host_port.starts_with("127.0.0.1:")
-        || host_port.starts_with("localhost:")
-        || host_port.starts_with("[::1]:"))
-    {
+    let trimmed = addr.trim();
+    if has_crlf_or_nul(trimmed) {
+        return Err(DomainError::InvalidArgument(
+            "loopback HTTP address contains CRLF or NUL".to_string(),
+        ));
+    }
+    let no_scheme = trimmed.strip_prefix("http://").unwrap_or(trimmed);
+    let authority = no_scheme.split('/').next().unwrap_or("");
+    let (host, port) = split_host_and_port(authority, 0)?;
+    if port == 0 {
+        return Err(DomainError::InvalidArgument(format!(
+            "loopback HTTP address requires explicit non-zero port, got '{addr}'"
+        )));
+    }
+    let norm = host.trim_start_matches('[').trim_end_matches(']');
+    if !(norm == "127.0.0.1" || norm == "localhost" || norm == "::1") {
         return Err(DomainError::CryptoPolicyViolation(format!(
             "loopback HTTP endpoint required, got '{addr}'"
         )));
     }
-    Ok(host_port.to_string())
+    Ok(format!("{host}:{port}"))
 }
 
 fn post_loopback_json(
@@ -787,6 +889,11 @@ fn post_loopback_json(
     path: &str,
     payload: &Value,
 ) -> Result<(u16, Value), DomainError> {
+    if has_crlf_or_nul(path) || !path.starts_with('/') {
+        return Err(DomainError::InvalidArgument(format!(
+            "invalid loopback HTTP path '{path}'"
+        )));
+    }
     let host_port = validate_loopback_addr(addr)?;
     let body = serde_json::to_vec(payload)
         .map_err(|e| DomainError::InvalidArgument(format!("serialize JSON: {e}")))?;
@@ -799,31 +906,14 @@ fn post_loopback_json(
     stream
         .set_write_timeout(Some(timeout))
         .map_err(|e| DomainError::Io(e.to_string()))?;
-    let req = format!(
+    let mut req = format!(
         "POST {path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nX-Ckodex-Studio: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
-    );
-    stream
-        .write_all(req.as_bytes())
-        .and_then(|()| stream.write_all(&body))
-        .and_then(|()| stream.flush())
-        .map_err(|e| DomainError::Io(format!("HTTP write failed: {e}")))?;
-    let mut raw = Vec::new();
-    stream
-        .take(1_048_576)
-        .read_to_end(&mut raw)
-        .map_err(|e| DomainError::Io(format!("HTTP read failed: {e}")))?;
-    let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return Err(DomainError::Io("malformed HTTP response".to_string()));
-    };
-    let head = String::from_utf8_lossy(&raw[..pos]);
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
-    let resp_body = String::from_utf8_lossy(&raw[pos + 4..]);
+    )
+    .into_bytes();
+    req.extend_from_slice(&body);
+    let (status, resp_body) =
+        send_and_read_http1_response_bounded(&mut stream, &req, None, 1_048_576)?;
     let parsed = serde_json::from_str(&resp_body)
         .map_err(|e| DomainError::Io(format!("invalid JSON response: {e}")))?;
     Ok((status, parsed))
@@ -838,8 +928,15 @@ pub struct HeartbeatLoopHandle {
 impl HeartbeatLoopHandle {
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if let Some(h) = self.handle.take()
+            && let Err(panic_payload) = h.join()
+        {
+            let msg = panic_payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic_payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("non-string panic payload");
+            eprintln!("libdagger-adapters: heartbeat loop thread panicked: {msg}");
         }
     }
 }
@@ -907,7 +1004,7 @@ impl LiveScope {
         let mut lease = match ScopeLease::new_root(cfg, now_s) {
             Ok(l) => l,
             Err(err) => {
-                let receipt = emit_fallback_init_failed(
+                let (ret_err, receipt) = match emit_fallback_init_failed(
                     FallbackInitCtx {
                         lease_id: &fallback_lease_id,
                         scope_urn: &fallback_scope_urn,
@@ -919,8 +1016,14 @@ impl LiveScope {
                     },
                     &signer,
                     &recorder,
-                );
-                return Err(Box::new((err, receipt)));
+                ) {
+                    Ok(r) => (err, r),
+                    Err(boxed) => {
+                        let (sig_err, unsigned) = *boxed;
+                        (ScopeError::Domain(sig_err), unsigned)
+                    }
+                };
+                return Err(Box::new((ret_err, receipt)));
             }
         };
 
@@ -952,7 +1055,7 @@ impl LiveScope {
                     to: ScopePhase::Closed,
                 },
             );
-            let receipt = match lease
+            let (ret_err, receipt) = match lease
                 .evidence_lease(ev_deadline_ms)
                 .map(|c| EvidenceLease {
                     contract: c,
@@ -964,8 +1067,8 @@ impl LiveScope {
                 })
                 .and_then(|ev| ev.emit_init_failed(init_failed.clone()))
             {
-                Ok(sr) => sr,
-                Err(_) => emit_fallback_init_failed(
+                Ok(sr) => (err, sr),
+                Err(_) => match emit_fallback_init_failed(
                     FallbackInitCtx {
                         lease_id: &lease.lease_id,
                         scope_urn: &lease.scope_urn,
@@ -979,9 +1082,15 @@ impl LiveScope {
                     },
                     &signer,
                     &recorder,
-                ),
+                ) {
+                    Ok(sr) => (err, sr),
+                    Err(boxed) => {
+                        let (sig_err, unsigned) = *boxed;
+                        (ScopeError::Domain(sig_err), unsigned)
+                    }
+                },
             };
-            Box::new((err, receipt))
+            Box::new((ret_err, receipt))
         };
 
         // I9: Quarantine History Gate.
@@ -1276,10 +1385,11 @@ impl LiveScope {
                 heartbeat: HeartbeatTracker::new(hb_interval_ms, now_ms),
                 active_tasks: 0,
                 children: Vec::new(),
+                next_hook_id: 1,
                 cancel_hooks: Vec::new(),
             }),
             cv: Condvar::new(),
-            cancelled: AtomicBool::new(false),
+            cancelled: Arc::new(AtomicBool::new(false)),
             created_at: now_inst,
             deadline_at: now_inst + Duration::from_millis(deadline_ms),
             signer,
@@ -1326,6 +1436,16 @@ impl LiveScope {
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.node.cancelled.load(Ordering::SeqCst)
+    }
+
+    #[must_use]
+    pub fn cancel_flag(&self) -> CancelObserver {
+        CancelObserver(Arc::clone(&self.node.cancelled))
+    }
+
+    #[must_use]
+    pub fn deadline_instant(&self) -> Instant {
+        self.node.deadline_at
     }
 
     #[must_use]
@@ -1689,12 +1809,50 @@ impl LiveScope {
         ) {
             Ok(pair) => pair,
             Err(err) => {
-                let _ = self.record_heartbeat(false, false);
+                if let Some(cancel_rec) = self.record_heartbeat(false, false) {
+                    self.record_action_event(
+                        &sha384_hex(b"gate.heartbeat.io_error"),
+                        false,
+                        0,
+                        true,
+                        Some(format!(
+                            "gate heartbeat error tripped {}: {err}",
+                            cancel_rec.effective_cause.canonical_str()
+                        )),
+                    );
+                } else {
+                    self.record_action_event(
+                        &sha384_hex(b"gate.heartbeat.io_error"),
+                        false,
+                        0,
+                        false,
+                        Some(format!("gate heartbeat error recorded: {err}")),
+                    );
+                }
                 return Err(err);
             }
         };
         if status != 200 {
-            let _ = self.record_heartbeat(false, false);
+            if let Some(cancel_rec) = self.record_heartbeat(false, false) {
+                self.record_action_event(
+                    &sha384_hex(b"gate.heartbeat.http_status"),
+                    false,
+                    0,
+                    true,
+                    Some(format!(
+                        "gate heartbeat HTTP {status} tripped {}",
+                        cancel_rec.effective_cause.canonical_str()
+                    )),
+                );
+            } else {
+                self.record_action_event(
+                    &sha384_hex(b"gate.heartbeat.http_status"),
+                    false,
+                    0,
+                    false,
+                    Some(format!("gate heartbeat returned HTTP {status}")),
+                );
+            }
             return Err(DomainError::Io(format!(
                 "gate /v1/scope/heartbeat returned HTTP {status}: {val}"
             )));
@@ -1722,11 +1880,39 @@ impl LiveScope {
                     by: format!("{by}:{cause_str}"),
                 }
             };
-            let _ = self.record_heartbeat(false, true);
             self.cancel(cause, CancelLevel::Hard);
+            let hb_cancel = self.record_heartbeat(false, true);
+            let detail = hb_cancel.as_ref().map_or_else(
+                || "gate heartbeat revocation recorded".to_string(),
+                |rec| {
+                    format!(
+                        "gate heartbeat revocation recorded: {}",
+                        rec.effective_cause.canonical_str()
+                    )
+                },
+            );
+            self.record_action_event(
+                &sha384_hex(b"gate.heartbeat.revoked"),
+                false,
+                0,
+                true,
+                Some(detail),
+            );
             return Ok(false);
         }
-        let _ = self.record_heartbeat(true, false);
+        if let Some(cancel_rec) = self.record_heartbeat(true, false) {
+            self.record_action_event(
+                &sha384_hex(b"gate.heartbeat.acked_cancelled"),
+                false,
+                0,
+                true,
+                Some(format!(
+                    "gate heartbeat ack observed active cancel: {}",
+                    cancel_rec.effective_cause.canonical_str()
+                )),
+            );
+            return Ok(false);
+        }
         Ok(true)
     }
 
@@ -1753,7 +1939,19 @@ impl LiveScope {
                     elapsed = elapsed.saturating_add(step);
                     if elapsed >= interval {
                         elapsed = Duration::ZERO;
-                        let _ = scope.poll_gate_heartbeat(&host_port);
+                        match scope.poll_gate_heartbeat(&host_port) {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(err) => {
+                                scope.record_action_event(
+                                    &sha384_hex(b"gate.heartbeat.poll_error"),
+                                    false,
+                                    0,
+                                    scope.is_cancelled(),
+                                    Some(format!("background gate heartbeat poll failed: {err}")),
+                                );
+                            }
+                        }
                     }
                 }
             })
@@ -1817,10 +2015,11 @@ impl LiveScope {
                     heartbeat: HeartbeatTracker::new(hb_interval, now_unix_ms()),
                     active_tasks: 0,
                     children: Vec::new(),
+                    next_hook_id: 1,
                     cancel_hooks: Vec::new(),
                 }),
                 cv: Condvar::new(),
-                cancelled: AtomicBool::new(false),
+                cancelled: Arc::new(AtomicBool::new(false)),
                 created_at: now_inst,
                 deadline_at,
                 signer: Arc::clone(&self.node.signer),
@@ -1848,15 +2047,56 @@ impl LiveScope {
             if let Some(rec) = st.lease.cancel_record.clone() {
                 Some(rec)
             } else {
-                st.cancel_hooks.push(hook_noop_replace());
-                let idx = st.cancel_hooks.len() - 1;
-                st.cancel_hooks[idx] = hook;
+                let id = st.next_hook_id;
+                st.next_hook_id = st.next_hook_id.saturating_add(1);
+                st.cancel_hooks.push((id, hook));
                 return;
             }
         };
         if let Some(rec) = immediate {
             hook(&rec);
         }
+    }
+
+    /// Registers a cancellation hook returning an RAII [`CancelHookGuard`] that unregisters
+    /// the hook on drop so completed per-request tokens never leak.
+    #[must_use]
+    pub fn on_cancel_guarded(&self, hook: CancelHook) -> CancelHookGuard {
+        let immediate = {
+            let mut st = self
+                .node
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(rec) = st.lease.cancel_record.clone() {
+                Some(rec)
+            } else {
+                let id = st.next_hook_id;
+                st.next_hook_id = st.next_hook_id.saturating_add(1);
+                st.cancel_hooks.push((id, hook));
+                return CancelHookGuard {
+                    hook_id: Some(id),
+                    node: Arc::downgrade(&self.node),
+                };
+            }
+        };
+        if let Some(rec) = immediate {
+            hook(&rec);
+        }
+        CancelHookGuard {
+            hook_id: None,
+            node: Weak::new(),
+        }
+    }
+
+    /// Explicitly removes a previously registered cancel hook by identifier.
+    pub fn remove_cancel_hook(&self, hook_id: u64) {
+        let mut st = self
+            .node
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.cancel_hooks.retain(|(id, _)| *id != hook_id);
     }
 
     /// Cancels this scope, invokes local cancel hooks, and cascades down the child tree (I5–I6).
@@ -1909,7 +2149,7 @@ impl LiveScope {
 
         self.node.hub.emit(ev);
 
-        for hook in hooks {
+        for (_, hook) in hooks {
             hook(&record);
         }
 
@@ -2049,8 +2289,8 @@ impl LiveScope {
         let tok = self.signed_wire_token()?;
         let tok_b64 = tok.encode_wire_header()?;
         Ok(WireScopeHeaders {
-            traceparent: tok.traceparent,
-            lease_id: tok.lease_id,
+            traceparent: tok.traceparent.clone(),
+            lease_id: tok.lease_id.clone(),
             deadline_remaining_ms: tok.deadline_remaining_ms,
             lease_token_b64: Some(tok_b64),
         })
@@ -2113,7 +2353,38 @@ impl LiveScope {
                     CancelCause::Shutdown(ShutdownPhase::Abort),
                     CancelLevel::Hard,
                 );
-                let _ = self.wait_quiescent(Duration::from_millis(plan.abort_ms));
+                let settled_after_abort = self.wait_quiescent(Duration::from_millis(plan.abort_ms));
+                if !settled_after_abort {
+                    let ev = {
+                        let st = self
+                            .node
+                            .state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        build_obs_event(
+                            &st.lease,
+                            u64::try_from(self.deadline_remaining().as_millis())
+                                .unwrap_or(u64::MAX),
+                            TruthChannel::Decision,
+                            Some("I11-I12"),
+                            ScopeEventKind::ActionExecuted {
+                                operation_digest_sha384: sha384_hex(
+                                    b"scope.shutdown.abort_quiesce_timeout",
+                                ),
+                                status_ok: false,
+                                duration_ms: plan.abort_ms,
+                                cancelled: true,
+                                error_summary: Some(format!(
+                                    "shutdown abort quiesce timed out after {}ms (active_tasks={}, open_children={})",
+                                    plan.abort_ms,
+                                    st.active_tasks,
+                                    st.children.len()
+                                )),
+                            },
+                        )
+                    };
+                    self.node.hub.emit(ev);
+                }
             }
         }
 
@@ -2121,6 +2392,7 @@ impl LiveScope {
         let mut child_outcomes = Vec::with_capacity(children.len());
         for child in &children {
             let child_phase = child.phase();
+            let mut child_shutdown_ok = true;
             if child_phase != ScopePhase::Closed {
                 let child_plan = ShutdownPlan {
                     shutdown_deadline_ms: plan.shutdown_deadline_ms,
@@ -2131,7 +2403,34 @@ impl LiveScope {
                     release_ms: 0,
                 };
                 let mut noop = |_: &str| {};
-                let _ = child.shutdown_inner(child_plan, &mut noop);
+                if let Err(err) = child.shutdown_inner(child_plan, &mut noop) {
+                    child_shutdown_ok = false;
+                    let ev = {
+                        let st = self
+                            .node
+                            .state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        build_obs_event(
+                            &st.lease,
+                            u64::try_from(self.deadline_remaining().as_millis())
+                                .unwrap_or(u64::MAX),
+                            TruthChannel::Decision,
+                            Some("I11"),
+                            ScopeEventKind::ActionExecuted {
+                                operation_digest_sha384: sha384_hex(b"scope.shutdown.child_error"),
+                                status_ok: false,
+                                duration_ms: 0,
+                                cancelled: true,
+                                error_summary: Some(format!(
+                                    "child scope {} shutdown failed: {err}",
+                                    child.lease_id()
+                                )),
+                            },
+                        )
+                    };
+                    self.node.hub.emit(ev);
+                }
             }
             let (child_id, child_urn, child_rec, final_phase) = {
                 let cst = child
@@ -2146,11 +2445,12 @@ impl LiveScope {
                     cst.lease.phase,
                 )
             };
-            let clean = child_rec.is_none()
-                || matches!(
-                    child_rec.as_ref().map(|r| &r.effective_cause),
-                    Some(CancelCause::Shutdown(_))
-                );
+            let clean = child_shutdown_ok
+                && (child_rec.is_none()
+                    || matches!(
+                        child_rec.as_ref().map(|r| &r.effective_cause),
+                        Some(CancelCause::Shutdown(_))
+                    ));
             child_outcomes.push(ChildOutcome {
                 child_lease_id: child_id.clone(),
                 scope_urn: child_urn,
@@ -2210,17 +2510,39 @@ impl LiveScope {
             };
             self.node.hub.emit(rel_ev);
         }
-        let (my_id, close_ev) = {
+        let (my_id, close_ev, close_mismatch_ev) = {
             let mut st = self
                 .node
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _ = st.lease.complete_close(&plan)?;
+            let closed_released_rev = st.lease.complete_close(&plan)?;
             self.node.cv.notify_all();
+            let rem_ms = u64::try_from(self.deadline_remaining().as_millis()).unwrap_or(u64::MAX);
+            let mismatch_ev = (closed_released_rev != released_rev).then(|| {
+                build_obs_event(
+                    &st.lease,
+                    rem_ms,
+                    TruthChannel::Decision,
+                    Some("I11-I12"),
+                    ScopeEventKind::ActionExecuted {
+                        operation_digest_sha384: sha384_hex(
+                            b"scope.shutdown.release_order_mismatch",
+                        ),
+                        status_ok: false,
+                        duration_ms: 0,
+                        cancelled: false,
+                        error_summary: Some(format!(
+                            "complete_close returned {} deps in release order, expected {}",
+                            closed_released_rev.len(),
+                            released_rev.len()
+                        )),
+                    },
+                )
+            });
             let ev = build_obs_event(
                 &st.lease,
-                u64::try_from(self.deadline_remaining().as_millis()).unwrap_or(u64::MAX),
+                rem_ms,
                 TruthChannel::Execution,
                 Some("I11"),
                 ScopeEventKind::ShutdownPhaseEntered {
@@ -2229,8 +2551,11 @@ impl LiveScope {
                     open_children: 0,
                 },
             );
-            (st.lease.lease_id.clone(), ev)
+            (st.lease.lease_id.clone(), ev, mismatch_ev)
         };
+        if let Some(mismatch_ev) = close_mismatch_ev {
+            self.node.hub.emit(mismatch_ev);
+        }
         self.node.hub.emit(close_ev);
         if let Some(parent) = &self.node.parent {
             let mut pst = parent
@@ -2289,10 +2614,6 @@ impl LiveScope {
     }
 }
 
-fn hook_noop_replace() -> CancelHook {
-    Box::new(|_| {})
-}
-
 struct FallbackInitCtx<'a> {
     lease_id: &'a str,
     scope_urn: &'a str,
@@ -2307,7 +2628,7 @@ fn emit_fallback_init_failed(
     ctx: FallbackInitCtx<'_>,
     signer: &MlDsa87Signer,
     recorder: &Mutex<MerkleFlightRecorder>,
-) -> SignedScopeReceipt {
+) -> Result<SignedScopeReceipt, Box<(DomainError, SignedScopeReceipt)>> {
     let mut inner = InitFailedReceipt {
         scope_urn: ctx.scope_urn.to_string(),
         lease_id: ctx.lease_id.to_string(),
@@ -2333,17 +2654,38 @@ fn emit_fallback_init_failed(
         "init_failed|{}|{}|{}",
         inner.scope_urn, inner.lease_id, inner.receipt_sha384
     );
-    let sig = signer
-        .sign_with_context(msg.as_bytes(), SCOPE_RECEIPT_CONTEXT)
-        .unwrap_or_default();
+    let sig = match signer.sign_with_context(msg.as_bytes(), SCOPE_RECEIPT_CONTEXT) {
+        Ok(s) => s,
+        Err(sig_err) => {
+            let root = recorder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .root_hex();
+            let unsigned = SignedScopeReceipt {
+                receipt_kind: "init_failed".to_string(),
+                scope_urn: inner.scope_urn.clone(),
+                lease_id: inner.lease_id.clone(),
+                receipt_sha384: inner.receipt_sha384.clone(),
+                merkle_leaf_index: 0,
+                merkle_root_sha384: root,
+                algorithm: "ML-DSA-87-SIGN-FAILED".to_string(),
+                verifying_key_hex: signer.verifying_key_hex(),
+                signature_hex: String::new(),
+                payload: ScopeReceiptPayload::InitFailed(inner),
+            };
+            return Err(Box::new((sig_err, unsigned)));
+        }
+    };
+    let sig_hex = hex::encode(&sig);
+    let leaf_bytes = format!("{msg}|{sig_hex}").into_bytes();
     let (merkle_leaf_index, merkle_root_sha384) = {
         let mut rec = recorder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (idx, root) = rec.append(msg.as_bytes());
+        let (idx, root) = rec.append(&leaf_bytes);
         (idx as u64, root)
     };
-    SignedScopeReceipt {
+    Ok(SignedScopeReceipt {
         receipt_kind: "init_failed".to_string(),
         scope_urn: inner.scope_urn.clone(),
         lease_id: inner.lease_id.clone(),
@@ -2352,9 +2694,9 @@ fn emit_fallback_init_failed(
         merkle_root_sha384,
         algorithm: "ML-DSA-87".to_string(),
         verifying_key_hex: signer.verifying_key_hex(),
-        signature_hex: hex::encode(sig),
+        signature_hex: sig_hex,
         payload: ScopeReceiptPayload::InitFailed(inner),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -2644,6 +2986,14 @@ mod tests {
         assert!(child.is_cancelled());
         assert!(hook_fired.load(Ordering::SeqCst));
 
+        // Guarded cancel hook unregisters cleanly on drop without firing
+        let guarded_fired = Arc::new(AtomicBool::new(false));
+        let gf = Arc::clone(&guarded_fired);
+        let guard = parent.on_cancel_guarded(Box::new(move |_| {
+            gf.store(true, Ordering::SeqCst);
+        }));
+        drop(guard);
+
         // Fast-path shutdown succeeds and anchors signed ShutdownReceipt in Merkle tree
         let sd = parent
             .shutdown(
@@ -2662,6 +3012,7 @@ mod tests {
         assert_eq!(parent.phase(), ScopePhase::Closed);
         assert_eq!(child.phase(), ScopePhase::Closed);
         assert_eq!(sd.as_shutdown().unwrap().child_outcomes.len(), 1);
+        assert!(!guarded_fired.load(Ordering::SeqCst));
         assert!(rec.lock().unwrap().len() >= 2);
     }
 
@@ -2725,6 +3076,10 @@ mod tests {
                 body
             );
             sock.write_all(resp.as_bytes()).unwrap();
+            let _ = sock.flush();
+            let _ = sock.shutdown(std::net::Shutdown::Write);
+            let mut drain = [0u8; 256];
+            let _ = sock.read(&mut drain);
         });
 
         let client =
@@ -2810,5 +3165,134 @@ mod tests {
                 .len()
                 >= 5
         );
+    }
+
+    #[test]
+    fn remote_quarantine_heartbeat_preserves_first_cause() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut raw = Vec::new();
+            let mut tmp = [0u8; 2048];
+            let header_end = loop {
+                match sock.read(&mut tmp) {
+                    Ok(0) | Err(_) => break raw.len(),
+                    Ok(k) => {
+                        raw.extend_from_slice(&tmp[..k]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    }
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+            let cl = head
+                .lines()
+                .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                .and_then(|l| l.split_once(':'))
+                .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            while raw.len().saturating_sub(header_end) < cl {
+                match sock.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(k) => raw.extend_from_slice(&tmp[..k]),
+                }
+            }
+            let body = r#"{"alive":false,"revoked":true,"quarantined":true,"effective_cause":"bad-digest","revoked_by":"secops"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).unwrap();
+            let _ = sock.flush();
+            let _ = sock.shutdown(std::net::Shutdown::Write);
+            let mut drain = [0u8; 256];
+            let _ = sock.read(&mut drain);
+        });
+
+        let signer = test_signer();
+        let rec = test_recorder();
+        let (scope, _) = LiveScope::boot(
+            test_cfg("hb-quarantine"),
+            test_boot_inputs(Vec::new(), None, None),
+            None,
+            |_, _| Ok(()),
+            |_| {},
+            signer,
+            rec,
+        )
+        .unwrap();
+
+        let alive = scope.poll_gate_heartbeat(&addr.to_string()).unwrap();
+        assert!(!alive);
+        let cancel_rec = scope.cancel_record().unwrap();
+        assert!(matches!(
+            cancel_rec.first_cause,
+            CancelCause::Quarantine { .. }
+        ));
+        assert!(matches!(
+            cancel_rec.effective_cause,
+            CancelCause::Quarantine { .. }
+        ));
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn build_obs_event_truncates_oversized_action_error_summary() {
+        let lease = ScopeLease::new_root(test_cfg("obs-trunc"), now_unix_s()).unwrap();
+        let long_ascii = "x".repeat(MAX_ERROR_SUMMARY_BYTES + 128);
+        let ev_ascii = build_obs_event(
+            &lease,
+            100,
+            TruthChannel::Decision,
+            Some("I11-I12"),
+            ScopeEventKind::ActionExecuted {
+                operation_digest_sha384: sha384_hex(b"scope.shutdown.test"),
+                status_ok: false,
+                duration_ms: 1,
+                cancelled: true,
+                error_summary: Some(long_ascii),
+            },
+        );
+        match ev_ascii.event {
+            ScopeEventKind::ActionExecuted {
+                error_summary: Some(summary),
+                ..
+            } => {
+                assert_eq!(summary.len(), MAX_ERROR_SUMMARY_BYTES);
+            }
+            other => panic!("unexpected event variant: {other:?}"),
+        }
+
+        // Multi-byte UTF-8 boundary check: 4-byte emoji repeated so byte 256 falls inside a codepoint.
+        let long_utf8 = format!("a{}", "🚀".repeat(80));
+        assert!(long_utf8.len() > MAX_ERROR_SUMMARY_BYTES);
+        let expected_prefix = long_utf8[..253].to_string();
+        let ev_utf8 = build_obs_event(
+            &lease,
+            100,
+            TruthChannel::Decision,
+            Some("I11"),
+            ScopeEventKind::ActionExecuted {
+                operation_digest_sha384: sha384_hex(b"scope.shutdown.test.utf8"),
+                status_ok: false,
+                duration_ms: 1,
+                cancelled: true,
+                error_summary: Some(long_utf8),
+            },
+        );
+        match ev_utf8.event {
+            ScopeEventKind::ActionExecuted {
+                error_summary: Some(summary),
+                ..
+            } => {
+                assert_eq!(summary.len(), 253);
+                assert_eq!(summary, expected_prefix);
+                assert!(summary.is_char_boundary(summary.len()));
+            }
+            other => panic!("unexpected event variant: {other:?}"),
+        }
     }
 }

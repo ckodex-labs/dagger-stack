@@ -101,8 +101,10 @@ pub fn run(root: &Path) -> Result<(), String> {
         }
     }
 
-    let adapters = fs::read_to_string(root.join("client-core/rust/libdagger-adapters/src/lib.rs"))
-        .map_err(|e| format!("read libdagger-adapters/src/lib.rs: {e}"))?;
+    let adapters_raw =
+        fs::read_to_string(root.join("client-core/rust/libdagger-adapters/src/lib.rs"))
+            .map_err(|e| format!("read libdagger-adapters/src/lib.rs: {e}"))?;
+    let adapters = crate::strip_rust_cfg_test_blocks(&adapters_raw);
     if !adapters.contains("not(feature = \"fips\"), not(debug_assertions)")
         || !adapters.contains("aws_lc_rs::try_fips_mode()")
     {
@@ -116,7 +118,11 @@ pub fn run(root: &Path) -> Result<(), String> {
         );
     }
     if let Some(idx) = adapters.find("cfg(all(not(feature = \"fips\"), debug_assertions))") {
-        let debug_block = &adapters[idx..adapters.len().min(idx + 320)];
+        let debug_block: String = adapters[idx..]
+            .lines()
+            .take(12)
+            .collect::<Vec<_>>()
+            .join("\n");
         if debug_block.contains("post_verified: true") {
             return Err(
                 "libdagger-adapters non-FIPS debug build must not return post_verified: true"
@@ -125,8 +131,9 @@ pub fn run(root: &Path) -> Result<(), String> {
         }
     }
 
-    let ffi = fs::read_to_string(root.join("client-core/rust/libdagger-ffi/src/lib.rs"))
+    let ffi_raw = fs::read_to_string(root.join("client-core/rust/libdagger-ffi/src/lib.rs"))
         .map_err(|e| format!("read libdagger-ffi/src/lib.rs: {e}"))?;
+    let ffi = crate::strip_rust_cfg_test_blocks(&ffi_raw);
     if ffi.contains("b\"AWS-LC FIPS\\0\"") {
         return Err(
             "libdagger-ffi must not hardcode static AWS-LC FIPS module name across non-FIPS builds"
@@ -134,8 +141,9 @@ pub fn run(root: &Path) -> Result<(), String> {
         );
     }
 
-    let gate_srv = fs::read_to_string(root.join("services/ckodex-gate/src/server.rs"))
+    let gate_srv_raw = fs::read_to_string(root.join("services/ckodex-gate/src/server.rs"))
         .map_err(|e| format!("read services/ckodex-gate/src/server.rs: {e}"))?;
+    let gate_srv = crate::strip_rust_cfg_test_blocks(&gate_srv_raw);
     if gate_srv.contains("fips_module: \"AWS-LC FIPS\"") {
         return Err("ckodex-gate server.rs must not hardcode fips_module: \"AWS-LC FIPS\"".into());
     }

@@ -5,26 +5,7 @@ use std::path::Path;
 
 use regex::Regex;
 
-use crate::{rel_posix, strip_rust_cfg_test_blocks, walk_files};
-
-const SKIP_DIRS: &[&str] = &[
-    "target",
-    "target-cabi",
-    "target-cabi-fips",
-    "target-wasm",
-    ".win-target",
-    ".build",
-    "bin",
-    "obj",
-    ".zig-cache",
-    "zig-out",
-    "zig-out-fips",
-    ".git",
-    ".cache",
-    "artifacts",
-    "__pycache__",
-    "node_modules",
-];
+use crate::{SKIP_DIRS, rel_posix, strip_rust_cfg_test_blocks, walk_files};
 
 const SCAN_EXTS: &[&str] = &[
     "rs", "zig", "go", "py", "mjs", "swift", "cs", "c", "h", "sh", "yaml", "yml", "toml",
@@ -56,7 +37,7 @@ fn build_debt_regex() -> Result<Regex, String> {
     let m_todo = ["to", "do", r"!\("].concat();
     let m_unimpl = ["unimple", "mented", r"!\("].concat();
     let m_nolint = ["//", r"\s*", "no", "lint"].concat();
-    let m_allow = [r"#\[", "al", "low", r"\("].concat();
+    let m_allow = [r"#!?\s*\[", "al", "low", r"\("].concat();
     let pat = format!(
         r"\b(?:{kw_todo}|{kw_fixme}|{kw_hack}|{kw_xxx})\b|{m_todo}|{m_unimpl}|{m_nolint}|{m_allow}"
     );
@@ -87,6 +68,11 @@ pub fn audit(root: &Path) -> Result<ZeroDebtReport, String> {
     let pipe_re = build_pipe_shell_regex()?;
     let unwrap_re =
         Regex::new(r"\.(?:unwrap|expect)\(").map_err(|e| format!("unwrap regex compile: {e}"))?;
+    let zig_crash_re = Regex::new(r"@panic\(|catch\s+unreachable|orelse\s+unreachable|\.\?")
+        .map_err(|e| format!("zig crash regex compile: {e}"))?;
+    let swift_crash_re =
+        Regex::new(r"\bfatalError\(|\bpreconditionFailure\(|\btry!|\bunsafeBitCast\(")
+            .map_err(|e| format!("swift crash regex compile: {e}"))?;
 
     let mut all_files = Vec::new();
     walk_files(root, SKIP_DIRS, &mut all_files)?;
@@ -117,7 +103,7 @@ pub fn audit(root: &Path) -> Result<ZeroDebtReport, String> {
             continue;
         }
         files_scanned += 1;
-        let text = fs::read_to_string(&path).unwrap_or_default();
+        let text = fs::read_to_string(&path).map_err(|e| format!("read '{rel}': {e}"))?;
 
         for (idx, line) in text.lines().enumerate() {
             if let Some(m) = debt_re.find(line) {
@@ -173,6 +159,39 @@ pub fn audit(root: &Path) -> Result<ZeroDebtReport, String> {
                         "production Rust unwrap/expect in {rel}:{}: {}",
                         idx + 1,
                         line.trim()
+                    ));
+                }
+            }
+        }
+        let is_zig = path.extension().and_then(|e| e.to_str()) == Some("zig");
+        if is_zig && !in_tests_dir {
+            let active = crate::strip_zig_test_blocks(&text);
+            for (idx, line) in active.lines().enumerate() {
+                let t = line.trim_start();
+                if t.starts_with("//") {
+                    continue;
+                }
+                if zig_crash_re.is_match(line) {
+                    failures.push(format!(
+                        "production Zig crash primitive in {rel}:{}: {}",
+                        idx + 1,
+                        t
+                    ));
+                }
+            }
+        }
+        let is_swift = path.extension().and_then(|e| e.to_str()) == Some("swift");
+        if is_swift && !rel.split('/').any(|p| p == "Tests") {
+            for (idx, line) in text.lines().enumerate() {
+                let t = line.trim_start();
+                if t.starts_with("//") {
+                    continue;
+                }
+                if swift_crash_re.is_match(line) {
+                    failures.push(format!(
+                        "production Swift crash primitive in {rel}:{}: {}",
+                        idx + 1,
+                        t
                     ));
                 }
             }

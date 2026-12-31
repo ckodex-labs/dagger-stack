@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use libdagger_domain::DomainError;
 use serde::{Deserialize, Serialize};
 
-use crate::http::send_and_read_http1_response;
+use crate::http::{has_crlf_or_nul, send_and_read_http1_response, split_host_and_port};
 use crate::receipt::validate_jwks_structured;
 use crate::tls::{Cnsa2TlsProfile, TlsEngineConfig, TlsSessionClient};
 
@@ -81,11 +81,76 @@ struct ParsedHttpsUrl {
     path: String,
 }
 
+fn is_private_v4(v4: std::net::Ipv4Addr) -> bool {
+    let [a, b, c, _] = v4.octets();
+    let is_cgnat = a == 100 && (64..=127).contains(&b);
+    let is_ietf_protocol = a == 192 && b == 0 && c == 0;
+    let is_test_net_1 = a == 192 && b == 0 && c == 2;
+    let is_benchmarking = a == 198 && (b == 18 || b == 19);
+    let is_test_net_2 = a == 198 && b == 51 && c == 100;
+    let is_test_net_3 = a == 203 && b == 0 && c == 113;
+    let is_reserved = a >= 240;
+    a == 0
+        || v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_multicast()
+        || v4.is_broadcast()
+        || is_cgnat
+        || is_ietf_protocol
+        || is_test_net_1
+        || is_benchmarking
+        || is_test_net_2
+        || is_test_net_3
+        || is_reserved
+}
+
+fn is_private_or_internal_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_private_v4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_private_v4(v4);
+            }
+            v6.is_loopback()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+        }
+    }
+}
+
+fn validate_resolved_addrs(
+    addrs: &[SocketAddr],
+    host: &str,
+    allow_private_net: bool,
+) -> Result<(), DomainError> {
+    if addrs.is_empty() {
+        return Err(DomainError::Io(format!(
+            "OIDC DNS resolve '{host}': no addresses returned"
+        )));
+    }
+    if !allow_private_net {
+        for addr in addrs {
+            if is_private_or_internal_ip(addr.ip()) {
+                return Err(DomainError::OidcForbidden(format!(
+                    "SSRF guard blocked resolved private/internal OIDC IP '{}' for host '{host}' without allow_private_network_issuer",
+                    addr.ip()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn is_private_or_internal_host(host: &str) -> bool {
     let low = host
         .trim_matches(|c| c == '[' || c == ']')
+        .trim_end_matches('.')
         .to_ascii_lowercase();
-    if low == "localhost"
+    if low.is_empty()
+        || low == "localhost"
         || low.ends_with(".localhost")
         || low.ends_with(".internal")
         || low.ends_with(".local")
@@ -95,23 +160,17 @@ fn is_private_or_internal_host(host: &str) -> bool {
         return true;
     }
     if let Ok(ip) = low.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => {
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_multicast()
-            }
-            IpAddr::V6(v6) => {
-                v6.is_loopback() || v6.is_unique_local() || v6.is_unspecified() || v6.is_multicast()
-            }
-        };
+        return is_private_or_internal_ip(ip);
     }
     false
 }
 
 fn parse_https_url(url: &str, allow_private_net: bool) -> Result<ParsedHttpsUrl, DomainError> {
+    if has_crlf_or_nul(url) {
+        return Err(DomainError::OidcForbidden(
+            "OIDC/JWKS URL contains CRLF or NUL".to_string(),
+        ));
+    }
     let rest = url
         .strip_prefix("https://")
         .ok_or_else(|| DomainError::OidcForbidden("OIDC/JWKS URL must use HTTPS".to_string()))?;
@@ -119,27 +178,8 @@ fn parse_https_url(url: &str, allow_private_net: bool) -> Result<ParsedHttpsUrl,
         Some((a, p)) => (a, format!("/{p}")),
         None => (rest, "/".to_string()),
     };
-    if authority.is_empty() || authority.contains('@') {
-        return Err(DomainError::OidcForbidden(
-            "invalid authority in OIDC URL".to_string(),
-        ));
-    }
-
-    let (host, port) = if authority.starts_with('[') {
-        let Some(end) = authority.find(']') else {
-            return Err(DomainError::OidcForbidden(
-                "malformed IPv6 authority".to_string(),
-            ));
-        };
-        let h = &authority[..=end];
-        let after = &authority[end + 1..];
-        let p = after.strip_prefix(':').unwrap_or("443");
-        (h.to_string(), p.to_string())
-    } else if let Some((h, p)) = authority.rsplit_once(':') {
-        (h.to_string(), p.to_string())
-    } else {
-        (authority.to_string(), "443".to_string())
-    };
+    let (host, port) = split_host_and_port(authority, 443)
+        .map_err(|e| DomainError::OidcForbidden(format!("invalid OIDC URL authority: {e}")))?;
 
     if is_private_or_internal_host(&host) && !allow_private_net {
         return Err(DomainError::OidcForbidden(format!(
@@ -191,6 +231,17 @@ impl OidcDiscoveryClient {
                 "live RFC 8615 HTTPS discovery requires pinned internal ca_path".to_string(),
             )
         })?;
+        let addrs: Vec<SocketAddr> = parsed
+            .host_port
+            .to_socket_addrs()
+            .map_err(|e| DomainError::Io(format!("OIDC DNS resolve {}: {e}", parsed.host_port)))?
+            .collect();
+        validate_resolved_addrs(
+            &addrs,
+            &parsed.host,
+            self.config.allow_private_network_issuer,
+        )?;
+        let timeout = Duration::from_secs(5);
         let client = TlsSessionClient {
             config: TlsEngineConfig {
                 host_port: parsed.host_port.clone(),
@@ -201,10 +252,11 @@ impl OidcDiscoveryClient {
                 key_path: None,
             },
             profile: self.config.tls_profile,
-            session_token: String::new(),
-            timeout: Duration::from_secs(5),
+            session_token: String::new().into(),
+            timeout,
         };
-        let (mut tls_stream, _) = client.connect_verified()?;
+        let (mut tls_stream, _) =
+            client.connect_verified_addrs_with_alpn_and_timeout(&addrs, &[], timeout)?;
         let req = format!(
             "GET {} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
             parsed.path, parsed.host_port
@@ -388,9 +440,35 @@ mod tests {
                         Ok((sock, _)) => {
                             let _ = sock.set_nonblocking(false);
                             if let Ok(mut tls) = acceptor.accept(sock) {
+                                let mut raw_req = Vec::new();
                                 let mut buf = [0u8; 4096];
-                                let n = tls.read(&mut buf).unwrap_or(0);
-                                let req = String::from_utf8_lossy(&buf[..n]);
+                                let header_end = loop {
+                                    match tls.read(&mut buf) {
+                                        Ok(0) | Err(_) => break raw_req.len(),
+                                        Ok(n) => {
+                                            raw_req.extend_from_slice(&buf[..n]);
+                                            if let Some(pos) =
+                                                raw_req.windows(4).position(|w| w == b"\r\n\r\n")
+                                            {
+                                                break pos + 4;
+                                            }
+                                        }
+                                    }
+                                };
+                                let req =
+                                    String::from_utf8_lossy(&raw_req[..header_end]).into_owned();
+                                let cl = req
+                                    .lines()
+                                    .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                                    .and_then(|l| l.split_once(':'))
+                                    .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                                    .unwrap_or(0);
+                                while raw_req.len().saturating_sub(header_end) < cl {
+                                    match tls.read(&mut buf) {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(n) => raw_req.extend_from_slice(&buf[..n]),
+                                    }
+                                }
                                 let path = req
                                     .lines()
                                     .next()
@@ -413,6 +491,9 @@ mod tests {
                                 let _ = tls.write_all(resp.as_bytes());
                                 let _ = tls.flush();
                                 tls.close_gracefully();
+                                let _ = tls.set_read_timeout(Some(Duration::from_millis(100)));
+                                let mut drain = [0u8; 256];
+                                let _ = tls.read(&mut drain);
                             }
                         }
                         Err(e) if e.kind() == ErrorKind::WouldBlock => {
@@ -497,6 +578,23 @@ mod tests {
             validate_issuer_url_policy("https://10.20.0.5:8200", false),
             Err(DomainError::OidcForbidden(_))
         ));
+        for ssrf_url in [
+            "https://[::ffff:127.0.0.1]:8443",
+            "https://[fe80::1]:8443",
+            "https://100.64.0.1:8443",
+            "https://localhost.:8443",
+            "https://vault.internal.:8443",
+            "https://example.com/a\r\nX-Inject: 1",
+            "https://example.com/a\0b",
+        ] {
+            assert!(
+                matches!(
+                    validate_issuer_url_policy(ssrf_url, false),
+                    Err(DomainError::OidcForbidden(_))
+                ),
+                "expected SSRF/injection block for {ssrf_url}"
+            );
+        }
 
         // 2. Live RFC 8615 discovery + kid refresh over CNSA 2.0 TLS 1.3 succeeds
         let client = OidcDiscoveryClient::new(OidcDiscoveryConfig {
@@ -570,6 +668,43 @@ mod tests {
             offline_client.discover_and_refresh(),
             Err(DomainError::CryptoPolicyViolation(_))
         ));
+
+        // 6. Resolved-address SSRF guard blocks mixed public + private DNS records
+        let mixed_addrs: Vec<SocketAddr> = [
+            "93.184.216.34:443".parse().unwrap(),
+            "127.0.0.1:443".parse().unwrap(),
+        ]
+        .into();
+        assert!(matches!(
+            validate_resolved_addrs(&mixed_addrs, "dual.example", false),
+            Err(DomainError::OidcForbidden(_))
+        ));
+        let v4mapped_addrs: Vec<SocketAddr> =
+            ["[::ffff:169.254.169.254]:443".parse().unwrap()].into();
+        assert!(matches!(
+            validate_resolved_addrs(&v4mapped_addrs, "meta.example", false),
+            Err(DomainError::OidcForbidden(_))
+        ));
+        let public_addrs: Vec<SocketAddr> = ["93.184.216.34:443".parse().unwrap()].into();
+        assert!(validate_resolved_addrs(&public_addrs, "public.example", false).is_ok());
+        assert!(validate_resolved_addrs(&mixed_addrs, "dual.example", true).is_ok());
+        assert!(matches!(
+            validate_resolved_addrs(&[], "empty.example", false),
+            Err(DomainError::Io(_))
+        ));
+        for blocked_ip in [
+            "0.1.2.3",
+            "192.0.0.1",
+            "192.0.2.1",
+            "198.18.0.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "240.0.0.1",
+        ] {
+            let v4: std::net::Ipv4Addr = blocked_ip.parse().unwrap();
+            assert!(is_private_v4(v4), "expected {blocked_ip} to be rejected");
+        }
+        assert!(!is_private_v4("93.184.216.34".parse().unwrap()));
 
         let _ = fs::remove_dir_all(&dir);
     }

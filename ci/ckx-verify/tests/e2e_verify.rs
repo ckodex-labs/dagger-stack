@@ -134,7 +134,7 @@ fn dmz_stage_strict_reject_and_atomic_promotion_to_enclave_ready() {
     let repo_root = default_repo_root();
     dmz_stage::check_lockstep(&repo_root, true).unwrap();
 
-    let tmp: PathBuf = std::env::temp_dir().join(format!("ckx-dmz-rs-test-{}", std::process::id()));
+    let tmp: PathBuf = ckx_verify::unique_temp_dir("ckx-dmz-rs-test");
     let _ = fs::remove_dir_all(&tmp);
     let root = tmp.join("repo");
     fs::create_dir_all(&root).unwrap();
@@ -143,7 +143,7 @@ fn dmz_stage_strict_reject_and_atomic_promotion_to_enclave_ready() {
         if sub == "ci" {
             // Copy ci/ without build target dirs
             fs::create_dir_all(root.join("ci")).unwrap();
-            for item in ["dagger.toml", "dagger.lock"] {
+            for item in ["dagger.toml", "dagger.lock", "Dockerfile.verify-toolchain"] {
                 fs::copy(repo_root.join("ci").join(item), root.join("ci").join(item)).unwrap();
             }
             copy_dir_recursive(&repo_root.join("ci/modules"), &root.join("ci/modules")).unwrap();
@@ -168,6 +168,8 @@ fn dmz_stage_strict_reject_and_atomic_promotion_to_enclave_ready() {
         "client-core/zig/libdagger-zig/build.zig.zon",
         "sdks/zig/build.zig.zon",
         "services/dagger-lb-zig/build.zig.zon",
+        ".github/workflows/ssdlc-slsa-release-gate.yml",
+        ".github/workflows/upstream-parity-watch.yml",
     ] {
         let dst = root.join(rel);
         fs::create_dir_all(dst.parent().unwrap()).unwrap();
@@ -212,7 +214,7 @@ fn dmz_stage_strict_reject_and_atomic_promotion_to_enclave_ready() {
     .unwrap();
     assert!(dmz_stage::promote_digests(&root, &bad).is_err());
 
-    // Promote distinct real-shaped digests for all 11 images + tarball -> ENCLAVE_READY
+    // Promote distinct real-shaped digests for all pinned images + tarball -> ENCLAVE_READY
     let mut good_map = serde_json::Map::new();
     for (idx, name) in lock["images"].as_object().unwrap().keys().enumerate() {
         let i = idx + 1;
@@ -228,8 +230,22 @@ fn dmz_stage_strict_reject_and_atomic_promotion_to_enclave_ready() {
     fs::write(&good, serde_json::to_vec(&Value::Object(good_map)).unwrap()).unwrap();
     dmz_stage::promote_digests(&root, &good).unwrap();
 
+    let bad_tar = tmp.join("fake-aws-lc-fips.tar.gz");
+    fs::write(&bad_tar, b"not-a-gzip-tarball").unwrap();
+    assert!(dmz_stage::promote_aws_lc_fips(&root, &bad_tar).is_err());
+
+    let src_payload = tmp.join("aws-lc-fips-src.txt");
+    fs::write(&src_payload, b"dmz-verified-aws-lc-fips-tarball").unwrap();
     let tarball = tmp.join("aws-lc-fips-3.0.tar.gz");
-    fs::write(&tarball, b"dmz-verified-aws-lc-fips-tarball").unwrap();
+    let gz_out = std::process::Command::new("tar")
+        .args(["-czf"])
+        .arg(&tarball)
+        .args(["-C"])
+        .arg(&tmp)
+        .arg("aws-lc-fips-src.txt")
+        .output()
+        .unwrap();
+    assert!(gz_out.status.success());
     dmz_stage::promote_aws_lc_fips(&root, &tarball).unwrap();
 
     dmz_stage::check_lockstep(&root, true).unwrap();

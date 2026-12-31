@@ -173,11 +173,60 @@ def admitCrypto
   allowedKex kex &&
   allowedSig sig isTransitionalX509 hasValidDerogation
 
-def admitFfiInit (structSize expectedSize flags fipsVersion : Nat) (postVerified : Bool) : Bool :=
-  decide (structSize == expectedSize) &&
+inductive HashAlg where
+  | Sha384
+  | Sha512
+  | HkdfSha384
+  | Sha256
+  deriving DecidableEq, Repr
+
+def allowedHash : HashAlg → Bool
+  | .Sha384 => true
+  | .Sha512 => true
+  | .HkdfSha384 => true
+  | .Sha256 => false
+
+def DAGGER_OPTIONS_MAX_STRUCT_SIZE : Nat := 4096
+
+inductive FfiOptionsStruct where
+  | InitOptions
+  | ClientOptions
+  | SecretOptions
+  | VerifyOptions
+  | ScopeOptions
+  | ScopeDeriveOptions
+  | ScopeShutdownOptions
+  deriving DecidableEq, Repr
+
+/-- Exact 64-bit v1 `sizeof` values for all 7 extensible option structs in `specs/abi/dagger.h`. -/
+def ffiMinStructSize : FfiOptionsStruct → Nat
+  | .InitOptions => 32
+  | .ClientOptions => 56
+  | .SecretOptions => 48
+  | .VerifyOptions => 48
+  | .ScopeOptions => 120
+  | .ScopeDeriveOptions => 88
+  | .ScopeShutdownOptions => 64
+
+/-- Extensible options struct validation across all 7 structs:
+    `ffiMinStructSize s ≤ structSize ≤ DAGGER_OPTIONS_MAX_STRUCT_SIZE`,
+    `tailBytes.length == structSize - ffiMinStructSize s`,
+    and every trailing byte beyond v1 must be zero when `structSize > ffiMinStructSize s`. -/
+def admitOptionsStructSize (s : FfiOptionsStruct) (structSize : Nat) (tailBytes : List UInt8) : Bool :=
+  decide (ffiMinStructSize s ≤ structSize) &&
+  decide (structSize ≤ DAGGER_OPTIONS_MAX_STRUCT_SIZE) &&
+  decide (tailBytes.length == structSize - ffiMinStructSize s) &&
+  (decide (structSize == ffiMinStructSize s) || tailBytes.all (· == 0))
+
+def admitFfiInit
+    (structSize minSize maxSize flags fipsVersion : Nat)
+    (unknownTailZero postVerified postExplicitFailure isReleaseBuild requireLivePost : Bool) : Bool :=
+  decide (minSize ≤ structSize) &&
+  decide (structSize ≤ maxSize) &&
+  (decide (structSize == minSize) || unknownTailZero) &&
   decide (flags == 0) &&
-  postVerified &&
-  decide (fipsVersion > 0)
+  (!postExplicitFailure) &&
+  (!(isReleaseBuild || requireLivePost) || (postVerified && decide (fipsVersion > 0)))
 
 /-! ## Domain E: OCI Runtime FSM & Symlink-Confinement Parity (`ckx-libcontainer`) -/
 
@@ -366,11 +415,51 @@ def admitCancelEvidence
   decide (evidenceDeadlineMs > 0) &&
   decide (receiptElapsedMs ≤ evidenceDeadlineMs)
 
+inductive ResetActorKind where
+  | Human
+  | Secops
+  | ServiceOrBot
+  deriving DecidableEq, Repr
+
+structure ResetEvidence where
+  algorithm : SigAlg
+  actorKind : ResetActorKind
+  actorNonEmpty : Bool
+  matchesScopeUrn : Bool
+  sha384HexLen : Nat
+  sha384LowerHex : Bool
+  sigHexLen : Nat
+  sigLowerHex : Bool
+  deriving DecidableEq, Repr
+
+def validResetActor (kind : ResetActorKind) (nonEmpty : Bool) : Bool :=
+  match kind with
+  | .Human => nonEmpty
+  | .Secops => nonEmpty
+  | .ServiceOrBot => false
+
+def validResetEvidence (ev : ResetEvidence) : Bool :=
+  (ev.algorithm == .MlDsa87) &&
+  validResetActor ev.actorKind ev.actorNonEmpty &&
+  ev.matchesScopeUrn &&
+  decide (ev.sha384HexLen == 96) &&
+  ev.sha384LowerHex &&
+  decide (ev.sigHexLen == 9254) &&
+  ev.sigLowerHex
+
 /-- I9: Boot-time Quarantine History Gate. -/
 def admitBootHistoryGate (lastEffective : Option CancelCause) (hasValidReset : Bool) : Bool :=
   match lastEffective with
   | some .Quarantine => hasValidReset
   | _ => true
+
+def admitBootHistoryGateChecked
+    (lastEffective : Option CancelCause)
+    (ev : Option ResetEvidence) : Bool :=
+  match lastEffective, ev with
+  | some .Quarantine, some r => validResetEvidence r
+  | some .Quarantine, none => false
+  | _, _ => true
 
 /-- I10: Readiness requires all dependency grants, lock/policy digest verification, and receipt. -/
 def admitReady

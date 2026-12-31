@@ -8,6 +8,7 @@ namespace Ckodex.Dagger
     public sealed unsafe class DaggerScope : IDisposable
     {
         private readonly NativeFunctionTable _fn;
+        internal NativeFunctionTable Functions => _fn;
         internal readonly DaggerScopeSafeHandle Handle;
         private int _disposed;
 
@@ -25,7 +26,7 @@ namespace Ckodex.Dagger
         public DaggerScope Derive(DaggerScopeDeriveOptions options)
         {
             EnsureNotDisposed();
-            if (options is null) throw new ArgumentNullException(nameof(options));
+            ArgumentNullException.ThrowIfNull(options);
             using var cidStr = Utf8NativeString.CreateRequired(options.ChildLeaseId);
             using var curnStr = Utf8NativeString.CreateRequired(options.ChildScopeUrn);
             bool added = false;

@@ -17,6 +17,8 @@ spec:
         app.kubernetes.io/name: ckx-agent-sandbox
     spec:
       serviceAccountName: ckx-agent-sandbox
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
       hostUsers: false
       affinity:
         podAntiAffinity:
@@ -35,12 +37,14 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ckx-agent-sandbox
-          image: registry.internal.corp/ckodex/ckx-agent-sandbox:0.1.0@sha256:ae08d6d5dde898795a62018b328684024b4014afe2f17e7dc4e078ff0cc057a5
+          image: registry.internal.corp/ckodex/ckx-agent-sandbox:1.0.0-rc.2@sha256:ae08d6d5dde898795a62018b328684024b4014afe2f17e7dc4e078ff0cc057a5
           args:
             - "--listen"
             - "0.0.0.0:8445"
             - "--gate-addr"
             - "127.0.0.1:9090"
+            - "--dagger-endpoint"
+            - "https://dagger-engine-untrusted-sandbox.dagger-system.svc:1234"
             - "--tls-ca"
             - "/run/spire/svid/bundle.pem"
             - "--tls-cert"
@@ -48,12 +52,18 @@ spec:
             - "--tls-key"
             - "/run/spire/svid/tls.key"
             - "--tls-profile"
+            # DER-2026-01: transitional X.509 ECDSA P-384 + ML-KEM-1024 until SPIRE supports ML-DSA-87
             - "transitional"
             - "--svid-reload-secs"
             - "30"
           env:
             - name: DO_NOT_TRACK
               value: "1"
+            - name: DAGGER_SESSION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: dagger-sandbox-session
+                  key: token
           ports:
             - name: cnsa2-sbx-mtls
               containerPort: 8445
@@ -61,9 +71,16 @@ spec:
             requests:
               cpu: "250m"
               memory: "256Mi"
+              ephemeral-storage: "64Mi"
             limits:
               cpu: "2"
               memory: "2Gi"
+              ephemeral-storage: "256Mi"
+          startupProbe:
+            tcpSocket:
+              port: cnsa2-sbx-mtls
+            periodSeconds: 2
+            failureThreshold: 30
           readinessProbe:
             tcpSocket:
               port: cnsa2-sbx-mtls
@@ -86,7 +103,7 @@ spec:
               mountPath: /run/spire/svid
               readOnly: true
         - name: ckodex-gate
-          image: registry.internal.corp/ckodex/ckodex-gate:0.1.0@sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646
+          image: registry.internal.corp/ckodex/ckodex-gate:1.0.0-rc.2@sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646
           args:
             - "--listen"
             - "127.0.0.1:9090"
@@ -99,19 +116,24 @@ spec:
             requests:
               cpu: "100m"
               memory: "64Mi"
+              ephemeral-storage: "64Mi"
             limits:
               cpu: "1"
               memory: "512Mi"
+              ephemeral-storage: "128Mi"
+          startupProbe:
+            exec:
+              command: ["/usr/local/bin/ckodex-gate", "--health-check", "http://127.0.0.1:9090/healthz"]
+            periodSeconds: 2
+            failureThreshold: 30
           readinessProbe:
-            httpGet:
-              path: /healthz
-              port: 9090
+            exec:
+              command: ["/usr/local/bin/ckodex-gate", "--health-check", "http://127.0.0.1:9090/healthz"]
             initialDelaySeconds: 2
             periodSeconds: 10
           livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 9090
+            exec:
+              command: ["/usr/local/bin/ckodex-gate", "--health-check", "http://127.0.0.1:9090/healthz"]
             initialDelaySeconds: 5
             periodSeconds: 15
           securityContext:

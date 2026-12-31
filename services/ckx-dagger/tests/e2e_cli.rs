@@ -534,9 +534,21 @@ fn cli_cross_process_scope_quarantine_heartbeat_sandbox_reset_and_studio() {
 
     let dir = tmp_dir("scope-e2e");
     let signer = Arc::new(MlDsa87Signer::generate_random().unwrap());
+    let reset_signer = MlDsa87Signer::generate_random().unwrap();
+    let reset_vk_sha384 = sha384_hex(&hex::decode(reset_signer.verifying_key_hex()).unwrap());
+    let trusted_root = format!(
+        r#"{{"offlineOnly":true,"tufRequired":false,"tlogs":[{{"hashAlgorithm":"SHA2_384"}}],"trustedSigners":[{{"id":"spiffe://ckodex.internal/ci/signer/modules","algorithm":"ML-DSA-87","verifyingKeySha384":"{reset_vk_sha384}"}}],"resetAuthorities":[{{"actor":"human:secops","algorithm":"ML-DSA-87","verifyingKeySha384":"{reset_vk_sha384}"}}]}}"#
+    );
     let recorder = Arc::new(std::sync::Mutex::new(MerkleFlightRecorder::new()));
 
-    let gate = CkodexGateServer::start("127.0.0.1:0", Arc::clone(&signer), 32).unwrap();
+    let gate = CkodexGateServer::start_with_config(
+        "127.0.0.1:0",
+        Arc::clone(&signer),
+        32,
+        None,
+        Some(trusted_root.into_bytes()),
+    )
+    .unwrap();
     let gate_addr = gate.local_addr().to_string();
 
     let backend = Arc::new(DeterministicMockBackend::new());
@@ -792,7 +804,25 @@ fn cli_cross_process_scope_quarantine_heartbeat_sandbox_reset_and_studio() {
     assert_eq!(denied_exec.exit_code, 1);
     assert!(denied_exec.stdout.contains("QUARANTINED"));
 
-    // Agent self-reset fails closed
+    // Agent self-reset fails closed (even with signed evidence from unpinned actor)
+    let bad_ev = ResetEvidence::new(
+        "urn:ckx:scope:xproc-parent",
+        q_sha,
+        agent,
+        "self-reset",
+        now_s * 1_000,
+    )
+    .unwrap();
+    let bad_signed = SignedResetEvidence::sign(&reset_signer, bad_ev).unwrap();
+    let bad_reset_ev_path = dir.join("bad-reset-ev.json");
+    fs::write(
+        &bad_reset_ev_path,
+        serde_json::to_string(&ckodex_gate::SignedResetEvidenceDto::from_signed(
+            &bad_signed,
+        ))
+        .unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         run_cli(&args(&[
             "scope",
@@ -807,12 +837,32 @@ fn cli_cross_process_scope_quarantine_heartbeat_sandbox_reset_and_studio() {
             agent,
             "--reason",
             "self-reset",
+            "--reset-evidence-file",
+            bad_reset_ev_path.to_str().unwrap(),
         ]))
         .exit_code,
         1
     );
 
-    // Human secops reset succeeds & outputs verifiable ML-DSA-87 ResetEvidence
+    // Human secops reset with pinned ML-DSA-87 ResetEvidence succeeds
+    let good_ev = ResetEvidence::new(
+        "urn:ckx:scope:xproc-parent",
+        q_sha,
+        "human:secops",
+        "incident cleared",
+        now_s * 1_000,
+    )
+    .unwrap();
+    let good_signed = SignedResetEvidence::sign(&reset_signer, good_ev).unwrap();
+    let good_reset_ev_path = dir.join("good-reset-ev.json");
+    fs::write(
+        &good_reset_ev_path,
+        serde_json::to_string(&ckodex_gate::SignedResetEvidenceDto::from_signed(
+            &good_signed,
+        ))
+        .unwrap(),
+    )
+    .unwrap();
     let reset_path = dir.join("reset.json");
     let ok_reset = run_cli(&args(&[
         "scope",
@@ -827,6 +877,8 @@ fn cli_cross_process_scope_quarantine_heartbeat_sandbox_reset_and_studio() {
         "human:secops",
         "--reason",
         "incident cleared",
+        "--reset-evidence-file",
+        good_reset_ev_path.to_str().unwrap(),
         "--out",
         reset_path.to_str().unwrap(),
         "--json",
@@ -899,4 +951,18 @@ fn query_and_studio_reject_unknown_flags_fail_closed() {
     let s_bad = ckx_dagger::run_cli(&["studio".to_string(), "--bogus-flag".to_string()]);
     assert_ne!(s_bad.exit_code, 0);
     assert!(s_bad.stderr.contains("--bogus-flag"));
+
+    #[cfg(unix)]
+    {
+        let base = tmp_dir("init-symlink");
+        let real = base.join("real");
+        fs::create_dir_all(&real).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let img = "registry.internal.corp/toolchains/rust-hardened@sha256:64e8673bad6ae20eea413f1ad5a19f4c048c2e99942afbe87fa27591b227deb6";
+        let res = run_cli(&args(&["init", link.to_str().unwrap(), "--image", img]));
+        assert_eq!(res.exit_code, 1, "expected symlink rejection in init");
+        assert!(res.stderr.contains("symlink"), "stderr={}", res.stderr);
+        let _ = fs::remove_dir_all(&base);
+    }
 }

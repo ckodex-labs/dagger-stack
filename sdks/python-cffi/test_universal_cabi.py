@@ -6,8 +6,10 @@ from __future__ import annotations
 import argparse
 import ctypes
 import gc
+import json
 import select
 import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -19,7 +21,25 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def shared_ext() -> str:
-    return "dylib" if sys.platform == "darwin" else "so"
+    if sys.platform == "win32":
+        return "dll"
+    if sys.platform == "darwin":
+        return "dylib"
+    return "so"
+
+
+def wait_client_ready(api: ld.LibDagger, client: ctypes.c_void_p | ld.DaggerClient, timeout_ms: int) -> bool:
+    if sys.platform == "win32":
+        handle = client.wait_handle() if isinstance(client, ld.DaggerClient) else api.wait_handle(client)
+        if not handle:
+            return False
+        rc = ctypes.windll.kernel32.WaitForSingleObject(ctypes.c_void_p(handle), int(timeout_ms))
+        return rc == 0
+    pfd = client.poll_fd() if isinstance(client, ld.DaggerClient) else int(api.lib.dagger_client_poll_fd(client))
+    poller = select.poll()
+    poller.register(pfd, select.POLLIN)
+    ready = poller.poll(timeout_ms)
+    return bool(ready and (ready[0][1] & select.POLLIN))
 
 
 def run_suite_for_lib(name: str, lib_path: Path) -> None:
@@ -27,14 +47,36 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
         raise FileNotFoundError(f"Missing shared library for {name}: {lib_path}")
 
     api = ld.LibDagger(lib_path)
-    assert api.abi_version() == 0x00010100, f"{name}: bad abi_version"
+    assert api.abi_version() == 0x00010200, f"{name}: bad abi_version"
 
-    # 1. Fail-closed FIPS POST test
+    # 1. Fail-closed FIPS POST test + bad struct_size / unknown flags / NULL pointers
     try:
         api.init(simulate_post_failure=True)
         raise AssertionError(f"{name}: FIPS POST failure was not rejected")
     except ld.DaggerAbiError as exc:
         assert exc.status == ld.DAGGER_ERR_FIPS_POST_FAILED
+
+    err_abi = ctypes.c_void_p()
+    bad_init = ld.DaggerInitOptions(struct_size=0, flags=0, crypto_profile=ld.DAGGER_CRYPTO_CNSA2_STRICT, require_fips_post=True)
+    assert api.lib.dagger_init(ctypes.byref(bad_init), ctypes.byref(err_abi)) == ld.DAGGER_ERR_STRUCT_SIZE
+    api.lib.dagger_error_free(err_abi)
+    err_abi = ctypes.c_void_p()
+    bad_init.struct_size = ctypes.sizeof(ld.DaggerInitOptions)
+    bad_init.flags = 0x1
+    assert api.lib.dagger_init(ctypes.byref(bad_init), ctypes.byref(err_abi)) == ld.DAGGER_ERR_UNKNOWN_FLAGS
+    api.lib.dagger_error_free(err_abi)
+    err_abi = ctypes.c_void_p()
+    assert api.lib.dagger_init(None, ctypes.byref(err_abi)) == ld.DAGGER_ERR_INVALID_ARG
+    api.lib.dagger_error_free(err_abi)
+    err_abi = ctypes.c_void_p()
+    bad_scope_ptr = ctypes.c_void_p()
+    bad_scope_rcpt = ld.DaggerBytes()
+    assert api.lib.dagger_scope_boot(None, ctypes.byref(bad_scope_ptr), ctypes.byref(bad_scope_rcpt), ctypes.byref(err_abi)) in (
+        ld.DAGGER_ERR_INVALID_ARG,
+        ld.DAGGER_ERR_FIPS_POST_FAILED,
+    )
+    api.lib.dagger_bytes_free(ctypes.byref(bad_scope_rcpt))
+    api.lib.dagger_error_free(err_abi)
 
     # 2. Strict CNSA 2.0 init & truthful fips_status (debug non-FIPS fails closed when require_fips_post=True)
     try:
@@ -46,6 +88,18 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
     api.init(profile=ld.DAGGER_CRYPTO_CNSA2_STRICT, simulate_post_failure=False, require_fips_post=False)
     info = api.fips_status()
     assert (not info.post_verified) and info.fips_version == 0
+
+    err_abi = ctypes.c_void_p()
+    bad_sopts = ld.DaggerScopeOptions(struct_size=16, flags=0)
+    assert api.lib.dagger_scope_boot(ctypes.byref(bad_sopts), ctypes.byref(bad_scope_ptr), ctypes.byref(bad_scope_rcpt), ctypes.byref(err_abi)) == ld.DAGGER_ERR_STRUCT_SIZE
+    api.lib.dagger_bytes_free(ctypes.byref(bad_scope_rcpt))
+    api.lib.dagger_error_free(err_abi)
+    err_abi = ctypes.c_void_p()
+    bad_sopts.struct_size = ctypes.sizeof(ld.DaggerScopeOptions)
+    bad_sopts.flags = 0x42
+    assert api.lib.dagger_scope_boot(ctypes.byref(bad_sopts), ctypes.byref(bad_scope_ptr), ctypes.byref(bad_scope_rcpt), ctypes.byref(err_abi)) == ld.DAGGER_ERR_UNKNOWN_FLAGS
+    api.lib.dagger_bytes_free(ctypes.byref(bad_scope_rcpt))
+    api.lib.dagger_error_free(err_abi)
 
     # 3. Reject plaintext tcp:// transport
     try:
@@ -111,11 +165,7 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
             )
             assert done_flag["called"] and done_flag["logged"]
 
-            pfd = api.lib.dagger_client_poll_fd(client)
-            poller = select.poll()
-            poller.register(pfd, select.POLLIN)
-            ready = poller.poll(500)
-            assert ready and (ready[0][1] & select.POLLIN)
+            assert wait_client_ready(api, client, 500)
 
             ev_arr = (ld.DaggerEvent * 2)()
             count = ctypes.c_size_t(0)
@@ -123,6 +173,21 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
             assert count.value == 1
             assert b'"python_cabi":"ok"' in ev_arr[0].payload.to_bytes()
             api.lib.dagger_bytes_free(ctypes.byref(ev_arr[0].payload))
+
+            # LIBDAGGER_1.2: wait_handle (0 on POSIX) + non-blocking eval_submit
+            if sys.platform != "win32":
+                assert api.wait_handle(client) == 0
+            sub_req_id = api.eval_submit(client, "{version}")
+            assert sub_req_id > 0
+            assert wait_client_ready(api, client, 5000)
+            sub_ev_arr = (ld.DaggerEvent * 2)()
+            sub_count = ctypes.c_size_t(0)
+            assert api.lib.dagger_client_drain_events(client, sub_ev_arr, 2, ctypes.byref(sub_count), ctypes.byref(err)) == ld.DAGGER_OK
+            assert sub_count.value == 1
+            assert int(sub_ev_arr[0].request_id) == sub_req_id
+            assert int(sub_ev_arr[0].status) == ld.DAGGER_OK
+            assert b'"python_cabi":"ok"' in sub_ev_arr[0].payload.to_bytes()
+            api.lib.dagger_bytes_free(ctypes.byref(sub_ev_arr[0].payload))
 
             # Secret 11-scheme parity (llmconfig://)
             sec_h = ctypes.c_void_p()
@@ -163,6 +228,65 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
             )
             assert api.lib.dagger_verify_artifact(client, ctypes.byref(vopts), ctypes.byref(err)) == ld.DAGGER_OK
 
+            # Negative SLSA checks: tampered sig, Ed25519 downgrade, unpinned trustedSigners
+            with tempfile.TemporaryDirectory(prefix="ckx-py-slsa-") as tmp_dir:
+                raw_bundle_text = (REPO_ROOT / "specs/conformance/airgap-fixtures/signed-bundle-mldsa87.json").read_text(encoding="utf-8")
+                bundle_obj = json.loads(raw_bundle_text)
+                if "signatureHex" in bundle_obj and isinstance(bundle_obj["signatureHex"], str):
+                    s = bundle_obj["signatureHex"]
+                    bundle_obj["signatureHex"] = ("1" if s[0] == "0" else "0") + s[1:]
+                elif "signature_hex" in bundle_obj and isinstance(bundle_obj["signature_hex"], str):
+                    s = bundle_obj["signature_hex"]
+                    bundle_obj["signature_hex"] = ("1" if s[0] == "0" else "0") + s[1:]
+                else:
+                    bundle_obj["messageSignature"] = {"signature": "AAAA"}
+                tampered_path = Path(tmp_dir) / "tampered.json"
+                tampered_path.write_text(json.dumps(bundle_obj), encoding="utf-8")
+                vopts_t = ld.DaggerVerifyOptions(
+                    struct_size=ctypes.sizeof(ld.DaggerVerifyOptions),
+                    flags=0,
+                    artifact_digest_ref=valid_ref,
+                    bundle_path=str(tampered_path).encode("utf-8"),
+                    trusted_root_path=root_fix,
+                    require_offline=True,
+                )
+                rc_t = api.lib.dagger_verify_artifact(client, ctypes.byref(vopts_t), ctypes.byref(err))
+                api.lib.dagger_error_free(err)
+                err = ctypes.c_void_p()
+                assert rc_t in (ld.DAGGER_ERR_SLSA_UNVERIFIED, ld.DAGGER_ERR_CRYPTO_POLICY_VIOLATION)
+
+                downgrade_path = Path(tmp_dir) / "downgrade-ed25519.json"
+                downgrade_path.write_text(raw_bundle_text.replace("ML-DSA-87", "Ed25519"), encoding="utf-8")
+                vopts_d = ld.DaggerVerifyOptions(
+                    struct_size=ctypes.sizeof(ld.DaggerVerifyOptions),
+                    flags=0,
+                    artifact_digest_ref=valid_ref,
+                    bundle_path=str(downgrade_path).encode("utf-8"),
+                    trusted_root_path=root_fix,
+                    require_offline=True,
+                )
+                rc_d = api.lib.dagger_verify_artifact(client, ctypes.byref(vopts_d), ctypes.byref(err))
+                api.lib.dagger_error_free(err)
+                err = ctypes.c_void_p()
+                assert rc_d in (ld.DAGGER_ERR_SLSA_UNVERIFIED, ld.DAGGER_ERR_CRYPTO_POLICY_VIOLATION)
+
+                root_obj = json.loads((REPO_ROOT / "specs/conformance/airgap-fixtures/trusted-root.json").read_text(encoding="utf-8"))
+                root_obj["trustedSigners"] = []
+                unpinned_path = Path(tmp_dir) / "unpinned-root.json"
+                unpinned_path.write_text(json.dumps(root_obj), encoding="utf-8")
+                vopts_u = ld.DaggerVerifyOptions(
+                    struct_size=ctypes.sizeof(ld.DaggerVerifyOptions),
+                    flags=0,
+                    artifact_digest_ref=valid_ref,
+                    bundle_path=bundle_fix,
+                    trusted_root_path=str(unpinned_path).encode("utf-8"),
+                    require_offline=True,
+                )
+                rc_u = api.lib.dagger_verify_artifact(client, ctypes.byref(vopts_u), ctypes.byref(err))
+                api.lib.dagger_error_free(err)
+                err = ctypes.c_void_p()
+                assert rc_u in (ld.DAGGER_ERR_SLSA_UNVERIFIED, ld.DAGGER_ERR_CRYPTO_POLICY_VIOLATION)
+
             # LIBDAGGER_1.1: Leased Scope parity
             assert ctypes.sizeof(ld.DaggerScopeOptions) == 120
             assert ctypes.sizeof(ld.DaggerScopeDeriveOptions) == 88
@@ -173,6 +297,7 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
                 raise AssertionError(f"{name}: I9 quarantine boot was not rejected")
             except ld.DaggerAbiError as exc:
                 assert exc.status == ld.DAGGER_ERR_SCOPE_QUARANTINED
+                assert exc.receipt_json and "init_failed" in exc.receipt_json
 
             scope, boot_rcpt = api.boot_scope("py-root", "urn:ckx:scope:py")
             try:
@@ -185,6 +310,13 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
                 st = api.scope_status(scope)
                 assert st.first_cause == ld.DAGGER_CANCEL_CAUSE_DEADLINE
                 assert st.effective_cause == ld.DAGGER_CANCEL_CAUSE_QUARANTINE
+                # Scoped execution on cancelled scope MUST preserve cancel_rcpt on DaggerAbiError
+                try:
+                    api.execute_graphql_scoped(client, scope, "{version}")
+                    raise AssertionError(f"{name}: cancelled scoped execution did not fail")
+                except ld.DaggerAbiError as exc:
+                    assert exc.status in (ld.DAGGER_ERR_CANCELLED, ld.DAGGER_ERR_SCOPE_DRAINING, ld.DAGGER_ERR_SCOPE_QUARANTINED)
+                    assert exc.receipt_json and "cancelled_action" in exc.receipt_json, f"{name}: missing cancelled_action receipt: {exc.receipt_json}"
                 obs = api.export_scope_observability(scope)
                 assert b"telemetry" in obs and b"evidence" in obs
                 sd_rcpt = api.shutdown_scope(scope)
@@ -262,8 +394,50 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
                 except ValueError:
                     pass
 
-        scope_h, _ = api.boot_scope_handle("py-managed-scope", "urn:ckx:scope:py:managed")
+        scope_h, _ = api.boot_scope_handle(
+            "py-managed-scope",
+            "urn:ckx:scope:py:managed",
+            deadline_ms=5000,
+            budget_steps=10,
+            budget_wall_ms=5000,
+            budget_output_bytes=4096,
+            capability_lock_sha384="a" * 96,
+            policy_bundle_sha384="b" * 96,
+        )
         assert scope_h.status().phase == ld.DAGGER_SCOPE_PHASE_SERVING
+        # I1: pool & network escalation
+        for esc_label, esc_kwargs, expected_st in [
+            ("I1 pool", {"allowed_pool": ld.DAGGER_POOL_PROTECTED_RW}, ld.DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION),
+            ("I1 net", {"allow_network": True}, ld.DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION),
+            ("I2 deadline", {"deadline_ms": 999999}, ld.DAGGER_ERR_SCOPE_AUTHORITY_VIOLATION),
+            ("I3 budget", {"budget_steps": 999}, ld.DAGGER_ERR_SCOPE_BUDGET_EXHAUSTED),
+        ]:
+            try:
+                scope_h.derive("py-bad-child", "urn:ckx:scope:py:bad", **esc_kwargs)
+                raise AssertionError(f"{name}: {esc_label} was not rejected")
+            except ld.DaggerAbiError as exc:
+                assert exc.status == expected_st, f"{name}: {esc_label} got {exc.status}"
+
+        # I5: 4 missed heartbeats auto-cancels child; I4 blocks derive after cancel
+        child_h = scope_h.derive("py-child-hb", "urn:ckx:scope:py:hb", deadline_ms=2000, budget_steps=2, budget_wall_ms=2000, budget_output_bytes=512)
+        for _ in range(3):
+            child_h.heartbeat(acked=False)
+        assert (not child_h.status().cancelled) and child_h.status().heartbeat_missed == 3
+        child_h.heartbeat(acked=False)
+        assert child_h.status().cancelled
+        try:
+            child_h.derive("py-grandchild", "urn:ckx:scope:py:gc2", deadline_ms=100, budget_steps=1, budget_wall_ms=100, budget_output_bytes=64)
+            raise AssertionError(f"{name}: I4 derive after cancel was not rejected")
+        except ld.DaggerAbiError as exc:
+            assert exc.status == ld.DAGGER_ERR_SCOPE_DRAINING
+        child_h.close()
+
+        # I5: remote_revoked cancels scope
+        rev_h, _ = api.boot_scope_handle("py-rev", "urn:ckx:scope:py:rev")
+        rev_h.heartbeat(acked=True, remote_revoked=True)
+        assert rev_h.status().cancelled
+        rev_h.close()
+
         scope_h.close()
         scope_h.close()
         try:
@@ -271,6 +445,29 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
             raise AssertionError(f"{name}: DaggerScope use-after-close did not raise")
         except RuntimeError:
             pass
+
+        # drain_events(0) and pre-cancelled CancelToken
+        with api.client_handle(f"http://127.0.0.1:{port}/query") as d_cli:
+            assert d_cli.drain_events(0) == []
+            if sys.platform != "win32":
+                assert d_cli.wait_handle() == 0
+            m_req_id = d_cli.eval_submit("{version}")
+            assert m_req_id > 0
+            assert wait_client_ready(api, d_cli, 5000)
+            m_evs = d_cli.drain_events(4)
+            assert len(m_evs) == 1 and m_evs[0][0] == m_req_id and m_evs[0][1] == ld.DAGGER_OK
+            with api.cancel_token() as pre_tok:
+                pre_tok.cancel()
+                c_req_id = d_cli.eval_submit("{version}", cancel_token=pre_tok)
+                assert c_req_id > m_req_id
+                assert wait_client_ready(api, d_cli, 5000)
+                c_evs = d_cli.drain_events(4)
+                assert len(c_evs) == 1 and c_evs[0][0] == c_req_id and c_evs[0][1] == ld.DAGGER_ERR_CANCELLED
+                try:
+                    d_cli.execute_graphql("{version}", cancel_token=pre_tok)
+                    raise AssertionError(f"{name}: pre-cancelled token did not fail")
+                except ld.DaggerAbiError as exc:
+                    assert exc.status == ld.DAGGER_ERR_CANCELLED
 
         # Drop managed handles without calling close() and verify gc.collect() finalizes cleanly
         unclosed_cli = api.client_handle(f"http://127.0.0.1:{port}/query")
@@ -285,6 +482,20 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
         for code in range(0, 18):
             assert ld.is_retryable_status(code) == (code == ld.DAGGER_ERR_IO)
 
+        # Invalid resilience constructor arguments
+        for bad_ctor in (
+            lambda: ld.RetryPolicy(max_attempts=0),
+            lambda: ld.RetryPolicy(max_attempts=1, base_delay_ms=-1),
+            lambda: ld.RetryPolicy(max_attempts=1, base_delay_ms=10, max_delay_ms=5),
+            lambda: ld.CircuitBreaker(failure_threshold=0),
+            lambda: ld.CircuitBreaker(failure_threshold=1, open_duration_s=-0.1),
+        ):
+            try:
+                bad_ctor()
+                raise AssertionError(f"{name}: invalid resilience ctor arg did not raise ValueError")
+            except ValueError:
+                pass
+
         rp = ld.RetryPolicy(max_attempts=4, base_delay_ms=10, max_delay_ms=25)
         assert rp.compute_delay_s(1) == 0.01
         assert rp.compute_delay_s(2) == 0.02
@@ -293,15 +504,46 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
         now = [100.0]
         cb = ld.CircuitBreaker(failure_threshold=2, open_duration_s=5.0, clock_fn=lambda: now[0])
         assert cb.state == "closed" and cb.allow_request()
+        cb.release_probe()  # no-op in closed
         cb.record_failure()
         assert cb.state == "closed"
         cb.record_failure()
         assert cb.state == "open" and not cb.allow_request()
+        cb.release_probe()  # no-op in open
         now[0] += 6.0
         assert cb.allow_request() and cb.state == "half_open"
         assert not cb.allow_request()
+        cb.release_probe()
+        assert cb.state == "half_open"
+        assert cb.allow_request()
+        assert not cb.allow_request()
+        cb.record_failure()
+        assert cb.state == "open"
+        now[0] += 6.0
+        assert cb.allow_request() and cb.state == "half_open"
         cb.record_success()
         assert cb.state == "closed"
+
+        # Concurrent probe race in half_open: exactly 1 of 8 threads wins the probe slot
+        race_cb = ld.CircuitBreaker(failure_threshold=1, open_duration_s=0.0, clock_fn=lambda: now[0])
+        race_cb.record_failure()
+        assert race_cb.state == "open"
+        barrier = threading.Barrier(8)
+        winners = [0]
+        w_lock = threading.Lock()
+
+        def _race() -> None:
+            barrier.wait()
+            if race_cb.allow_request():
+                with w_lock:
+                    winners[0] += 1
+
+        threads = [threading.Thread(target=_race) for _ in range(8)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=2.0)
+        assert winners[0] == 1, f"{name}: expected 1 half_open probe winner, got {winners[0]}"
 
         class FlakyClient:
             def __init__(self, statuses: list[int]) -> None:
@@ -352,7 +594,6 @@ def run_suite_for_lib(name: str, lib_path: Path) -> None:
         srv.shutdown()
 
     # Verify _ManagedHandle.close() waits for active _borrow_ptr() before invoking native destructor
-    import threading
     import time as _time
 
     freed_at: list[float] = []
@@ -410,14 +651,48 @@ def run_live(name: str, lib_path: Path) -> None:
         print(f"LIVE PASS: Python -> {name} -> Dagger engine ({v_resp.strip()})")
 
 
+def run_cross_library_affinity_test(rust_lib: Path, zig_lib: Path) -> None:
+    if not rust_lib.exists() or not zig_lib.exists():
+        return
+    rust_api = ld.LibDagger(rust_lib)
+    zig_api = ld.LibDagger(zig_lib)
+    rust_api.init(profile=ld.DAGGER_CRYPTO_CNSA2_STRICT, simulate_post_failure=False, require_fips_post=False)
+    zig_api.init(profile=ld.DAGGER_CRYPTO_CNSA2_STRICT, simulate_post_failure=False, require_fips_post=False)
+    with rust_api.client_handle("http://127.0.0.1:1/query") as rust_cli, zig_api.cancel_token() as zig_tok:
+        for label, fn in (
+            ("execute_graphql", lambda: rust_cli.execute_graphql("{version}", cancel_token=zig_tok)),
+            ("eval_submit", lambda: rust_cli.eval_submit("{version}", cancel_token=zig_tok)),
+        ):
+            try:
+                fn()
+                raise AssertionError(f"cross-lib: {label} accepted foreign CancelToken")
+            except ValueError:
+                pass
+        with zig_tok._borrow_ptr() as foreign_raw_ptr:
+            for label, fn in (
+                ("raw execute_graphql", lambda: rust_cli.execute_graphql("{version}", cancel_token=foreign_raw_ptr)),
+                ("raw eval_submit", lambda: rust_cli.eval_submit("{version}", cancel_token=foreign_raw_ptr)),
+            ):
+                try:
+                    fn()
+                    raise AssertionError(f"cross-lib: {label} accepted foreign raw cancel_token pointer")
+                except ValueError:
+                    pass
+    print("PASS: Python cross-library cancel_token affinity rejection (typed + raw pointer)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true", help="Run against live DAGGER_SESSION_PORT")
     args = parser.parse_args()
 
     ext = shared_ext()
-    rust_lib = REPO_ROOT / f"client-core/rust/target-cabi/debug/liblibdagger_ffi.{ext}"
-    zig_lib = REPO_ROOT / f"client-core/zig/libdagger-zig/zig-out/lib/libdagger_zig.{ext}"
+    if sys.platform == "win32":
+        rust_lib = REPO_ROOT / f"client-core/rust/target-cabi/debug/libdagger_ffi.{ext}"
+        zig_lib = REPO_ROOT / f"client-core/zig/libdagger-zig/zig-out/bin/dagger_zig.{ext}"
+    else:
+        rust_lib = REPO_ROOT / f"client-core/rust/target-cabi/debug/liblibdagger_ffi.{ext}"
+        zig_lib = REPO_ROOT / f"client-core/zig/libdagger-zig/zig-out/lib/libdagger_zig.{ext}"
 
     if args.live:
         run_live("rust-ffi", rust_lib)
@@ -425,6 +700,7 @@ def main() -> int:
     else:
         run_suite_for_lib("rust-ffi", rust_lib)
         run_suite_for_lib("zig-cabi", zig_lib)
+        run_cross_library_affinity_test(rust_lib, zig_lib)
         print("UNIVERSAL PYTHON C ABI SUITE: 2/2 IMPLEMENTATIONS PASSED")
     return 0
 

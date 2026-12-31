@@ -14,6 +14,7 @@ use serde_json::json;
 fn raw_http(addr: std::net::SocketAddr, req: &[u8]) -> (u16, String, String) {
     let mut s = TcpStream::connect(addr).unwrap();
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
     s.write_all(req).unwrap();
     s.flush().unwrap();
     let _ = s.shutdown(std::net::Shutdown::Write);
@@ -39,6 +40,9 @@ fn studio_origin_host_and_port_validation() {
     assert!(is_allowed_origin("http://127.0.0.1:8787"));
     assert!(is_allowed_origin("http://localhost:3000"));
     assert!(is_allowed_origin("http://127.0.0.1"));
+    assert!(is_allowed_origin("http://[::1]:8787"));
+    assert!(is_allowed_origin("http://[::1]"));
+    assert!(!is_allowed_origin("http://[::1]:0"));
     assert!(!is_allowed_origin("http://localhost.evil.com"));
     assert!(!is_allowed_origin("http://127.0.0.1.attacker.io:8787"));
     assert!(!is_allowed_origin("https://localhost:8787"));
@@ -73,22 +77,41 @@ fn studio_live_http_security_boundaries() {
         assert!(head.contains("X-Frame-Options: DENY"));
     }
 
-    // Unreachable upstream port must return 502 JSON without crashing.
+    // Unreachable upstream port must return 401 when DAGGER_SESSION_TOKEN is unset,
+    // and 502 JSON without crashing when a deterministic loopback token is configured.
+    // Spawn isolated child runs so we keep `#![forbid(unsafe_code)]` under Rust 2024.
     let probe = TcpListener::bind("127.0.0.1:0").unwrap();
     let dead_port = probe.local_addr().unwrap().port();
     drop(probe);
-    let mut cfg_dead = StudioBridgeConfig::default_from_web_dir(web_dir());
-    cfg_dead.port = 0;
-    cfg_dead.session_port_override = Some(dead_port);
-    let srv_dead = StudioBridgeServer::start(cfg_dead).unwrap();
-    let body = r#"{"query":"{version}"}"#;
-    let req = format!(
-        "POST /graphql HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Ckodex-Studio: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
+    let self_exe = std::env::current_exe().unwrap();
+    let missing_status = std::process::Command::new(&self_exe)
+        .args([
+            "--exact",
+            "studio_dead_upstream_child_helper",
+            "--nocapture",
+        ])
+        .env_remove("DAGGER_SESSION_TOKEN")
+        .env("CKX_TEST_EXPECT_DEAD_STATUS", "401")
+        .status()
+        .unwrap();
+    assert!(
+        missing_status.success(),
+        "expected 401 fail-closed when DAGGER_SESSION_TOKEN is unset"
     );
-    let (status, _, _) = raw_http(srv_dead.local_addr(), req.as_bytes());
-    srv_dead.shutdown();
-    assert_eq!(status, 502);
+    let dead_status = std::process::Command::new(&self_exe)
+        .args([
+            "--exact",
+            "studio_dead_upstream_child_helper",
+            "--nocapture",
+        ])
+        .env("DAGGER_SESSION_TOKEN", "ckx-studio-test-token")
+        .env("CKX_TEST_EXPECT_DEAD_STATUS", "502")
+        .status()
+        .unwrap();
+    assert!(
+        dead_status.success(),
+        "expected 502 on dead upstream when DAGGER_SESSION_TOKEN is configured"
+    );
 
     // Evil origin is rejected fail-closed with 403 and must NOT receive Access-Control-Allow-Origin.
     let (status, head, _) = raw_http(
@@ -98,13 +121,71 @@ fn studio_live_http_security_boundaries() {
     assert_eq!(status, 403);
     assert!(!head.contains("Access-Control-Allow-Origin:"));
 
-    // Valid loopback origin receives exact reflection.
-    let (status, head, _) = raw_http(
-        addr,
-        b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://127.0.0.1:8787\r\nConnection: close\r\n\r\n",
+    // Valid bound loopback origin receives exact reflection; different loopback port does NOT.
+    let bound_origin = format!("http://127.0.0.1:{}", addr.port());
+    let own_req = format!(
+        "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: {bound_origin}\r\nConnection: close\r\n\r\n",
+        addr.port()
     );
+    let (status, head, health_body) = raw_http(addr, own_req.as_bytes());
     assert_eq!(status, 200);
-    assert!(head.contains("Access-Control-Allow-Origin: http://127.0.0.1:8787"));
+    assert!(
+        head.contains(&format!("Access-Control-Allow-Origin: {bound_origin}")),
+        "head={head}"
+    );
+    assert!(health_body.contains("\"session_port_override\":false"));
+
+    let other_port = if addr.port() == 8787 { 8788 } else { 8787 };
+    let other_req = format!(
+        "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: http://127.0.0.1:{other_port}\r\nConnection: close\r\n\r\n",
+        addr.port()
+    );
+    let (status, head, _) = raw_http(addr, other_req.as_bytes());
+    assert_eq!(status, 200);
+    assert!(
+        !head.contains("Access-Control-Allow-Origin:"),
+        "must not reflect mismatched origin: {head}"
+    );
+
+    // Empty Origin header and duplicate security headers rejected.
+    let (st_empty, _, _) = raw_http(
+        addr,
+        b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: \r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(st_empty, 403);
+    let (st_dup_host, _, _) = raw_http(
+        addr,
+        b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(st_dup_host, 400);
+    let (st_dup_orig, _, _) = raw_http(
+        addr,
+        format!(
+            "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {bound_origin}\r\nOrigin: {bound_origin}\r\nConnection: close\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    assert_eq!(st_dup_orig, 400);
+    let (st_bad_ct, _, _) = raw_http(
+        addr,
+        b"POST /v1/traces HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json-evil\r\nX-Ckodex-Studio: 1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+    );
+    assert_eq!(st_bad_ct, 403);
+
+    // Verify session_port_override is reflected in /healthz.
+    let mut cfg_ov = StudioBridgeConfig::default_from_web_dir(web_dir());
+    cfg_ov.port = 0;
+    cfg_ov.session_port_override = Some(dead_port);
+    let srv_ov = StudioBridgeServer::start(cfg_ov).unwrap();
+    let (st_ov, _, body_ov) = raw_http(
+        srv_ov.local_addr(),
+        b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    srv_ov.shutdown();
+    assert_eq!(st_ov, 200);
+    let ov_j: serde_json::Value = serde_json::from_str(&body_ov).unwrap();
+    assert_eq!(ov_j["session_configured"], true);
+    assert_eq!(ov_j["session_port_override"], true);
 
     // Invalid Content-Length rejected with 400.
     let (status, _, _) = raw_http(
@@ -353,10 +434,11 @@ fn studio_ingests_live_leased_scope_with_merkle_and_quarantine_metadata() {
 
 #[test]
 fn studio_rejects_te_smuggling_dup_cl_and_truncated_body() {
-    let srv = StudioBridgeServer::start(StudioBridgeConfig::default_from_web_dir(
+    let mut cfg = StudioBridgeConfig::default_from_web_dir(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../sdks/wasm-browser/web"),
-    ))
-    .unwrap();
+    );
+    cfg.port = 0;
+    let srv = StudioBridgeServer::start(cfg).unwrap();
     let addr = srv.local_addr();
 
     let (st_te, _, _) = raw_http(
@@ -378,4 +460,68 @@ fn studio_rejects_te_smuggling_dup_cl_and_truncated_body() {
     assert_eq!(st_trunc, 400);
 
     srv.shutdown();
+}
+
+#[test]
+fn studio_rejects_symlink_assets_and_returns_exit_one_on_bind_failure() {
+    #[cfg(unix)]
+    {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("ckx-studio-sym-{}-{ts}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = dir.join("secret.txt");
+        std::fs::write(&secret, b"top-secret").unwrap();
+        std::os::unix::fs::symlink(&secret, dir.join("index.html")).unwrap();
+        let wasm_link = dir.join("kernel.wasm");
+        std::os::unix::fs::symlink(&secret, &wasm_link).unwrap();
+
+        let mut cfg = StudioBridgeConfig::default_from_web_dir(dir.clone());
+        cfg.port = 0;
+        cfg.wasm_path = wasm_link;
+        let srv = StudioBridgeServer::start(cfg).unwrap();
+        let (st_idx, _, _) = raw_http(
+            srv.local_addr(),
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        let (st_wasm, _, _) = raw_http(
+            srv.local_addr(),
+            b"GET /dagger_browser_kernel.wasm HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        srv.shutdown();
+        assert_eq!(st_idx, 404);
+        assert_eq!(st_wasm, 404);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Bind failure (refusing non-loopback without flag) returns exit code 1, not 2
+    let fail = ckx_dagger::studio::cmd_studio(&["--host".to_string(), "0.0.0.0".to_string()]);
+    assert_eq!(fail.exit_code, 1);
+}
+
+#[test]
+fn studio_dead_upstream_child_helper() {
+    let Ok(expected_raw) = std::env::var("CKX_TEST_EXPECT_DEAD_STATUS") else {
+        return;
+    };
+    let expected: u16 = expected_raw.parse().unwrap();
+
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let mut cfg_dead = StudioBridgeConfig::default_from_web_dir(web_dir());
+    cfg_dead.port = 0;
+    cfg_dead.session_port_override = Some(dead_port);
+    let srv_dead = StudioBridgeServer::start(cfg_dead).unwrap();
+    let body = r#"{"query":"{version}"}"#;
+    let req = format!(
+        "POST /graphql HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Ckodex-Studio: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (status, _, _) = raw_http(srv_dead.local_addr(), req.as_bytes());
+    srv_dead.shutdown();
+    assert_eq!(status, expected);
 }

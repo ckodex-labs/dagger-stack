@@ -637,7 +637,7 @@ impl From<&AgentBudget> for ScopeBudget {
             wall_ms: b.max_wall_secs.saturating_mul(1_000),
             checkpoints: u32::try_from(b.max_checkpoints).unwrap_or(u32::MAX),
             branches: u32::try_from(b.max_branches).unwrap_or(u32::MAX),
-            output_bytes: b.max_output_bytes as u64,
+            output_bytes: u64::try_from(b.max_output_bytes).unwrap_or(u64::MAX),
             cpu_millicores: b.max_cpu_millicores,
             memory_mib: b.max_memory_mib,
         }
@@ -1911,6 +1911,12 @@ impl ScopeLease {
                 "child evidence_deadline_ms must be > 0".to_string(),
             ));
         }
+        // I2: child evidence deadline <= parent evidence deadline.
+        if att.evidence_deadline_ms > self.evidence_deadline_ms {
+            return Err(DeriveError::DeadlineExceeded(
+                "child evidence_deadline_ms exceeds parent evidence_deadline_ms".to_string(),
+            ));
+        }
         let parent_rem = self.deadline_remaining_ms.saturating_sub(elapsed_ms);
         if parent_rem == 0 {
             return Err(DeriveError::DeadlineExceeded(
@@ -2136,6 +2142,14 @@ mod tests {
         assert_eq!(child.authority.allowed_pool, CacheTrustTier::IsolatedPrRo);
         // I2: child deadline clamped to parent remaining (30_000 - 5_000 = 25_000)
         assert_eq!(child.deadline_remaining_ms, 25_000);
+        // I2 adversarial: child evidence deadline exceeding parent fails closed without carving budget
+        let mut bad_ev = child_att("c-ev", ScopeBudget { steps: 1, ..half }, 5_000);
+        bad_ev.evidence_deadline_ms = parent.evidence_deadline_ms + 1;
+        assert!(matches!(
+            parent.derive(&bad_ev, 250, 5_000),
+            Err(DeriveError::DeadlineExceeded(_))
+        ));
+        assert_eq!(parent.budget_remaining.steps, 40);
         // I3: budget carved atomically
         assert_eq!(parent.budget_remaining.steps, 40);
         assert_eq!(child.budget_remaining.steps, 60);

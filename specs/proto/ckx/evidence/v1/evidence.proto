@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package ckx.evidence.v1;
 
+option go_package = "github.com/ckodex-labs/dagger-stack/gen/ckx/evidence/v1;evidencev1";
+
 enum Presence {
   PRESENCE_UNSPECIFIED = 0;
   PRESENCE_EMPTY = 1;

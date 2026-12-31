@@ -103,11 +103,70 @@ fn run_self_check() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    println!(
-        "{{\"status\":\"ok\",\"service\":\"ckx-agent-sandbox\",\"fips_module\":\"{}\",\"cmvp_certificate\":\"{}\",\"dag_verified\":true,\"breakout_quarantined\":true}}",
-        post.module_name, post.cmvp_certificate
-    );
+    let out = serde_json::json!({
+        "status": "ok",
+        "service": "ckx-agent-sandbox",
+        "fips_module": post.module_name,
+        "cmvp_certificate": post.cmvp_certificate,
+        "dag_verified": true,
+        "breakout_quarantined": true,
+    });
+    println!("{out}");
     ExitCode::SUCCESS
+}
+
+fn help_text() -> &'static str {
+    "Usage: ckx-agent-sandbox [OPTIONS]\n\n\
+     Options:\n\
+       --listen <ADDR>                   Listen address (default: 127.0.0.1:8445)\n\
+       --gate-addr <ADDR>                ckodex-gate address (default: 127.0.0.1:9090)\n\
+       --dagger-endpoint <URI>           Dagger session HTTP(S) endpoint\n\
+       --mock-backend                    Use deterministic in-memory mock backend\n\
+       --admission-broker-socket <PATH>  UDS path for ckx-runner admission-broker\n\
+       --gate-bridge-socket <PATH>       UDS path for GateScopeBridge revoke push\n\
+       --tls-ca <FILE>                   SPIFFE CA bundle PEM (requires cert and key)\n\
+       --tls-cert <FILE>                 Server X.509-SVID cert PEM\n\
+       --tls-key <FILE>                  Server X.509-SVID private key PEM\n\
+       --tls-profile <PROFILE>           strict | transitional (default: strict)\n\
+       --svid-reload-secs <SECS>         SVID reload interval 1..=86400 (default: 30)\n\
+       --self-check                      Run offline FIPS/policy self-check and exit\n\
+       -h, --help                        Print help and exit\n"
+}
+
+fn validate_non_empty_no_ctl(val: &str, name: &str) -> Result<String, String> {
+    if val.trim().is_empty() || val.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(format!(
+            "{name} must be non-empty and contain no control characters"
+        ));
+    }
+    Ok(val.to_string())
+}
+
+fn parse_session_port(raw: &str) -> Result<u16, String> {
+    let s = raw.trim();
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("invalid DAGGER_SESSION_PORT '{raw}'"));
+    }
+    let port = s
+        .parse::<u16>()
+        .map_err(|e| format!("invalid DAGGER_SESSION_PORT '{raw}': {e}"))?;
+    if port == 0 {
+        return Err("DAGGER_SESSION_PORT must be in 1..=65535".to_string());
+    }
+    Ok(port)
+}
+
+fn parse_bounded_secs(raw: &str, flag: &str) -> Result<u64, String> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("bad {flag} '{raw}': expected digits in 1..=86400"));
+    }
+    let val = raw
+        .parse::<u64>()
+        .map_err(|e| format!("bad {flag} '{raw}': {e}"))?;
+    if !(1..=86_400).contains(&val) {
+        return Err(format!("{flag} must be in 1..=86400, got {val}"));
+    }
+    Ok(val)
 }
 
 fn next_arg(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
@@ -137,9 +196,19 @@ fn run_server(args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut it = args;
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--listen" => listen = next_arg(&mut it, "--listen")?,
-            "--gate-addr" => gate_addr = next_arg(&mut it, "--gate-addr")?,
-            "--dagger-endpoint" => dagger_endpoint = Some(next_arg(&mut it, "--dagger-endpoint")?),
+            "--listen" => {
+                listen = validate_non_empty_no_ctl(&next_arg(&mut it, "--listen")?, "--listen")?;
+            }
+            "--gate-addr" => {
+                gate_addr =
+                    validate_non_empty_no_ctl(&next_arg(&mut it, "--gate-addr")?, "--gate-addr")?;
+            }
+            "--dagger-endpoint" => {
+                dagger_endpoint = Some(validate_non_empty_no_ctl(
+                    &next_arg(&mut it, "--dagger-endpoint")?,
+                    "--dagger-endpoint",
+                )?);
+            }
             "--mock-backend" => use_mock = true,
             "--admission-broker-socket" => {
                 admission_broker_socket = Some(PathBuf::from(next_arg(
@@ -167,9 +236,10 @@ fn run_server(args: impl Iterator<Item = String>) -> Result<(), String> {
                 };
             }
             "--svid-reload-secs" => {
-                svid_reload_secs = next_arg(&mut it, "--svid-reload-secs")?
-                    .parse::<u64>()
-                    .map_err(|e| format!("bad --svid-reload-secs: {e}"))?;
+                svid_reload_secs = parse_bounded_secs(
+                    &next_arg(&mut it, "--svid-reload-secs")?,
+                    "--svid-reload-secs",
+                )?;
             }
             other => return Err(format!("unknown flag '{other}'")),
         }
@@ -178,15 +248,27 @@ fn run_server(args: impl Iterator<Item = String>) -> Result<(), String> {
     let backend: Arc<dyn SandboxExecBackend> = if use_mock {
         Arc::new(DeterministicMockBackend::new())
     } else if let Some(ep) = dagger_endpoint {
-        let token = std::env::var("DAGGER_SESSION_TOKEN").unwrap_or_default();
+        let raw_token = std::env::var("DAGGER_SESSION_TOKEN").unwrap_or_default();
+        let token = raw_token.trim().to_string();
+        if raw_token.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err("DAGGER_SESSION_TOKEN contains control characters".to_string());
+        }
+        if (ep.starts_with("http://") || ep.starts_with("https://")) && token.is_empty() {
+            return Err(
+                "DAGGER_SESSION_TOKEN is required and must be non-empty for HTTP(S) --dagger-endpoint"
+                    .to_string(),
+            );
+        }
         Arc::new(DaggerGraphQlBackend::new(ep, token))
-    } else if let (Ok(port), Ok(token)) = (
+    } else if let (Ok(port_raw), Ok(token_raw)) = (
         std::env::var("DAGGER_SESSION_PORT"),
         std::env::var("DAGGER_SESSION_TOKEN"),
     ) {
+        let port = parse_session_port(&port_raw)?;
+        let token = validate_non_empty_no_ctl(&token_raw, "DAGGER_SESSION_TOKEN")?;
         Arc::new(DaggerGraphQlBackend::new(
             format!("http://127.0.0.1:{port}"),
-            token,
+            token.trim().to_string(),
         ))
     } else {
         return Err(
@@ -210,7 +292,7 @@ fn run_server(args: impl Iterator<Item = String>) -> Result<(), String> {
                 })
                 .map_err(|e| format!("failed to load SPIFFE SVID bundle: {e}"))?,
             );
-            let watcher = source.start_watcher(Duration::from_secs(svid_reload_secs.max(1)));
+            let watcher = source.start_watcher(Duration::from_secs(svid_reload_secs));
             let server = CkxAgentSandboxServer::start_tls_rotating(&listen, cfg, backend, source)
                 .map_err(|e| format!("failed to start TLS sandbox server: {e}"))?;
             (server, Some(watcher))
@@ -239,7 +321,11 @@ fn run_server(args: impl Iterator<Item = String>) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--self-check") {
+    if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h") {
+        print!("{}", help_text());
+        return ExitCode::SUCCESS;
+    }
+    if args.len() == 1 && args[0] == "--self-check" {
         return run_self_check();
     }
     match run_server(args.into_iter()) {

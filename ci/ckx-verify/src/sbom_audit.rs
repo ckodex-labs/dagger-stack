@@ -6,58 +6,34 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::{sha256_hex, sha384_hex};
+use crate::{format_rfc3339_utc, read_release_version, sha256_hex, sha384_hex, unique_temp_dir};
 
 const ORG_NAME: &str = "CKODEX Sovereign Platform Engineering";
 const ORG_EMAIL: &str = "security@ckodex.internal";
 const VCS_URL: &str = "https://git.internal.corp/ckodex/dagger-stack";
 const SBOM_STANDARDS: &str = "cnsa2,pqc,cisa-2026,ntia,ssdf";
-const DEFAULT_EPOCH_S: u64 = 1_735_689_600;
 const SBOM_TOOLS_MIN_STANDARD_SCORE: &str = "80";
 const SBOM_TOOLS_MIN_CBOM_SCORE: &str = "85";
 
-fn format_rfc3339_utc(epoch_s: u64) -> String {
-    let secs_in_day = epoch_s % 86_400;
-    let hour = secs_in_day / 3_600;
-    let min = (secs_in_day % 3_600) / 60;
-    let sec = secs_in_day % 60;
-    let z = (epoch_s / 86_400) as i64 + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
-}
+struct TempFileGuard(Option<std::path::PathBuf>);
 
-fn read_epoch() -> u64 {
-    std::env::var("SOURCE_DATE_EPOCH")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_EPOCH_S)
-}
-
-fn read_version(root: &Path) -> String {
-    fs::read_to_string(root.join("RELEASE_VERSION"))
-        .map(|s| s.trim().to_string())
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "1.0.0-rc.1".to_string())
-}
-
-fn hash_file_or_identity(root: &Path, rel: &str, identity: &str) -> (String, String) {
-    if let Ok(bytes) = fs::read(root.join(rel)) {
-        (sha256_hex(&bytes), sha384_hex(&bytes))
-    } else {
-        (
-            sha256_hex(identity.as_bytes()),
-            sha384_hex(identity.as_bytes()),
-        )
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = fs::remove_file(p);
+        }
     }
+}
+
+fn read_epoch(root: &Path) -> u64 {
+    crate::resolve_source_date_epoch(root)
+}
+
+fn hash_required_file(root: &Path, rel: &str) -> Result<(String, String), String> {
+    let path = root.join(rel);
+    let bytes = fs::read(&path)
+        .map_err(|e| format!("missing required manifest/input '{}' for SBOM: {e}", rel))?;
+    Ok((sha256_hex(&bytes), sha384_hex(&bytes)))
 }
 
 type CbomAssetSpec<'a> = (
@@ -155,9 +131,9 @@ fn common_metadata(
     epoch: u64,
     root_ref: &str,
     hash_rel: &str,
-) -> Value {
-    let (root_s256, root_s384) = hash_file_or_identity(root, hash_rel, root_ref);
-    json!({
+) -> Result<Value, String> {
+    let (root_s256, root_s384) = hash_required_file(root, hash_rel)?;
+    Ok(json!({
         "timestamp": format_rfc3339_utc(epoch),
         "lifecycles": [{ "phase": "build" }],
         "authors": [{ "name": ORG_NAME, "email": ORG_EMAIL }],
@@ -178,7 +154,7 @@ fn common_metadata(
                     "type": "application",
                     "bom-ref": "tool:sbom-tools",
                     "name": "sbom-tools",
-                    "version": "0.4.0",
+                    "version": "0.5.0",
                     "supplier": { "name": ORG_NAME }
                 }
             ]
@@ -202,15 +178,14 @@ fn common_metadata(
                 { "type": "build-system", "url": "https://ci.internal.corp/ckodex/ssdlc-pipeline" }
             ]
         }
-    })
+    }))
 }
 
 /// Emit a deterministic, CISA-2026 / NTIA / SSDF / CNSA 2.0 / NIST PQC compliant
 /// CycloneDX 1.7 + CBOM document for the Z0–Z4 platform.
-#[must_use]
-pub fn build_platform_cyclonedx_1_7(root: &Path) -> Value {
-    let version = read_version(root);
-    let epoch = read_epoch();
+pub fn build_platform_cyclonedx_1_7(root: &Path) -> Result<Value, String> {
+    let version = read_release_version(root)?;
+    let epoch = read_epoch(root);
     let root_ref = format!("pkg:ckodex/ckodex-dagger-platform@{version}");
 
     let internal_specs: &[(&str, &str, &str, &str)] = &[
@@ -336,36 +311,30 @@ pub fn build_platform_cyclonedx_1_7(root: &Path) -> Value {
         ),
     ];
 
-    let mut components: Vec<Value> = internal_specs
-        .iter()
-        .map(|(name, zone, rel, lic)| {
-            let bom_ref = format!("pkg:ckodex/{name}@{version}");
-            let (s256, s384) = hash_file_or_identity(root, rel, &bom_ref);
-            json!({
-                "type": "library",
-                "bom-ref": bom_ref,
-                "name": name,
-                "version": version,
-                "purl": bom_ref,
-                "supplier": { "name": ORG_NAME },
-                "licenses": [{ "license": { "id": lic } }],
-                "hashes": [
-                    { "alg": "SHA-256", "content": s256 },
-                    { "alg": "SHA-384", "content": s384 }
-                ],
-                "externalReferences": [{ "type": "vcs", "url": VCS_URL }],
-                "properties": [{ "name": "cdx:ckodex:zone", "value": zone }]
-            })
-        })
-        .collect();
+    let mut components = Vec::with_capacity(internal_specs.len() + 5);
+    for (name, zone, rel, lic) in internal_specs {
+        let bom_ref = format!("pkg:ckodex/{name}@{version}");
+        let (s256, s384) = hash_required_file(root, rel)?;
+        components.push(json!({
+            "type": "library",
+            "bom-ref": bom_ref,
+            "name": name,
+            "version": version,
+            "purl": bom_ref,
+            "supplier": { "name": ORG_NAME },
+            "licenses": [{ "license": { "id": lic } }],
+            "hashes": [
+                { "alg": "SHA-256", "content": s256 },
+                { "alg": "SHA-384", "content": s384 }
+            ],
+            "externalReferences": [{ "type": "vcs", "url": VCS_URL }],
+            "properties": [{ "name": "cdx:ckodex:zone", "value": zone }]
+        }));
+    }
 
     components.extend(cbom_assets());
 
-    let (fips_s256, fips_s384) = hash_file_or_identity(
-        root,
-        "third_party/aws-lc-fips/MANIFEST.json",
-        "aws-lc-fips@3.0.0",
-    );
+    let (fips_s256, fips_s384) = hash_required_file(root, "third_party/aws-lc-fips/MANIFEST.json")?;
     components.push(json!({
         "type": "library",
         "bom-ref": "pkg:aws/aws-lc-fips@v3",
@@ -462,7 +431,7 @@ pub fn build_platform_cyclonedx_1_7(root: &Path) -> Value {
         dependencies.push(json!({ "ref": leaf, "dependsOn": [] }));
     }
 
-    json!({
+    Ok(json!({
         "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
         "bomFormat": "CycloneDX",
         "specVersion": "1.7",
@@ -475,7 +444,7 @@ pub fn build_platform_cyclonedx_1_7(root: &Path) -> Value {
             epoch,
             &root_ref,
             "RELEASE_VERSION"
-        ),
+        )?,
         "components": components,
         "dependencies": dependencies,
         "compositions": [
@@ -484,20 +453,33 @@ pub fn build_platform_cyclonedx_1_7(root: &Path) -> Value {
                 "assemblies": [root_ref]
             }
         ]
-    })
+    }))
 }
 
-/// Emit a deterministic CycloneDX 1.7 + CBOM document for the 7 packaged SDK archives
-/// and `LIBDAGGER_1.1` ABI headers.
-#[must_use]
-pub fn build_sdk_packages_cyclonedx_1_7(
+/// Metadata descriptor for emitting a packaged-artifact CycloneDX 1.7 + CBOM catalog.
+pub struct ArtifactBundleSpec<'a> {
+    pub root_name: &'a str,
+    pub kind: &'a str,
+    pub zone: &'a str,
+}
+
+/// Emit a deterministic CycloneDX 1.7 + CBOM document for packaged artifacts (SDKs or modules),
+/// parameterized by [`ArtifactBundleSpec`].
+pub fn build_artifact_packages_cyclonedx_1_7(
     root: &Path,
     version: &str,
     epoch: u64,
-    sdk_entries: &[(String, String, String, String)], // (name, archive, sha256, sha384)
-    abi_entries: &[(String, String, String)],         // (rel_path, sha256, sha384)
-) -> Value {
-    let root_ref = format!("pkg:ckodex/ckodex-dagger-sdks@{version}");
+    spec: &ArtifactBundleSpec<'_>,
+    entries: &[(String, String, String, String)], // (name, archive, sha256, sha384)
+    abi_entries: &[(String, String, String)],     // (rel_path, sha256, sha384)
+) -> Result<Value, String> {
+    let ArtifactBundleSpec {
+        root_name,
+        kind,
+        zone,
+    } = *spec;
+    let root_ref = format!("pkg:ckodex/{root_name}@{version}");
+    let serial_tag = if kind == "module" { "8002" } else { "8001" };
     let mut components: Vec<Value> = Vec::new();
     let mut root_deps: Vec<String> = Vec::new();
     let mut dependencies: Vec<Value> = Vec::new();
@@ -524,8 +506,8 @@ pub fn build_sdk_packages_cyclonedx_1_7(
         dependencies.push(json!({ "ref": bom_ref, "dependsOn": [] }));
     }
 
-    for (name, archive, s256, s384) in sdk_entries {
-        let bom_ref = format!("pkg:ckodex/sdk-{name}@{version}");
+    for (name, archive, s256, s384) in entries {
+        let bom_ref = format!("pkg:ckodex/{kind}-{name}@{version}");
         root_deps.push(bom_ref.clone());
         components.push(json!({
             "type": "library",
@@ -541,11 +523,11 @@ pub fn build_sdk_packages_cyclonedx_1_7(
             ],
             "externalReferences": [{ "type": "vcs", "url": VCS_URL }],
             "properties": [
-                { "name": "cdx:ckodex:zone", "value": "Z3-sdks" },
-                { "name": "cdx:ckodex:sdk", "value": name }
+                { "name": "cdx:ckodex:zone", "value": zone },
+                { "name": format!("cdx:ckodex:{kind}"), "value": name }
             ]
         }));
-        if name == "wasm-browser" {
+        if name == "wasm-browser" || name == "static-wasm-kernel" {
             dependencies.push(json!({
                 "ref": bom_ref,
                 "dependsOn": ["cbom:ML-DSA-87", "cbom:SHA-384"]
@@ -569,20 +551,20 @@ pub fn build_sdk_packages_cyclonedx_1_7(
     }
     dependencies.insert(0, json!({ "ref": root_ref, "dependsOn": root_deps }));
 
-    json!({
+    Ok(json!({
         "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
         "bomFormat": "CycloneDX",
         "specVersion": "1.7",
-        "serialNumber": format!("urn:uuid:00000000-0000-4000-8001-{epoch:012x}"),
+        "serialNumber": format!("urn:uuid:00000000-0000-4000-{serial_tag}-{epoch:012x}"),
         "version": 1,
         "metadata": common_metadata(
             root,
-            "ckodex-dagger-sdks",
+            root_name,
             version,
             epoch,
             &root_ref,
             "RELEASE_VERSION"
-        ),
+        )?,
         "components": components,
         "dependencies": dependencies,
         "compositions": [
@@ -591,7 +573,30 @@ pub fn build_sdk_packages_cyclonedx_1_7(
                 "assemblies": [root_ref]
             }
         ]
-    })
+    }))
+}
+
+/// Emit a deterministic CycloneDX 1.7 + CBOM document for the 7 packaged SDK archives
+/// and `LIBDAGGER_1.1` ABI headers.
+pub fn build_sdk_packages_cyclonedx_1_7(
+    root: &Path,
+    version: &str,
+    epoch: u64,
+    sdk_entries: &[(String, String, String, String)], // (name, archive, sha256, sha384)
+    abi_entries: &[(String, String, String)],         // (rel_path, sha256, sha384)
+) -> Result<Value, String> {
+    build_artifact_packages_cyclonedx_1_7(
+        root,
+        version,
+        epoch,
+        &ArtifactBundleSpec {
+            root_name: "ckodex-dagger-sdks",
+            kind: "sdk",
+            zone: "Z3-sdks",
+        },
+        sdk_entries,
+        abi_entries,
+    )
 }
 
 fn check_command_available(bin: &str) -> bool {
@@ -612,10 +617,11 @@ pub fn run_sbom_tools_gate(sbom_path: &Path, oscal_out: Option<&Path>) -> Result
     }
 
     let tmp_oscal = if oscal_out.is_none() {
-        Some(std::env::temp_dir().join(format!("ckx-sbom-oscal-{}.json", std::process::id())))
+        Some(unique_temp_dir("ckx-sbom-oscal").with_extension("json"))
     } else {
         None
     };
+    let _tmp_guard = TempFileGuard(tmp_oscal.clone());
     let ar_path = oscal_out
         .or(tmp_oscal.as_deref())
         .ok_or_else(|| "missing OSCAL output path".to_string())?;
@@ -635,9 +641,6 @@ pub fn run_sbom_tools_gate(sbom_path: &Path, oscal_out: Option<&Path>) -> Result
         .output()
         .map_err(|e| format!("exec sbom-tools validate: {e}"))?;
     if !val_out.status.success() {
-        if let Some(t) = &tmp_oscal {
-            let _ = fs::remove_file(t);
-        }
         return Err(format!(
             "sbom-tools validate ({SBOM_STANDARDS}) failed on '{}' (exit {}): {}",
             sbom_path.display(),
@@ -661,9 +664,6 @@ pub fn run_sbom_tools_gate(sbom_path: &Path, oscal_out: Option<&Path>) -> Result
         .output()
         .map_err(|e| format!("exec sbom-tools quality standard: {e}"))?;
     if !q_std.status.success() {
-        if let Some(t) = &tmp_oscal {
-            let _ = fs::remove_file(t);
-        }
         return Err(format!(
             "sbom-tools quality (standard >= {SBOM_TOOLS_MIN_STANDARD_SCORE}) failed on '{}'",
             sbom_path.display()
@@ -685,9 +685,6 @@ pub fn run_sbom_tools_gate(sbom_path: &Path, oscal_out: Option<&Path>) -> Result
         .output()
         .map_err(|e| format!("exec sbom-tools quality cbom: {e}"))?;
     if !q_cbom.status.success() {
-        if let Some(t) = &tmp_oscal {
-            let _ = fs::remove_file(t);
-        }
         return Err(format!(
             "sbom-tools quality (cbom >= {SBOM_TOOLS_MIN_CBOM_SCORE}) failed on '{}'",
             sbom_path.display()
@@ -699,28 +696,21 @@ pub fn run_sbom_tools_gate(sbom_path: &Path, oscal_out: Option<&Path>) -> Result
     let ar_val: Value =
         serde_json::from_str(&ar_raw).map_err(|e| format!("parse OSCAL output: {e}"))?;
     if ar_val["assessment-results"]["metadata"]["oscal-version"].as_str() != Some("1.2.3") {
-        if let Some(t) = &tmp_oscal {
-            let _ = fs::remove_file(t);
-        }
         return Err(format!(
             "sbom-tools OSCAL output '{}' missing oscal-version '1.2.3'",
             ar_path.display()
         ));
-    }
-
-    if let Some(t) = &tmp_oscal {
-        let _ = fs::remove_file(t);
     }
     Ok(())
 }
 
 /// Run the full offline `sbom-tools` CycloneDX 1.7 + CBOM -> OSCAL 1.2.3 audit gate.
 pub fn run(root: &Path) -> Result<(), String> {
-    let tmp_dir = std::env::temp_dir().join(format!("ckx-sbom-audit-{}", std::process::id()));
+    let tmp_dir = unique_temp_dir("ckx-sbom-audit");
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).map_err(|e| format!("mkdir '{}': {e}", tmp_dir.display()))?;
 
-    let platform_cdx = build_platform_cyclonedx_1_7(root);
+    let platform_cdx = build_platform_cyclonedx_1_7(root)?;
     let platform_path = tmp_dir.join("platform.cdx.json");
     let platform_ar = tmp_dir.join("platform-oscal-1.2.3-ar.json");
     let bytes = serde_json::to_vec_pretty(&platform_cdx)
@@ -780,11 +770,11 @@ mod tests {
     #[test]
     fn platform_cyclonedx_1_7_passes_sbom_tools_and_rejects_banned_cbom() {
         let root = default_repo_root();
-        let tmp = std::env::temp_dir().join(format!("ckx-sbom-unit-{}", std::process::id()));
+        let tmp = unique_temp_dir("ckx-sbom-unit");
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
-        let doc = build_platform_cyclonedx_1_7(&root);
+        let doc = build_platform_cyclonedx_1_7(&root).unwrap();
         assert_eq!(doc["specVersion"], "1.7");
         let good = tmp.join("good.cdx.json");
         let ar = tmp.join("good-oscal.json");
@@ -816,6 +806,11 @@ mod tests {
         let bad_p = tmp.join("bad.cdx.json");
         fs::write(&bad_p, serde_json::to_vec_pretty(&bad).unwrap()).unwrap();
         assert!(run_sbom_tools_gate(&bad_p, None).is_err());
+
+        // Negative test: missing RELEASE_VERSION must fail closed
+        let empty = tmp.join("empty-repo");
+        fs::create_dir_all(&empty).unwrap();
+        assert!(build_platform_cyclonedx_1_7(&empty).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
     }

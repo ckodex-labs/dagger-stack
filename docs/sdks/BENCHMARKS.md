@@ -63,34 +63,34 @@ Every run writes machine-readable JSON (`schema: "ckodex.dagger.sdk-benchmarks.v
 
 ---
 
-## 4. Measured Results (Apple M3 Max, `edabbafb`, `WARMUP=100`, `SAMPLES=1000`)
+## 4. Measured Results (ARM64 Darwin Workstation, `ce69cfed`, `WARMUP=100`, `SAMPLES=1000`)
 
 Exact measured latency and throughput recorded in [ci/bench/results/sdk-benchmarks.json](../../ci/bench/results/sdk-benchmarks.json) (`build_profile: "debug"` for C ABI native libraries; `release` for `wasm32-unknown-unknown` kernel):
 
-- **Host:** Darwin `arm64` — Apple M3 Max
+- **Host:** Darwin `arm64` — ARM64 Darwin Workstation
 - **Compilers:** Apple clang `21.0.0`, `rustc 1.100.1 (20ddd0171 2026-11-25)`, `zig 0.17.1`, `go1.27.5`, Swift `6.4.4`, .NET `11.0.101`, Node `v26.12.1`, Python `3.9.6` (user SDK only)
-- **Artifact sizes:** `liblibdagger_ffi.dylib` = `10,013,576` B (debug), `libdagger_zig.dylib` = `2,641,136` B (debug), `dagger_browser_kernel.wasm` = `2,031,534` B (release)
+- **Artifact sizes:** `liblibdagger_ffi.dylib` = `10,047,544` B (`10.05 MB`, debug), `libdagger_zig.dylib` = `2,641,168` B (`2.64 MB`, debug), `dagger_browser_kernel.wasm` = `2,031,588` B (`2.03 MB`, release)
 
-| SDK | Backend | `abi_version` (p50/p95/p99 µs, mean) | `fips_status` (p50/p95/p99 µs, ops/s) | `query_builder_roundtrip` (p50/p95/p99 µs, ops/s) | `cancel_token_lifecycle` (p50/p95/p99 µs, ops/s) | `scope_boot_status_shutdown` (p50/p95/p99 µs, ops/s) |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| C11 Baseline | `rust-ffi` | `0 / 0 / 1` (`0.022`) | `0 / 1 / 1` (`2.10M/s`) | `1 / 2 / 2` (`678k/s`) | `0 / 1 / 1` (`6.99M/s`) | `1 / 1 / 1` (`1.74M/s`) |
-| C11 Baseline | `zig-cabi` | `0 / 0 / 1` (`0.017`) | `0 / 1 / 1` (`9.71M/s`) | `1 / 1 / 1` (`999k/s`) | `0 / 1 / 1` (`14.71M/s`) | `0 / 1 / 1` (`9.17M/s`) |
-| Rust (`dagger-client`) | `rust-ffi` | `0.041 / 0.042 / 0.042` (`0.022`) | `0.208 / 0.209 / 0.333` (`5.13M/s`) | `0.916 / 0.958 / 0.959` (`1.11M/s`) | `0.208 / 0.209 / 0.209` (`5.17M/s`) | covered via `cabi_rust` |
-| Go `purego` | `rust-ffi` | `0.208 / 0.250 / 0.333` (`0.218`) | `1.542 / 1.958 / 3.792` (`622k/s`) | `3.542 / 4.334 / 5.959` (`279k/s`) | `0.792 / 1.000 / 2.541` (`1.19M/s`) | `1.875 / 2.417 / 4.000` (`514k/s`) |
-| Go `purego` | `zig-cabi` | `0.167 / 0.209 / 0.209` (`0.179`) | `0.875 / 1.083 / 2.959` (`1.08M/s`) | `2.583 / 3.166 / 4.958` (`369k/s`) | `0.583 / 0.625 / 2.084` (`1.57M/s`) | `1.042 / 1.459 / 2.917` (`869k/s`) |
-| C# (.NET 11) | `rust-ffi` | `0 / 0.042 / 0.042` (`0.017`) | `0.125 / 0.166 / 0.375` (`8.26M/s`) | `0.834 / 0.959 / 2.166` (`1.13M/s`) | `0.208 / 0.209 / 0.375` (`4.69M/s`) | `34,631 / 67,115 / 89,573` (`26.3/s`) |
-| C# (.NET 11) | `zig-cabi` | `0 / 0.042 / 0.042` (`0.016`) | `0.083 / 0.084 / 0.333` (`12.10M/s`) | `0.750 / 0.917 / 1.750` (`1.27M/s`) | `0.125 / 0.167 / 0.375` (`6.59M/s`) | `1,238 / 2,267 / 2,893` (`745.5/s`) |
-| Python (CFFI) | `rust-ffi` | `0.209 / 0.250 / 0.291` (`0.219`) | `0.709 / 0.750 / 0.834` (`1.39M/s`) | `6.416 / 6.750 / 8.292` (`155k/s`) | `3.333 / 4.250 / 4.459` (`294k/s`) | covered via `cabi_rust` |
-| Python (CFFI) | `zig-cabi` | `0.209 / 0.291 / 0.334` (`0.231`) | `0.667 / 0.709 / 0.750` (`1.49M/s`) | `6.125 / 6.500 / 7.959` (`161k/s`) | `3.125 / 3.292 / 4.166` (`315k/s`) | covered via `cabi_zig` |
+| SDK | Backend | `abi_version` (p50/p95/p99 µs, mean) | `fips_status` (p50/p95/p99 µs, ops/s) | `query_builder_roundtrip` (p50/p95/p99 µs, ops/s) | `cancel_token_lifecycle` (p50/p95/p99 µs, ops/s) | `scope_boot_status_shutdown` (p50/p95/p99 µs, ops/s) | `secret_set_release` (p50/p95/p99 µs, ops/s) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| C11 Baseline | `rust-ffi` | `0 / 0 / 1` (`0.018`) | `0 / 1 / 1` (`14.71M/s`) | `4 / 6 / 45` (`129k/s`) | `0 / 1 / 1` (`1.86M/s`) | `116,955 / 389,335 / 654,050` (`6.5/s`) | `2 / 3 / 24` (`324k/s`) |
+| C11 Baseline | `zig-cabi` | `0 / 0 / 1` (`0.020`) | `0 / 0 / 1` (`35.71M/s`) | `1 / 2 / 2` (`829k/s`) | `0 / 1 / 1` (`12.35M/s`) | `1,579 / 17,412 / 133,975` (`181.7/s`) | `1 / 1 / 1` (`1.68M/s`) |
+| Rust (`dagger-client`) | `rust-ffi` | `0.041 / 0.042 / 0.042` (`0.021`) | `0.167 / 0.209 / 0.209` (`5.36M/s`) | `0.875 / 0.917 / 0.959` (`1.13M/s`) | `0.167 / 0.209 / 0.250` (`5.46M/s`) | covered via `cabi_rust` | covered via `cabi_rust` |
+| Go `purego` | `rust-ffi` | `0.375 / 0.417 / 0.750` (`0.387`) | `0.625 / 0.709 / 3.292` (`1.47M/s`) | `2.917 / 3.500 / 4.833` (`332k/s`) | `0.667 / 0.750 / 2.125` (`1.40M/s`) | `37,599 / 89,499 / 160,706` (`22.1/s`) | `1.500 / 1.708 / 2.583` (`630k/s`) |
+| Go `purego` | `zig-cabi` | `0.166 / 0.209 / 0.250` (`0.160`) | `0.208 / 0.250 / 1.375` (`4.15M/s`) | `2.250 / 2.917 / 4.125` (`425k/s`) | `0.542 / 0.708 / 1.875` (`1.75M/s`) | `1,279 / 2,439 / 2,977` (`720.0/s`) | `0.917 / 1.167 / 1.291` (`1.04M/s`) |
+| C# (.NET 11) | `rust-ffi` | `0 / 0.042 / 0.042` (`0.017`) | `0.125 / 0.167 / 0.292` (`8.19M/s`) | `0.875 / 1.000 / 2.459` (`1.11M/s`) | `0.208 / 0.250 / 0.458` (`4.44M/s`) | `36,842 / 79,845 / 132,958` (`23.6/s`) | covered via `cabi_rust` |
+| C# (.NET 11) | `zig-cabi` | `0 / 0.042 / 0.042` (`0.016`) | `0.083 / 0.084 / 0.292` (`12.09M/s`) | `0.791 / 0.834 / 1.750` (`1.25M/s`) | `0.125 / 0.167 / 0.334` (`6.47M/s`) | `1,283 / 2,411 / 3,157` (`715.4/s`) | covered via `cabi_zig` |
+| Python (CFFI) | `rust-ffi` | `0.209 / 0.291 / 0.333` (`0.230`) | `0.750 / 0.833 / 0.958` (`1.35M/s`) | `6.666 / 7.000 / 8.292` (`150k/s`) | `3.541 / 4.334 / 4.625` (`273k/s`) | covered via `cabi_rust` | covered via `cabi_rust` |
+| Python (CFFI) | `zig-cabi` | `0.209 / 0.291 / 0.333` (`0.229`) | `0.667 / 0.791 / 0.875` (`1.47M/s`) | `6.542 / 8.125 / 8.750` (`146k/s`) | `3.166 / 3.291 / 3.375` (`316k/s`) | covered via `cabi_zig` | covered via `cabi_zig` |
 
 ### Browser / Node WASM Kernel (`wasm32-unknown-unknown`, release)
 
 | Operation | Samples | p50 (µs) | p95 (µs) | p99 (µs) | Mean (µs) | Throughput |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `eval_rego_fips` (`regorus 0.15.0`) | `1000` | `67.250` | `105.542` | `139.167` | `72.439` | `13,805 ops/s` |
-| `verify_merkle` (RFC 9162 SHA-384) | `1000` | `6.334` | `8.500` | `11.041` | `6.723` | `148,733 ops/s` |
-| `verify_mldsa87` (pure-Rust FIPS 204) | `200` | `320.291` | `347.584` | `370.875` | `324.871` | `3,078 ops/s` |
+| `eval_rego_fips` (`regorus 0.15.0`) | `1000` | `72.000` | `132.666` | `159.833` | `78.453` | `12,747 ops/s` |
+| `verify_merkle` (RFC 9162 SHA-384) | `1000` | `6.750` | `9.917` | `17.791` | `7.428` | `134,630 ops/s` |
+| `verify_mldsa87` (pure-Rust FIPS 204) | `200` | `341.667` | `433.250` | `3,332.125` | `422.705` | `2,366 ops/s` |
 
 > **Notes:**
-> - **C# `scope_boot_status_shutdown`:** C# passes a non-zero `ShutdownDeadlineMs = 1000` and `SettleMs = 50` / `CancelMs = 50` / `AbortMs = 50` / `FinalizeMs = 50` / `ReleaseMs = 50` plan through `DaggerScopeBootOptions` (full 6-phase receipt & JSON marshaling), explaining the higher latency vs the minimal C11/Go struct probe.
+> - **`scope_boot_status_shutdown`:** C11, Go `purego`, and C# execute the full 6-phase Leased Scope boot, status query, and signed shutdown receipt lifecycle (incl. `ML-DSA-87` signing inside `rust-ffi`, explaining the higher latency vs `zig-cabi` on unoptimized debug builds).
 > - **Swift 6 & Zig SDKs:** Verified functionally against both `rust-ffi` and `zig-cabi` backends via `swift test` and `zig build test`; dedicated standalone micro-benchmark drivers for Swift 6 and `sdks/zig` are not yet included in `ci/bench/run-sdk-benchmarks.sh`.

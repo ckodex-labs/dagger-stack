@@ -1,23 +1,23 @@
 # Canonical Architecture: `ckodex-dagger-platform`
 
-**Status:** Active Release Baseline (`v1.0.0-rc.1`)
+**Status:** Active Release Baseline (`v1.0.0-rc.2`) — Dagger `v1.0.0` GA, Rust `1.100.1` (`rust-toolchain.toml`), Go `1.27`
 
 ## 1. Architectural Signature
 
 `ckodex-dagger-platform` follows a strict Trust-Zone partitioned monorepo architecture anchored on:
 
-- **Pure Semantic Kernels (`libdagger-domain`, `ckx-container`):** Zero silent infrastructure dependencies; infrastructure depends inward via explicit Hexagonal Ports & Adapters.
-- **Dagger 1.0 Split Workspace Model:** `dagger.toml` + `dagger.lock` (workspace policy and immutable `@sha256:`/commit pins) decoupled from `dagger-module.toml` (executable modules with ahead-of-time `dagger generate` and `check-generated = true`).
-- **Air-Gap Rust & Zig Build Parity:** Go-hosted Dagger 1.0 CI modules (`ci/modules/rust-ci`, `ci/modules/zig-ci`) orchestrate strictly offline `cargo --locked --offline` (`cargo vendor`) and `zig build --system` (`$ZIG_GLOBAL_CACHE_DIR/p`), while host/polyglot consumers attach via `libdagger.so.1` (`specs/abi/dagger.h`).
+- **Pure Semantic Kernels (`libdagger-domain`, `ckx-oci-contract`):** Zero silent infrastructure dependencies; infrastructure depends inward via explicit Hexagonal Ports & Adapters.
+- **Dagger `v1.0.0` Split Workspace Model:** `dagger.toml` + `dagger.lock` (workspace policy and immutable `@sha256:`/commit pins) decoupled from `dagger-module.toml` (executable modules with ahead-of-time `dagger generate` and `check-generated = true`).
+- **Air-Gap Rust (`1.100.1`) & Zig Build Parity:** Go `1.27`-hosted Dagger `v1.0.0` CI modules (`ci/modules/rust-ci`, `ci/modules/zig-ci`) orchestrate `--locked` (`AIRGAP_OFFLINE=1` -> `--offline` with `cargo vendor`) and `zig build --system` (`$ZIG_GLOBAL_CACHE_DIR/p`), while host/polyglot consumers attach via `libdagger.so.1` (`specs/abi/dagger.h`).
 - **Vector State & Hard Invariants:** Conformance and admission evaluate a 6D State Vector (`Presence`, `Valence`, `Coherence`, `EvidenceStatus`, `LifecycleState`, `epoch`) plus structural `AntiRelation` edges (`ATTACKS`, `INVALIDATES`, `CONTRADICTS`) that dominate aggregate scoring.
 
 ## 2. Trust-Zone Partitioning (`Z0`–`Z4`)
 
 - **Zone Z0 (`specs/`):** Normative contracts (`dagger.h`, `libdagger.map`, Buf v2 `ckx.{zygote,lb,evidence}.v1`, OPA/Rego policies, C11 ABI & OCI CVE conformance suites). Zero dependencies.
-- **Zone Z1 (`runtime/` + `../ckodex-libcontainer`):** Canonical OCI runtime (`ckx-container`, `ckx-oci`, `ckx-dagger-shim`, `ckx-runner signerd`) resides in sibling repository `../ckodex-libcontainer` (zero duplication); `runtime/rust/ckx-zygote` provides the Dagger-stack UDS adapter depending on `ckx-container::oci` and `Z0`.
+- **Zone Z1 (`runtime/rust/`):** Self-contained `ckx-oci-contract` + `ckx-zygote` UDS OCI spec hardening compiler & container FSM (pure-Rust cBPF seccomp; OS `execve`/`SO_PEERCRED` run in Linux deployment shim). Depends only on `Z0` (standalone build requires no sibling `../ckodex-libcontainer`).
 - **Zone Z2 (`client-core/`):** Audited FIPS 140-3 C ABI client core (`libdagger-ffi` & `libdagger-zig`) + AOT `dagger-cabi-gen` (`--emit-rust`, `--emit-swift`, `--emit-go-module`, `--emit-csharp`). Depends only on `Z0`.
-- **Zone Z3 (`sdks/`, `services/`):** Seven thin zero-crypto SDKs (`rust`, `zig`, `go-purego`, `swift`, `csharp`, `python-cffi`, `wasm-browser`), L7 session-affine load balancers (`dagger-lb-rs` primary + `dagger-lb-zig` mirror), `ckodex-gate`, `ckx-cas-proxy`, `ckx-agent-sandbox`, and unified CLI `ckx-dagger`. Depends on `Z0`, `Z2`.
-- **Zone Z4 (`ci/`, `deploy/`, `third_party/`, `compliance/`, `docs/`):** Zero-Python governance CLI (`ci/ckx-verify` incl. `sdk-audit` & `sdk-package`), self-hosting `ci/ssdlc-pipeline`, hermetic Dagger 1.0 pipelines, `CKX-TSC-001` Rust `1.101.0` qualification harness ([ADR-0011](../adr/ADR-0011-rust-1-101-qualification-policy.md)), Kata Cloud Hypervisor + `engine.json`/`engine.toml`, SPIRE + Vault OIDC RFC 8615, DMZ vendor root, and OSCAL `v1.2.3` compliance artifacts.
+- **Zone Z3 (`sdks/`, `services/`):** Seven thin zero-crypto SDKs (`rust`, `zig`, `go-purego` on Go `1.27`, `swift`, `csharp`, `python-cffi`, `wasm-browser`), L7 session-affine load balancers (`dagger-lb-rs` primary + `dagger-lb-zig` mirror), `ckodex-gate`, `ckx-cas-proxy`, `ckx-agent-sandbox`, and unified CLI `ckx-dagger`. Depends on `Z0`, `Z2`.
+- **Zone Z4 (`ci/`, `deploy/`, `third_party/`, `compliance/`, `docs/`):** Zero-Python governance CLI (`ci/ckx-verify` incl. `sdk-audit` & `sdk-package`), self-hosting `ci/ssdlc-pipeline`, hermetic Dagger `v1.0.0` pipelines, `CKX-TSC-001` Rust `1.101.0` side-by-side qualification harness alongside pinned Rust `1.100.1` ([ADR-0011](../adr/ADR-0011-rust-1-101-qualification-policy.md)), Kata Cloud Hypervisor + `engine.json`/`engine.toml`, SPIRE + Vault OIDC RFC 8615, DMZ vendor root, and OSCAL `v1.2.3` compliance artifacts.
 
 ## 3. Reconciled Decisions Over Raw Input Dossier
 

@@ -109,11 +109,57 @@ fn run_self_check() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    println!(
-        "{{\"status\":\"ok\",\"service\":\"ckx-cas-proxy\",\"fips_module\":\"{}\",\"cmvp_certificate\":\"{}\",\"rw_allowed\":true,\"downward_ro_allowed\":true,\"pr_write_quarantined\":true}}",
-        post.module_name, post.cmvp_certificate
-    );
+    let out = serde_json::json!({
+        "status": "ok",
+        "service": "ckx-cas-proxy",
+        "fips_module": post.module_name,
+        "cmvp_certificate": post.cmvp_certificate,
+        "rw_allowed": true,
+        "downward_ro_allowed": true,
+        "pr_write_quarantined": true,
+    });
+    println!("{out}");
     ExitCode::SUCCESS
+}
+
+fn help_text() -> &'static str {
+    "Usage: ckx-cas-proxy [OPTIONS]\n\n\
+     Options:\n\
+       --listen <ADDR>                Listen address (default: 127.0.0.1:8444)\n\
+       --upstream <ADDR>              Upstream OCI CAS address (default: 127.0.0.1:28500)\n\
+       --gate-addr <ADDR>             ckodex-gate address (default: 127.0.0.1:9090)\n\
+       --policy-epoch <EPOCH>         Active policy epoch (default: epoch-2026-04)\n\
+       --trust-epoch <EPOCH>          Active trust epoch (default: trust-2026-04)\n\
+       --tls-ca <FILE>                SPIFFE CA bundle PEM (requires cert and key)\n\
+       --tls-cert <FILE>              Server X.509-SVID cert PEM\n\
+       --tls-key <FILE>               Server X.509-SVID private key PEM\n\
+       --tls-profile <PROFILE>        strict | transitional (default: strict)\n\
+       --svid-reload-secs <SECS>      SVID reload interval 1..=86400 (default: 30)\n\
+       --upstream-timeout-secs <SECS> Upstream timeout 1..=86400 (default: 3600)\n\
+       --self-check                   Run offline FIPS/policy self-check and exit\n\
+       -h, --help                     Print help and exit\n"
+}
+
+fn validate_non_empty_no_ctl(val: &str, flag: &str) -> Result<String, String> {
+    if val.trim().is_empty() || val.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(format!(
+            "{flag} must be non-empty and contain no control characters"
+        ));
+    }
+    Ok(val.to_string())
+}
+
+fn parse_bounded_secs(raw: &str, flag: &str) -> Result<u64, String> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("bad {flag} '{raw}': expected digits in 1..=86400"));
+    }
+    let val = raw
+        .parse::<u64>()
+        .map_err(|e| format!("bad {flag} '{raw}': {e}"))?;
+    if !(1..=86_400).contains(&val) {
+        return Err(format!("{flag} must be in 1..=86400, got {val}"));
+    }
+    Ok(val)
 }
 
 fn next_arg(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
@@ -137,11 +183,29 @@ fn run_server(args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut it = args;
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--listen" => listen = next_arg(&mut it, "--listen")?,
-            "--upstream" => upstream = next_arg(&mut it, "--upstream")?,
-            "--gate-addr" => gate_addr = next_arg(&mut it, "--gate-addr")?,
-            "--policy-epoch" => policy_epoch = next_arg(&mut it, "--policy-epoch")?,
-            "--trust-epoch" => trust_epoch = next_arg(&mut it, "--trust-epoch")?,
+            "--listen" => {
+                listen = validate_non_empty_no_ctl(&next_arg(&mut it, "--listen")?, "--listen")?
+            }
+            "--upstream" => {
+                upstream =
+                    validate_non_empty_no_ctl(&next_arg(&mut it, "--upstream")?, "--upstream")?
+            }
+            "--gate-addr" => {
+                gate_addr =
+                    validate_non_empty_no_ctl(&next_arg(&mut it, "--gate-addr")?, "--gate-addr")?
+            }
+            "--policy-epoch" => {
+                policy_epoch = validate_non_empty_no_ctl(
+                    &next_arg(&mut it, "--policy-epoch")?,
+                    "--policy-epoch",
+                )?;
+            }
+            "--trust-epoch" => {
+                trust_epoch = validate_non_empty_no_ctl(
+                    &next_arg(&mut it, "--trust-epoch")?,
+                    "--trust-epoch",
+                )?;
+            }
             "--tls-ca" => tls_ca = Some(PathBuf::from(next_arg(&mut it, "--tls-ca")?)),
             "--tls-cert" => tls_cert = Some(PathBuf::from(next_arg(&mut it, "--tls-cert")?)),
             "--tls-key" => tls_key = Some(PathBuf::from(next_arg(&mut it, "--tls-key")?)),
@@ -158,15 +222,16 @@ fn run_server(args: impl Iterator<Item = String>) -> Result<(), String> {
                 };
             }
             "--svid-reload-secs" => {
-                svid_reload_secs = next_arg(&mut it, "--svid-reload-secs")?
-                    .parse::<u64>()
-                    .map_err(|e| format!("bad --svid-reload-secs: {e}"))?;
+                svid_reload_secs = parse_bounded_secs(
+                    &next_arg(&mut it, "--svid-reload-secs")?,
+                    "--svid-reload-secs",
+                )?;
             }
             "--upstream-timeout-secs" => {
-                upstream_timeout_secs = next_arg(&mut it, "--upstream-timeout-secs")?
-                    .parse::<u64>()
-                    .map_err(|e| format!("bad --upstream-timeout-secs: {e}"))?
-                    .clamp(1, 86_400);
+                upstream_timeout_secs = parse_bounded_secs(
+                    &next_arg(&mut it, "--upstream-timeout-secs")?,
+                    "--upstream-timeout-secs",
+                )?;
             }
             other => return Err(format!("unknown flag '{other}'")),
         }
@@ -189,7 +254,7 @@ fn run_server(args: impl Iterator<Item = String>) -> Result<(), String> {
                 })
                 .map_err(|e| format!("failed to load SPIFFE SVID bundle: {e}"))?,
             );
-            let watcher = source.start_watcher(Duration::from_secs(svid_reload_secs.max(1)));
+            let watcher = source.start_watcher(Duration::from_secs(svid_reload_secs));
             let server = CkxCasProxyServer::start_tls_rotating(&listen, cfg, source)
                 .map_err(|e| format!("failed to start TLS CAS proxy: {e}"))?;
             (server, Some(watcher))
@@ -218,7 +283,11 @@ fn run_server(args: impl Iterator<Item = String>) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--self-check") {
+    if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h") {
+        print!("{}", help_text());
+        return ExitCode::SUCCESS;
+    }
+    if args.len() == 1 && args[0] == "--self-check" {
         return run_self_check();
     }
     match run_server(args.into_iter()) {

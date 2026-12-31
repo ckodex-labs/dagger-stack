@@ -14,41 +14,51 @@ ENV CARGO_NET_OFFLINE=true \
 WORKDIR /src
 COPY client-core/ /src/client-core/
 COPY services/ /src/services/
+COPY specs/ /src/specs/
 
-RUN mkdir -p /out \
+RUN case ",$(printf '%s' "${CARGO_FEATURES}" | tr ' ' ',')," in \
+      *,fips,*) ;; \
+      *) echo "ERROR: CARGO_FEATURES must include 'fips' (got '${CARGO_FEATURES}')" >&2; exit 1 ;; \
+    esac \
+    && mkdir -p /out \
     && for svc in ckodex-gate dagger-lb-rs ckx-cas-proxy ckx-agent-sandbox ckx-dagger; do \
          cargo build --release --offline --locked \
            --manifest-path "services/${svc}/Cargo.toml" \
-           ${CARGO_FEATURES:+--features "${CARGO_FEATURES}"} \
+           --features "${CARGO_FEATURES}" \
          && install -m 0555 "services/${svc}/target/release/${svc}" "/out/${svc}"; \
        done
 
 FROM ${RUNTIME_IMAGE} AS ckodex-gate
 ENV DO_NOT_TRACK=1
+STOPSIGNAL SIGTERM
 COPY --from=builder --chown=65532:65532 --chmod=0555 /out/ckodex-gate /usr/local/bin/ckodex-gate
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/ckodex-gate"]
 
 FROM ${RUNTIME_IMAGE} AS dagger-lb-rs
 ENV DO_NOT_TRACK=1
+STOPSIGNAL SIGTERM
 COPY --from=builder --chown=65532:65532 --chmod=0555 /out/dagger-lb-rs /usr/local/bin/dagger-lb-rs
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/dagger-lb-rs"]
 
 FROM ${RUNTIME_IMAGE} AS ckx-cas-proxy
 ENV DO_NOT_TRACK=1
+STOPSIGNAL SIGTERM
 COPY --from=builder --chown=65532:65532 --chmod=0555 /out/ckx-cas-proxy /usr/local/bin/ckx-cas-proxy
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/ckx-cas-proxy"]
 
 FROM ${RUNTIME_IMAGE} AS ckx-agent-sandbox
 ENV DO_NOT_TRACK=1
+STOPSIGNAL SIGTERM
 COPY --from=builder --chown=65532:65532 --chmod=0555 /out/ckx-agent-sandbox /usr/local/bin/ckx-agent-sandbox
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/ckx-agent-sandbox"]
 
 FROM ${RUNTIME_IMAGE} AS ckx-dagger
 ENV DO_NOT_TRACK=1
+STOPSIGNAL SIGTERM
 COPY --from=builder --chown=65532:65532 --chmod=0555 /out/ckx-dagger /usr/local/bin/ckx-dagger
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/ckx-dagger"]

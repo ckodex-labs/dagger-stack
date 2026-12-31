@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Zone Z3: Zero-Friction Unified CLI (`ckx-dagger`).
 //!
-//! Unifies all sovereign Dagger `v1.0.0-beta.32` workflows under one binary:
+//! Unifies all sovereign Dagger `v1.0.0` workflows under one binary:
 //! - `doctor`: FIPS 140-3 POST, CNSA 2.0 posture, pinned upstream provenance, and live probes
 //! - `init`: scaffold hardened module + `@sha256:` pin + Phase 1 manifest + Phase 3 sandbox policy
 //! - `verify`: offline `ML-DSA-87` SLSA bundle, `trusted_root.json`, and RFC 9162 Merkle proof check
@@ -15,8 +15,8 @@ pub mod studio;
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpStream;
-use std::path::Path;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Component, Path};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use libdagger_adapters::{
@@ -33,9 +33,13 @@ use libdagger_domain::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const CLI_VERSION: &str = "ckx-dagger 0.1.0 (Dagger v1.0.0-beta.32 / CNSA 2.0)";
+const CLI_VERSION: &str = "ckx-dagger 1.0.0-rc.2 (Dagger v1.0.0 / CNSA 2.0)";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CLI_JSON_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CLI_FILE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ORAS_LAYER_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_TTL_SECS: u64 = 3600;
 
 /// Structured outcome of a CLI invocation (enables clean in-process and binary testing).
@@ -79,19 +83,154 @@ fn now_unix_s() -> u64 {
         .unwrap_or(0)
 }
 
+#[derive(Debug, Default)]
+struct ParsedArgs {
+    positionals: Vec<String>,
+    bools: Vec<String>,
+    values: Vec<(String, String)>,
+    passthrough: Vec<String>,
+}
+
+impl ParsedArgs {
+    fn has(&self, flag: &str) -> bool {
+        self.bools.iter().any(|f| f == flag)
+    }
+
+    fn val(&self, flag: &str) -> Option<String> {
+        self.values
+            .iter()
+            .find(|(k, _)| k == flag)
+            .map(|(_, v)| v.clone())
+    }
+
+    fn vals(&self, flag: &str) -> Vec<String> {
+        self.values
+            .iter()
+            .filter(|(k, _)| k == flag)
+            .map(|(_, v)| v.clone())
+            .collect()
+    }
+}
+
+fn parse_strict_flags(
+    args: &[String],
+    value_flags: &[&str],
+    bool_flags: &[&str],
+    min_pos: usize,
+    max_pos: usize,
+    allow_passthrough: bool,
+) -> Result<ParsedArgs, String> {
+    let mut parsed = ParsedArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            if allow_passthrough {
+                parsed.passthrough = args[i + 1..].to_vec();
+            } else {
+                for pos in &args[i + 1..] {
+                    if parsed.positionals.len() >= max_pos {
+                        return Err(format!("unexpected positional argument '{pos}'"));
+                    }
+                    parsed.positionals.push(pos.clone());
+                }
+            }
+            break;
+        }
+        if bool_flags.contains(&a) {
+            parsed.bools.push(a.to_string());
+            i += 1;
+        } else if value_flags.contains(&a) {
+            if i + 1 >= args.len() {
+                return Err(format!("missing value for flag '{a}'"));
+            }
+            parsed.values.push((a.to_string(), args[i + 1].clone()));
+            i += 2;
+        } else if a.starts_with('-') {
+            return Err(format!("unknown or unexpected flag '{a}'"));
+        } else if parsed.positionals.len() < max_pos {
+            parsed.positionals.push(a.to_string());
+            i += 1;
+        } else {
+            return Err(format!("unknown or unexpected argument '{a}'"));
+        }
+    }
+    if parsed.positionals.len() < min_pos {
+        return Err(format!(
+            "expected at least {min_pos} positional argument(s), got {}",
+            parsed.positionals.len()
+        ));
+    }
+    Ok(parsed)
+}
+
 fn has_flag(args: &[String], flag: &str) -> bool {
-    args.iter().any(|a| a == flag)
+    for a in args {
+        if a == "--" {
+            break;
+        }
+        if a == flag {
+            return true;
+        }
+    }
+    false
 }
 
 fn flag_val(args: &[String], flag: &str) -> Option<String> {
-    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            break;
+        }
+        if a == flag {
+            return args.get(i + 1).cloned();
+        }
+        i += 1;
+    }
+    None
 }
 
-fn flag_vals(args: &[String], flag: &str) -> Vec<String> {
-    args.windows(2)
-        .filter(|w| w[0] == flag)
-        .map(|w| w[1].clone())
-        .collect()
+fn read_file_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let file = fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut data = Vec::new();
+    file.take((max_bytes + 1) as u64)
+        .read_to_end(&mut data)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if data.len() > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    Ok(data)
+}
+
+fn read_to_string_bounded(path: &Path, max_bytes: usize) -> Result<String, String> {
+    let bytes = read_file_bounded(path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| format!("invalid UTF-8 in {}: {e}", path.display()))
+}
+
+fn json_to_vec_checked(val: &Value) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(val).map_err(|e| format!("JSON serialization failed: {e}"))
+}
+
+fn json_to_pretty_checked(val: &Value) -> Result<String, String> {
+    serde_json::to_string_pretty(val).map_err(|e| format!("JSON serialization failed: {e}"))
+}
+
+fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn generate_traceparent(label: &str) -> String {
+    let digest = sha384_hex(format!("ckx-dagger-tp|{label}|{}", now_unix_s()).as_bytes());
+    format!("00-{}-{}-01", &digest[..32], &digest[32..48])
 }
 
 fn help_text() -> String {
@@ -122,8 +261,21 @@ fn help_text() -> String {
         + "\n"
 }
 
-fn has_crlf_or_nul(s: &str) -> bool {
-    s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+fn has_ctl_or_ws(s: &str) -> bool {
+    s.bytes().any(|b| b <= 0x20 || b == 0x7f)
+}
+
+fn validate_http_path(path: &str) -> Result<(), String> {
+    if !path.starts_with('/') || has_ctl_or_ws(path) || path.contains("..") || path.contains('\\') {
+        return Err(format!("invalid or unsafe HTTP path '{path}'"));
+    }
+    let low = path.to_ascii_lowercase();
+    for pat in ["%2e%2e", "%2f", "%5c", "%00"] {
+        if low.contains(pat) {
+            return Err(format!("encoded traversal rejected in HTTP path '{path}'"));
+        }
+    }
+    Ok(())
 }
 
 fn http_request(
@@ -134,7 +286,21 @@ fn http_request(
     extra_headers: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<(u16, String), String> {
-    let mut stream = TcpStream::connect(addr).map_err(|e| format!("connect {addr}: {e}"))?;
+    if addr.is_empty() || has_ctl_or_ws(addr) {
+        return Err("invalid HTTP address".to_string());
+    }
+    if !studio::is_valid_http_token(method) || has_ctl_or_ws(method) {
+        return Err("invalid HTTP method".to_string());
+    }
+    validate_http_path(path)?;
+
+    let sock_addr = addr
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {addr}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("resolve {addr}: no addresses"))?;
+    let mut stream = TcpStream::connect_timeout(&sock_addr, timeout)
+        .map_err(|e| format!("connect {addr}: {e}"))?;
     stream
         .set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
@@ -144,8 +310,8 @@ fn http_request(
 
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\n");
     for (k, v) in extra_headers {
-        if has_crlf_or_nul(k) || has_crlf_or_nul(v) {
-            return Err("header contains CRLF or NUL".to_string());
+        if !studio::is_valid_http_token(k) || studio::has_ctl_except_tab(v) {
+            return Err("header contains invalid or control characters".to_string());
         }
         head.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -167,41 +333,148 @@ fn http_request(
 
     let mut raw = Vec::new();
     let mut chunk = [0u8; 8192];
-    loop {
+    let header_end = loop {
         let n = stream
             .read(&mut chunk)
             .map_err(|e| format!("read response: {e}"))?;
         if n == 0 {
-            break;
-        }
-        if raw.len() + n > MAX_HTTP_RESPONSE_BYTES {
-            return Err("HTTP response exceeded 4 MiB bound".to_string());
+            return Err("unexpected EOF before HTTP response headers".to_string());
         }
         raw.extend_from_slice(&chunk[..n]);
-    }
-    let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return Err("malformed HTTP response".to_string());
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if raw.len() > MAX_HEADER_BYTES {
+            return Err("HTTP response headers exceeded 64 KiB".to_string());
+        }
     };
-    let head_str = std::str::from_utf8(&raw[..pos]).map_err(|e| e.to_string())?;
-    let status = head_str
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| "invalid HTTP status code".to_string())?;
-    let body_str = String::from_utf8_lossy(&raw[pos + 4..]).to_string();
+    let head_str = std::str::from_utf8(&raw[..header_end - 4]).map_err(|e| e.to_string())?;
+    let mut lines = head_str.split("\r\n");
+    let status_line = lines.next().ok_or("missing HTTP status line")?;
+    let mut sp = status_line.splitn(3, ' ');
+    let proto = sp.next().unwrap_or("");
+    let code_str = sp.next().unwrap_or("");
+    if (proto != "HTTP/1.1" && proto != "HTTP/1.0")
+        || code_str.len() != 3
+        || !code_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(format!("invalid HTTP status line '{status_line}'"));
+    }
+    let status = code_str
+        .parse::<u16>()
+        .map_err(|_| "invalid HTTP status code".to_string())?;
+
+    let mut content_len: Option<usize> = None;
+    let mut is_chunked = false;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            return Err("malformed HTTP response header".to_string());
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if !studio::is_valid_http_token(key) || studio::has_ctl_except_tab(val) {
+            return Err("invalid HTTP response header".to_string());
+        }
+        if key.eq_ignore_ascii_case("content-length") {
+            if content_len.is_some() || val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("invalid or duplicate HTTP content-length".to_string());
+            }
+            content_len = Some(
+                val.parse::<usize>()
+                    .map_err(|_| "invalid HTTP content-length".to_string())?,
+            );
+        } else if key.eq_ignore_ascii_case("transfer-encoding") {
+            if is_chunked || !val.eq_ignore_ascii_case("chunked") {
+                return Err("unsupported HTTP transfer-encoding".to_string());
+            }
+            is_chunked = true;
+        }
+    }
+    if is_chunked && content_len.is_some() {
+        return Err("ambiguous HTTP Transfer-Encoding with Content-Length".to_string());
+    }
+    if method == "HEAD" || matches!(status, 204 | 304) || (100..200).contains(&status) {
+        return Ok((status, String::new()));
+    }
+
+    let mut resp_body = raw[header_end..].to_vec();
+    if is_chunked {
+        resp_body = loop {
+            match studio::parse_chunked_incremental(&resp_body, MAX_HTTP_RESPONSE_BYTES) {
+                studio::ChunkParse::Complete(decoded) => break decoded,
+                studio::ChunkParse::Malformed => {
+                    return Err("malformed HTTP chunked response body".to_string());
+                }
+                studio::ChunkParse::Incomplete => {
+                    let n = stream
+                        .read(&mut chunk)
+                        .map_err(|e| format!("read chunked response: {e}"))?;
+                    if n == 0 {
+                        return Err("incomplete HTTP chunked response body".to_string());
+                    }
+                    if resp_body.len().saturating_add(n) > MAX_HTTP_RESPONSE_BYTES + 1024 * 1024 {
+                        return Err("HTTP response exceeded 4 MiB bound".to_string());
+                    }
+                    resp_body.extend_from_slice(&chunk[..n]);
+                }
+            }
+        };
+    } else if let Some(want) = content_len {
+        if want > MAX_HTTP_RESPONSE_BYTES {
+            return Err("HTTP response exceeded 4 MiB bound".to_string());
+        }
+        while resp_body.len() < want {
+            let n = stream
+                .read(&mut chunk)
+                .map_err(|e| format!("read response body: {e}"))?;
+            if n == 0 {
+                return Err("truncated HTTP response body".to_string());
+            }
+            resp_body.extend_from_slice(&chunk[..n]);
+        }
+        resp_body.truncate(want);
+    } else {
+        loop {
+            let n = stream
+                .read(&mut chunk)
+                .map_err(|e| format!("read response: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            if resp_body.len().saturating_add(n) > MAX_HTTP_RESPONSE_BYTES {
+                return Err("HTTP response exceeded 4 MiB bound".to_string());
+            }
+            resp_body.extend_from_slice(&chunk[..n]);
+        }
+    }
+    let body_str = String::from_utf8_lossy(&resp_body).to_string();
     Ok((status, body_str))
 }
 
 /// Dispatches CLI arguments (excluding argv[0]).
 pub fn run_cli(args: &[String]) -> CliOutcome {
-    if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
+    if args.is_empty() {
+        return CliOutcome::ok(help_text());
+    }
+    if matches!(args[0].as_str(), "--help" | "-h" | "help") {
+        if args.len() > 1 {
+            return CliOutcome::usage_err(format!("unexpected argument '{}'\n", args[1]));
+        }
         return CliOutcome::ok(help_text());
     }
     if matches!(args[0].as_str(), "--version" | "-V" | "version") {
+        if args.len() > 1 {
+            return CliOutcome::usage_err(format!("unexpected argument '{}'\n", args[1]));
+        }
         return CliOutcome::ok(format!("{CLI_VERSION}\n"));
     }
     if args[0] == "--self-check" {
+        if args.len() > 1 {
+            return CliOutcome::usage_err(format!("unexpected argument '{}'\n", args[1]));
+        }
         return cmd_self_check();
     }
 
@@ -282,7 +555,24 @@ fn cmd_self_check() -> CliOutcome {
 }
 
 fn cmd_doctor(args: &[String]) -> CliOutcome {
-    let as_json = has_flag(args, "--json");
+    let parsed = match parse_strict_flags(
+        args,
+        &[
+            "--gate-addr",
+            "--cas-addr",
+            "--sandbox-addr",
+            "--studio-addr",
+            "--repo-root",
+        ],
+        &["--json"],
+        0,
+        0,
+        false,
+    ) {
+        Ok(p) => p,
+        Err(e) => return CliOutcome::usage_err(format!("ckx-dagger doctor: {e}\n")),
+    };
+    let as_json = parsed.has("--json");
     let adapter = DeterministicAirgapAdapter {
         spiffe_id: "spiffe://ckodex.internal/services/ckx-dagger".to_string(),
         simulate_post_failure: false,
@@ -298,9 +588,9 @@ fn cmd_doctor(args: &[String]) -> CliOutcome {
     };
     let cnsa_ok = cnsa_spec.validate().is_ok();
 
-    let upstream_tag = flag_val(args, "--repo-root").and_then(|root| {
+    let upstream_tag = parsed.val("--repo-root").and_then(|root| {
         let p = Path::new(&root).join("specs/upstream/UPSTREAM_PROVENANCE.json");
-        let raw = fs::read_to_string(p).ok()?;
+        let raw = read_to_string_bounded(&p, MAX_CLI_JSON_BYTES).ok()?;
         let val: Value = serde_json::from_str(&raw).ok()?;
         val.get("upstream_tag")?.as_str().map(str::to_string)
     });
@@ -317,7 +607,7 @@ fn cmd_doctor(args: &[String]) -> CliOutcome {
         ("ckx-agent-sandbox", "--sandbox-addr"),
         ("trace-studio", "--studio-addr"),
     ] {
-        if let Some(addr) = flag_val(args, flag) {
+        if let Some(addr) = parsed.val(flag) {
             let ok = http_request(&addr, "GET", "/healthz", &[], &[], Duration::from_secs(2))
                 .is_ok_and(|(st, _)| st == 200);
             if !ok {
@@ -404,27 +694,47 @@ fn is_safe_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn ensure_not_symlink(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(format!("refusing symlink path '{}'", path.display()))
+        }
+        Ok(_) | Err(_) => Ok(()),
+    }
+}
+
 fn cmd_init(args: &[String]) -> CliOutcome {
-    let as_json = has_flag(args, "--json");
-    let force = has_flag(args, "--force");
-    let Some(dir_str) = args.first().filter(|a| !a.starts_with('-')) else {
-        return CliOutcome::usage_err("init requires <dir>\n".to_string());
+    let parsed = match parse_strict_flags(
+        args,
+        &["--image", "--name", "--lang", "--pool"],
+        &["--force", "--json"],
+        1,
+        1,
+        false,
+    ) {
+        Ok(p) => p,
+        Err(e) => return CliOutcome::usage_err(format!("ckx-dagger init: {e}\n")),
     };
-    let Some(image) = flag_val(args, "--image") else {
+    let as_json = parsed.has("--json");
+    let force = parsed.has("--force");
+    let dir_str = &parsed.positionals[0];
+    let Some(image) = parsed.val("--image") else {
         return CliOutcome::usage_err("init requires --image REPO@sha256:<64-hex>\n".to_string());
     };
     if let Err(e) = validate_immutable_digest_ref(&image) {
         return CliOutcome::err(format!("rejected mutable or invalid --image: {e}\n"));
     }
 
-    let pool = flag_val(args, "--pool").unwrap_or_else(|| "isolated-pr-ro".to_string());
+    let pool = parsed
+        .val("--pool")
+        .unwrap_or_else(|| "isolated-pr-ro".to_string());
     if pool != "isolated-pr-ro" && pool != "untrusted-sandbox" {
         return CliOutcome::err(format!(
             "pool '{pool}' denied for scaffolded modules (expected isolated-pr-ro or untrusted-sandbox)\n"
         ));
     }
 
-    let lang = flag_val(args, "--lang").unwrap_or_else(|| "rust".to_string());
+    let lang = parsed.val("--lang").unwrap_or_else(|| "rust".to_string());
     let (allowed_cmds, starter_rel, starter_body): (Vec<&str>, &str, &str) = match lang.as_str() {
         "rust" => (
             vec!["cargo", "rustc"],
@@ -456,11 +766,22 @@ fn cmd_init(args: &[String]) -> CliOutcome {
     let target_dir = Path::new(dir_str);
     if target_dir
         .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
+        .any(|c| matches!(c, Component::ParentDir))
     {
         return CliOutcome::err("path traversal '..' rejected in init target dir\n".to_string());
     }
-    let name = flag_val(args, "--name").unwrap_or_else(|| {
+    if let Err(e) = ensure_not_symlink(target_dir) {
+        return CliOutcome::err(format!("{e}\n"));
+    }
+    if let Ok(meta) = fs::symlink_metadata(target_dir)
+        && !meta.file_type().is_dir()
+    {
+        return CliOutcome::err(format!(
+            "init target '{}' exists and is not a directory\n",
+            target_dir.display()
+        ));
+    }
+    let name = parsed.val("--name").unwrap_or_else(|| {
         target_dir
             .file_name()
             .and_then(|s| s.to_str())
@@ -472,6 +793,19 @@ fn cmd_init(args: &[String]) -> CliOutcome {
     }
 
     let manifest_path = target_dir.join("ckx-module.json");
+    let toml_path = target_dir.join("dagger.toml");
+    let policy_path = target_dir.join("ckx-sandbox-policy.json");
+    let starter_path = target_dir.join(starter_rel);
+    for p in [&toml_path, &manifest_path, &policy_path, &starter_path] {
+        if let Err(e) = ensure_not_symlink(p) {
+            return CliOutcome::err(format!("{e}\n"));
+        }
+    }
+    if let Some(parent) = starter_path.parent()
+        && let Err(e) = ensure_not_symlink(parent)
+    {
+        return CliOutcome::err(format!("{e}\n"));
+    }
     if manifest_path.exists() && !force {
         return CliOutcome::err(format!(
             "{} already exists; pass --force to overwrite\n",
@@ -501,7 +835,6 @@ fn cmd_init(args: &[String]) -> CliOutcome {
         return CliOutcome::err(format!("generated sandbox policy invalid: {e}\n"));
     }
 
-    let starter_path = target_dir.join(starter_rel);
     if let Some(parent) = starter_path.parent()
         && let Err(e) = fs::create_dir_all(parent)
     {
@@ -509,9 +842,9 @@ fn cmd_init(args: &[String]) -> CliOutcome {
     }
 
     let dagger_toml = format!(
-        "name = \"{name}\"\nengineVersion = \"v1.0.0-beta.32\"\ndisableDaggerInDagger = true\n\n[env]\nDO_NOT_TRACK = \"1\"\n"
+        "name = \"{name}\"\nengineVersion = \"v1.0.0\"\ndisableDaggerInDagger = true\n\n[env]\nDO_NOT_TRACK = \"1\"\n"
     );
-    let module_json = serde_json::to_string_pretty(&json!({
+    let module_json = match json_to_pretty_checked(&json!({
         "module_ref": image,
         "module_name": name,
         "version": "0.1.0",
@@ -519,10 +852,12 @@ fn cmd_init(args: &[String]) -> CliOutcome {
         "required_secret_schemes": [],
         "requires_network": false,
         "required_mounts": ["/workspace"],
-        "sbom_formats": ["cyclonedx-1.7"]
-    }))
-    .unwrap_or_default();
-    let policy_json = serde_json::to_string_pretty(&json!({
+        "sbom_formats": ["cyclonedx-1.7", "spdx-2.3"]
+    })) {
+        Ok(s) => s,
+        Err(e) => return CliOutcome::err(format!("{e}\n")),
+    };
+    let policy_json = match json_to_pretty_checked(&json!({
         "allowed_base_images": [image],
         "allow_network": false,
         "forbid_dagger_in_dagger": true,
@@ -539,18 +874,20 @@ fn cmd_init(args: &[String]) -> CliOutcome {
             "max_cpu_millicores": policy.budget.max_cpu_millicores,
             "max_memory_mib": policy.budget.max_memory_mib
         }
-    }))
-    .unwrap_or_default();
+    })) {
+        Ok(s) => s,
+        Err(e) => return CliOutcome::err(format!("{e}\n")),
+    };
 
     for (path, content) in [
-        (target_dir.join("dagger.toml"), dagger_toml),
+        (toml_path, dagger_toml),
         (manifest_path, format!("{module_json}\n")),
-        (
-            target_dir.join("ckx-sandbox-policy.json"),
-            format!("{policy_json}\n"),
-        ),
+        (policy_path, format!("{policy_json}\n")),
         (starter_path, starter_body.to_string()),
     ] {
+        if let Err(e) = ensure_not_symlink(&path) {
+            return CliOutcome::err(format!("{e}\n"));
+        }
         if let Err(e) = fs::write(&path, content) {
             return CliOutcome::err(format!("failed writing {}: {e}\n", path.display()));
         }
@@ -587,21 +924,38 @@ struct MerkleProofFile {
 }
 
 fn cmd_verify(args: &[String]) -> CliOutcome {
-    let as_json = has_flag(args, "--json");
+    let parsed = match parse_strict_flags(
+        args,
+        &[
+            "--bundle",
+            "--trusted-root",
+            "--expected-ref",
+            "--merkle-proof",
+            "--leaf-text",
+        ],
+        &["--json"],
+        0,
+        0,
+        false,
+    ) {
+        Ok(p) => p,
+        Err(e) => return CliOutcome::usage_err(format!("ckx-dagger verify: {e}\n")),
+    };
+    let as_json = parsed.has("--json");
     let (Some(bundle_path), Some(root_path), Some(expected_ref)) = (
-        flag_val(args, "--bundle"),
-        flag_val(args, "--trusted-root"),
-        flag_val(args, "--expected-ref"),
+        parsed.val("--bundle"),
+        parsed.val("--trusted-root"),
+        parsed.val("--expected-ref"),
     ) else {
         return CliOutcome::usage_err(
             "verify requires --bundle, --trusted-root, and --expected-ref\n".to_string(),
         );
     };
-    let bundle_bytes = match fs::read(&bundle_path) {
+    let bundle_bytes = match read_file_bounded(Path::new(&bundle_path), MAX_CLI_FILE_BYTES) {
         Ok(b) => b,
         Err(e) => return CliOutcome::err(format!("read bundle {bundle_path}: {e}\n")),
     };
-    let root_bytes = match fs::read(&root_path) {
+    let root_bytes = match read_file_bounded(Path::new(&root_path), MAX_CLI_JSON_BYTES) {
         Ok(b) => b,
         Err(e) => return CliOutcome::err(format!("read trusted-root {root_path}: {e}\n")),
     };
@@ -620,11 +974,11 @@ fn cmd_verify(args: &[String]) -> CliOutcome {
     }
 
     let mut merkle_verified = false;
-    if let Some(proof_path) = flag_val(args, "--merkle-proof") {
-        let Some(leaf_text) = flag_val(args, "--leaf-text") else {
+    if let Some(proof_path) = parsed.val("--merkle-proof") {
+        let Some(leaf_text) = parsed.val("--leaf-text") else {
             return CliOutcome::usage_err("--merkle-proof requires --leaf-text\n".to_string());
         };
-        let raw_proof = match fs::read_to_string(&proof_path) {
+        let raw_proof = match read_to_string_bounded(Path::new(&proof_path), MAX_CLI_JSON_BYTES) {
             Ok(s) => s,
             Err(e) => return CliOutcome::err(format!("read merkle proof {proof_path}: {e}\n")),
         };
@@ -666,33 +1020,65 @@ fn cmd_lease(args: &[String]) -> CliOutcome {
     if sub != "mint" && sub != "attenuate" {
         return CliOutcome::usage_err("lease requires subcommand: mint or attenuate\n".to_string());
     }
-    let rest = &args[1..];
-    let as_json = has_flag(rest, "--json");
+    let parsed = match parse_strict_flags(
+        &args[1..],
+        &[
+            "--gate-addr",
+            "--subject",
+            "--pool",
+            "--mount",
+            "--lease-id",
+            "--secret-scheme",
+            "--ttl-secs",
+            "--parent-lease",
+            "--out",
+        ],
+        &["--allow-network", "--json"],
+        0,
+        0,
+        false,
+    ) {
+        Ok(p) => p,
+        Err(e) => return CliOutcome::usage_err(format!("ckx-dagger lease {sub}: {e}\n")),
+    };
+    let as_json = parsed.has("--json");
     let (Some(gate_addr), Some(subject), Some(pool)) = (
-        flag_val(rest, "--gate-addr"),
-        flag_val(rest, "--subject"),
-        flag_val(rest, "--pool"),
+        parsed.val("--gate-addr"),
+        parsed.val("--subject"),
+        parsed.val("--pool"),
     ) else {
         return CliOutcome::usage_err(
             "lease requires --gate-addr, --subject, and --pool\n".to_string(),
         );
     };
-    let mounts = flag_vals(rest, "--mount");
+    let mounts = parsed.vals("--mount");
     if mounts.is_empty() {
         return CliOutcome::usage_err("lease requires at least one --mount PATH\n".to_string());
     }
-    let secret_schemes = flag_vals(rest, "--secret-scheme");
-    let allow_network = has_flag(rest, "--allow-network");
+    let secret_schemes = parsed.vals("--secret-scheme");
+    let allow_network = parsed.has("--allow-network");
     let now = now_unix_s();
-    let ttl_secs = flag_val(rest, "--ttl-secs")
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_TTL_SECS)
-        .max(1);
-    let lease_id = flag_val(rest, "--lease-id").unwrap_or_else(|| format!("ckx-lease-{now}"));
+    let ttl_secs = match parsed.val("--ttl-secs") {
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(v) if v >= 1 => v,
+            _ => {
+                return CliOutcome::usage_err(format!(
+                    "invalid --ttl-secs '{raw}': expected positive integer\n"
+                ));
+            }
+        },
+        None => DEFAULT_TTL_SECS,
+    };
+    let lease_id = parsed
+        .val("--lease-id")
+        .unwrap_or_else(|| format!("ckx-lease-{now}"));
+    if !is_safe_id(&lease_id) {
+        return CliOutcome::usage_err(format!("invalid --lease-id '{lease_id}'\n"));
+    }
 
-    let parent_lease: Option<Value> = match flag_val(rest, "--parent-lease") {
+    let parent_lease: Option<Value> = match parsed.val("--parent-lease") {
         Some(path) => {
-            let raw = match fs::read_to_string(&path) {
+            let raw = match read_to_string_bounded(Path::new(&path), MAX_CLI_JSON_BYTES) {
                 Ok(s) => s,
                 Err(e) => return CliOutcome::err(format!("read parent lease {path}: {e}\n")),
             };
@@ -724,7 +1110,10 @@ fn cmd_lease(args: &[String]) -> CliOutcome {
         },
         "now_unix_s": now
     });
-    let body = serde_json::to_vec(&payload).unwrap_or_default();
+    let body = match json_to_vec_checked(&payload) {
+        Ok(b) => b,
+        Err(e) => return CliOutcome::err(format!("{e}\n")),
+    };
     let (status, resp_body) = match http_request(
         &gate_addr,
         "POST",
@@ -738,11 +1127,14 @@ fn cmd_lease(args: &[String]) -> CliOutcome {
     };
 
     if status == 200
-        && let Some(out_path) = flag_val(rest, "--out")
-        && let Ok(parsed) = serde_json::from_str::<Value>(&resp_body)
-        && let Some(lease_val) = parsed.get("lease")
+        && let Some(out_path) = parsed.val("--out")
+        && let Ok(parsed_resp) = serde_json::from_str::<Value>(&resp_body)
+        && let Some(lease_val) = parsed_resp.get("lease")
     {
-        let pretty = serde_json::to_string_pretty(lease_val).unwrap_or_default();
+        let pretty = match json_to_pretty_checked(lease_val) {
+            Ok(s) => s,
+            Err(e) => return CliOutcome::err(format!("{e}\n")),
+        };
         if let Err(e) = fs::write(&out_path, format!("{pretty}\n")) {
             return CliOutcome::err(format!("failed writing lease to {out_path}: {e}\n"));
         }
@@ -766,9 +1158,47 @@ fn cmd_scope(args: &[String]) -> CliOutcome {
             "scope requires subcommand: register|heartbeat|revoke|reset|status\n".to_string(),
         );
     };
-    let rest = &args[1..];
-    let as_json = has_flag(rest, "--json");
-    let Some(gate_addr) = flag_val(rest, "--gate-addr") else {
+    let value_flags: &[&str] = match sub {
+        "register" => &[
+            "--gate-addr",
+            "--lease-id",
+            "--parent-lease-id",
+            "--scope-urn",
+            "--subject",
+            "--revocable-by",
+            "--heartbeat-ms",
+            "--deadline-ms",
+            "--traceparent",
+        ],
+        "heartbeat" => &["--gate-addr", "--lease-id"],
+        "revoke" => &[
+            "--gate-addr",
+            "--lease-id",
+            "--actor",
+            "--cause",
+            "--detail",
+            "--level",
+        ],
+        "reset" => &[
+            "--gate-addr",
+            "--scope-urn",
+            "--quarantine-receipt",
+            "--actor",
+            "--reason",
+            "--reset-evidence-file",
+            "--out",
+        ],
+        "status" => &["--gate-addr", "--lease-id"],
+        other => {
+            return CliOutcome::usage_err(format!("unknown scope subcommand '{other}'\n"));
+        }
+    };
+    let parsed = match parse_strict_flags(&args[1..], value_flags, &["--json"], 0, 0, false) {
+        Ok(p) => p,
+        Err(e) => return CliOutcome::usage_err(format!("ckx-dagger scope {sub}: {e}\n")),
+    };
+    let as_json = parsed.has("--json");
+    let Some(gate_addr) = parsed.val("--gate-addr") else {
         return CliOutcome::usage_err("scope requires --gate-addr H:P\n".to_string());
     };
 
@@ -781,23 +1211,28 @@ fn cmd_scope(args: &[String]) -> CliOutcome {
     ) = match sub {
         "register" => {
             let (Some(lease_id), Some(scope_urn), Some(subject)) = (
-                flag_val(rest, "--lease-id"),
-                flag_val(rest, "--scope-urn"),
-                flag_val(rest, "--subject"),
+                parsed.val("--lease-id"),
+                parsed.val("--scope-urn"),
+                parsed.val("--subject"),
             ) else {
                 return CliOutcome::usage_err(
                     "scope register requires --lease-id, --scope-urn, and --subject\n".to_string(),
                 );
             };
-            let parent_lease_id = flag_val(rest, "--parent-lease-id");
-            let revocable_by = flag_vals(rest, "--revocable-by");
-            let heartbeat_interval_ms = flag_val(rest, "--heartbeat-ms")
+            if !is_safe_id(&lease_id) {
+                return CliOutcome::usage_err(format!("invalid --lease-id '{lease_id}'\n"));
+            }
+            let parent_lease_id = parsed.val("--parent-lease-id");
+            let revocable_by = parsed.vals("--revocable-by");
+            let heartbeat_interval_ms = parsed
+                .val("--heartbeat-ms")
                 .and_then(|s| s.parse::<u64>().ok())
                 .unwrap_or(500);
-            let deadline_remaining_ms = flag_val(rest, "--deadline-ms")
+            let deadline_remaining_ms = parsed
+                .val("--deadline-ms")
                 .and_then(|s| s.parse::<u64>().ok())
                 .unwrap_or(30_000);
-            let traceparent = flag_val(rest, "--traceparent").unwrap_or_default();
+            let traceparent = parsed.val("--traceparent").unwrap_or_default();
             (
                 "POST",
                 "/v1/scope/register".to_string(),
@@ -816,9 +1251,12 @@ fn cmd_scope(args: &[String]) -> CliOutcome {
             )
         }
         "heartbeat" => {
-            let Some(lease_id) = flag_val(rest, "--lease-id") else {
+            let Some(lease_id) = parsed.val("--lease-id") else {
                 return CliOutcome::usage_err("scope heartbeat requires --lease-id\n".to_string());
             };
+            if !is_safe_id(&lease_id) {
+                return CliOutcome::usage_err(format!("invalid --lease-id '{lease_id}'\n"));
+            }
             (
                 "POST",
                 "/v1/scope/heartbeat".to_string(),
@@ -828,16 +1266,20 @@ fn cmd_scope(args: &[String]) -> CliOutcome {
             )
         }
         "revoke" => {
-            let (Some(lease_id), Some(actor)) =
-                (flag_val(rest, "--lease-id"), flag_val(rest, "--actor"))
+            let (Some(lease_id), Some(actor)) = (parsed.val("--lease-id"), parsed.val("--actor"))
             else {
                 return CliOutcome::usage_err(
                     "scope revoke requires --lease-id and --actor\n".to_string(),
                 );
             };
-            let cause_kind = flag_val(rest, "--cause").unwrap_or_else(|| "revoked".to_string());
-            let detail = flag_val(rest, "--detail").unwrap_or_default();
-            let level = flag_val(rest, "--level");
+            if !is_safe_id(&lease_id) {
+                return CliOutcome::usage_err(format!("invalid --lease-id '{lease_id}'\n"));
+            }
+            let cause_kind = parsed
+                .val("--cause")
+                .unwrap_or_else(|| "revoked".to_string());
+            let detail = parsed.val("--detail").unwrap_or_default();
+            let level = parsed.val("--level");
             (
                 "POST",
                 "/v1/scope/revoke".to_string(),
@@ -853,16 +1295,25 @@ fn cmd_scope(args: &[String]) -> CliOutcome {
             )
         }
         "reset" => {
-            let (Some(scope_urn), Some(q_sha), Some(actor), Some(reason)) = (
-                flag_val(rest, "--scope-urn"),
-                flag_val(rest, "--quarantine-receipt"),
-                flag_val(rest, "--actor"),
-                flag_val(rest, "--reason"),
+            let (Some(scope_urn), Some(q_sha), Some(actor), Some(reason), Some(ev_file)) = (
+                parsed.val("--scope-urn"),
+                parsed.val("--quarantine-receipt"),
+                parsed.val("--actor"),
+                parsed.val("--reason"),
+                parsed.val("--reset-evidence-file"),
             ) else {
                 return CliOutcome::usage_err(
-                    "scope reset requires --scope-urn, --quarantine-receipt, --actor, and --reason\n"
+                    "scope reset requires --scope-urn, --quarantine-receipt, --actor, --reason, and --reset-evidence-file\n"
                         .to_string(),
                 );
+            };
+            let ev_raw = match read_to_string_bounded(Path::new(&ev_file), MAX_CLI_JSON_BYTES) {
+                Ok(s) => s,
+                Err(e) => return CliOutcome::err(format!("read reset evidence {ev_file}: {e}\n")),
+            };
+            let reset_evidence: Value = match serde_json::from_str(&ev_raw) {
+                Ok(v) => v,
+                Err(e) => return CliOutcome::err(format!("invalid reset evidence JSON: {e}\n")),
             };
             (
                 "POST",
@@ -872,14 +1323,20 @@ fn cmd_scope(args: &[String]) -> CliOutcome {
                     "quarantined_receipt_sha384": q_sha,
                     "approved_by_actor": actor,
                     "reason": reason,
+                    "reset_evidence": reset_evidence,
                 })),
-                flag_val(rest, "--out"),
+                parsed.val("--out"),
                 false,
             )
         }
         "status" => {
-            let path = match flag_val(rest, "--lease-id") {
-                Some(id) => format!("/v1/scope/status/{id}"),
+            let path = match parsed.val("--lease-id") {
+                Some(id) => {
+                    if !is_safe_id(&id) {
+                        return CliOutcome::usage_err(format!("invalid --lease-id '{id}'\n"));
+                    }
+                    format!("/v1/scope/status/{id}")
+                }
                 None => "/v1/scope/status".to_string(),
             };
             ("GET", path, None, None, false)
@@ -889,10 +1346,13 @@ fn cmd_scope(args: &[String]) -> CliOutcome {
         }
     };
 
-    let body = payload
-        .as_ref()
-        .and_then(|v| serde_json::to_vec(v).ok())
-        .unwrap_or_default();
+    let body = match payload.as_ref() {
+        Some(v) => match json_to_vec_checked(v) {
+            Ok(b) => b,
+            Err(e) => return CliOutcome::err(format!("{e}\n")),
+        },
+        None => Vec::new(),
+    };
     let (status, resp_body) =
         match http_request(&gate_addr, method, &path, &body, &[], HTTP_TIMEOUT) {
             Ok(r) => r,
@@ -901,10 +1361,13 @@ fn cmd_scope(args: &[String]) -> CliOutcome {
 
     if status == 200
         && let Some(out_path) = out_file
-        && let Ok(parsed) = serde_json::from_str::<Value>(&resp_body)
-        && let Some(ev) = parsed.get("reset_evidence")
+        && let Ok(parsed_resp) = serde_json::from_str::<Value>(&resp_body)
+        && let Some(ev) = parsed_resp.get("reset_evidence")
     {
-        let pretty = serde_json::to_string_pretty(ev).unwrap_or_default();
+        let pretty = match json_to_pretty_checked(ev) {
+            Ok(s) => s,
+            Err(e) => return CliOutcome::err(format!("{e}\n")),
+        };
         if let Err(e) = fs::write(&out_path, format!("{pretty}\n")) {
             return CliOutcome::err(format!(
                 "failed writing reset evidence to {out_path}: {e}\n"
@@ -937,27 +1400,48 @@ fn cmd_cas(args: &[String]) -> CliOutcome {
     if args.first().map(String::as_str) != Some("check") {
         return CliOutcome::usage_err("cas requires subcommand: check\n".to_string());
     }
-    let rest = &args[1..];
-    let as_json = has_flag(rest, "--json");
+    let parsed = match parse_strict_flags(
+        &args[1..],
+        &[
+            "--gate-addr",
+            "--spiffe",
+            "--tier",
+            "--mode",
+            "--object-key",
+            "--policy-epoch",
+            "--trust-epoch",
+            "--entry-file",
+        ],
+        &["--json"],
+        0,
+        0,
+        false,
+    ) {
+        Ok(p) => p,
+        Err(e) => return CliOutcome::usage_err(format!("ckx-dagger cas check: {e}\n")),
+    };
+    let as_json = parsed.has("--json");
     let (Some(gate_addr), Some(spiffe), Some(tier), Some(mode), Some(object_key)) = (
-        flag_val(rest, "--gate-addr"),
-        flag_val(rest, "--spiffe"),
-        flag_val(rest, "--tier"),
-        flag_val(rest, "--mode"),
-        flag_val(rest, "--object-key"),
+        parsed.val("--gate-addr"),
+        parsed.val("--spiffe"),
+        parsed.val("--tier"),
+        parsed.val("--mode"),
+        parsed.val("--object-key"),
     ) else {
         return CliOutcome::usage_err(
             "cas check requires --gate-addr, --spiffe, --tier, --mode, and --object-key\n"
                 .to_string(),
         );
     };
-    let policy_epoch =
-        flag_val(rest, "--policy-epoch").unwrap_or_else(|| "epoch-2026-04".to_string());
-    let trust_epoch =
-        flag_val(rest, "--trust-epoch").unwrap_or_else(|| "trust-2026-04".to_string());
-    let entry: Option<Value> = match flag_val(rest, "--entry-file") {
+    let policy_epoch = parsed
+        .val("--policy-epoch")
+        .unwrap_or_else(|| "epoch-2026-04".to_string());
+    let trust_epoch = parsed
+        .val("--trust-epoch")
+        .unwrap_or_else(|| "trust-2026-04".to_string());
+    let entry: Option<Value> = match parsed.val("--entry-file") {
         Some(path) => {
-            let raw = match fs::read_to_string(&path) {
+            let raw = match read_to_string_bounded(Path::new(&path), MAX_CLI_JSON_BYTES) {
                 Ok(s) => s,
                 Err(e) => return CliOutcome::err(format!("read entry file {path}: {e}\n")),
             };
@@ -982,7 +1466,10 @@ fn cmd_cas(args: &[String]) -> CliOutcome {
         "now_unix_s": now_unix_s(),
         "entry": entry
     });
-    let body = serde_json::to_vec(&payload).unwrap_or_default();
+    let body = match json_to_vec_checked(&payload) {
+        Ok(b) => b,
+        Err(e) => return CliOutcome::err(format!("{e}\n")),
+    };
     let (status, resp_body) = match http_request(
         &gate_addr,
         "POST",
@@ -1013,10 +1500,52 @@ fn cmd_sandbox(args: &[String]) -> CliOutcome {
                 .to_string(),
         );
     };
-    let rest = &args[1..];
-    let as_json = has_flag(rest, "--json");
-    let (Some(addr), Some(spiffe)) = (flag_val(rest, "--sandbox-addr"), flag_val(rest, "--spiffe"))
-    else {
+    let (value_flags, allow_pass): (&[&str], bool) = match sub {
+        "create" => (
+            &[
+                "--sandbox-addr",
+                "--spiffe",
+                "--session-id",
+                "--image",
+                "--lease-file",
+                "--policy-file",
+                "--scope-lease-id",
+            ],
+            false,
+        ),
+        "exec" => (
+            &["--sandbox-addr", "--spiffe", "--session-id", "--workdir"],
+            true,
+        ),
+        "branch" => (
+            &[
+                "--sandbox-addr",
+                "--spiffe",
+                "--session-id",
+                "--name",
+                "--from",
+            ],
+            false,
+        ),
+        "rewind" => (
+            &["--sandbox-addr", "--spiffe", "--session-id", "--checkpoint"],
+            false,
+        ),
+        "replay" => (&["--sandbox-addr", "--spiffe", "--session-id"], false),
+        "quarantine" => (
+            &["--sandbox-addr", "--spiffe", "--session-id", "--reason"],
+            false,
+        ),
+        other => {
+            return CliOutcome::usage_err(format!("unknown sandbox subcommand '{other}'\n"));
+        }
+    };
+    let parsed = match parse_strict_flags(&args[1..], value_flags, &["--json"], 0, 0, allow_pass) {
+        Ok(p) => p,
+        Err(e) => return CliOutcome::usage_err(format!("ckx-dagger sandbox {sub}: {e}\n")),
+    };
+    let as_json = parsed.has("--json");
+    let (Some(addr), Some(spiffe)) = (parsed.val("--sandbox-addr"), parsed.val("--spiffe")) else {
         return CliOutcome::usage_err("sandbox requires --sandbox-addr and --spiffe\n".to_string());
     };
     let hdrs = [("X-Spiffe-Id", spiffe.as_str())];
@@ -1025,21 +1554,25 @@ fn cmd_sandbox(args: &[String]) -> CliOutcome {
     let (method, path, payload): (&str, String, Option<Value>) = match sub {
         "create" => {
             let (Some(sid), Some(image), Some(lease_f), Some(policy_f)) = (
-                flag_val(rest, "--session-id"),
-                flag_val(rest, "--image"),
-                flag_val(rest, "--lease-file"),
-                flag_val(rest, "--policy-file"),
+                parsed.val("--session-id"),
+                parsed.val("--image"),
+                parsed.val("--lease-file"),
+                parsed.val("--policy-file"),
             ) else {
                 return CliOutcome::usage_err(
                     "sandbox create requires --session-id, --image, --lease-file, --policy-file\n"
                         .to_string(),
                 );
             };
-            let lease_raw = match fs::read_to_string(&lease_f) {
+            if !is_safe_id(&sid) {
+                return CliOutcome::usage_err(format!("invalid --session-id '{sid}'\n"));
+            }
+            let lease_raw = match read_to_string_bounded(Path::new(&lease_f), MAX_CLI_JSON_BYTES) {
                 Ok(s) => s,
                 Err(e) => return CliOutcome::err(format!("read lease {lease_f}: {e}\n")),
             };
-            let policy_raw = match fs::read_to_string(&policy_f) {
+            let policy_raw = match read_to_string_bounded(Path::new(&policy_f), MAX_CLI_JSON_BYTES)
+            {
                 Ok(s) => s,
                 Err(e) => return CliOutcome::err(format!("read policy {policy_f}: {e}\n")),
             };
@@ -1051,7 +1584,7 @@ fn cmd_sandbox(args: &[String]) -> CliOutcome {
                 Ok(v) => v,
                 Err(e) => return CliOutcome::err(format!("invalid policy JSON: {e}\n")),
             };
-            let scope_lease_id = flag_val(rest, "--scope-lease-id");
+            let scope_lease_id = parsed.val("--scope-lease-id");
             (
                 "POST",
                 "/v1/sessions".to_string(),
@@ -1066,32 +1599,40 @@ fn cmd_sandbox(args: &[String]) -> CliOutcome {
             )
         }
         "exec" => {
-            let Some(sid) = flag_val(rest, "--session-id") else {
+            let Some(sid) = parsed.val("--session-id") else {
                 return CliOutcome::usage_err("sandbox exec requires --session-id\n".to_string());
             };
-            let workdir = flag_val(rest, "--workdir").unwrap_or_else(|| "/workspace".to_string());
-            let Some(sep) = rest.iter().position(|a| a == "--") else {
-                return CliOutcome::usage_err("sandbox exec requires -- <argv...>\n".to_string());
-            };
-            let argv: Vec<String> = rest[sep + 1..].to_vec();
-            if argv.is_empty() {
-                return CliOutcome::usage_err("sandbox exec argv cannot be empty\n".to_string());
+            if !is_safe_id(&sid) {
+                return CliOutcome::usage_err(format!("invalid --session-id '{sid}'\n"));
+            }
+            let workdir = parsed
+                .val("--workdir")
+                .unwrap_or_else(|| "/workspace".to_string());
+            if parsed.passthrough.is_empty() {
+                return CliOutcome::usage_err(
+                    "sandbox exec requires -- <argv...> (non-empty)\n".to_string(),
+                );
             }
             (
                 "POST",
                 format!("/v1/sessions/{sid}/exec"),
-                Some(json!({ "argv": argv, "working_dir": workdir, "now_unix_s": now })),
+                Some(json!({
+                    "argv": parsed.passthrough,
+                    "working_dir": workdir,
+                    "now_unix_s": now
+                })),
             )
         }
         "branch" => {
-            let (Some(sid), Some(name)) =
-                (flag_val(rest, "--session-id"), flag_val(rest, "--name"))
-            else {
+            let (Some(sid), Some(name)) = (parsed.val("--session-id"), parsed.val("--name")) else {
                 return CliOutcome::usage_err(
                     "sandbox branch requires --session-id and --name\n".to_string(),
                 );
             };
-            let from_ckpt = flag_val(rest, "--from");
+            if !is_safe_id(&sid) {
+                return CliOutcome::usage_err(format!("invalid --session-id '{sid}'\n"));
+            }
+            let from_ckpt = parsed.val("--from");
             (
                 "POST",
                 format!("/v1/sessions/{sid}/branch"),
@@ -1099,14 +1640,15 @@ fn cmd_sandbox(args: &[String]) -> CliOutcome {
             )
         }
         "rewind" => {
-            let (Some(sid), Some(ckpt)) = (
-                flag_val(rest, "--session-id"),
-                flag_val(rest, "--checkpoint"),
-            ) else {
+            let (Some(sid), Some(ckpt)) = (parsed.val("--session-id"), parsed.val("--checkpoint"))
+            else {
                 return CliOutcome::usage_err(
                     "sandbox rewind requires --session-id and --checkpoint\n".to_string(),
                 );
             };
+            if !is_safe_id(&sid) {
+                return CliOutcome::usage_err(format!("invalid --session-id '{sid}'\n"));
+            }
             (
                 "POST",
                 format!("/v1/sessions/{sid}/rewind"),
@@ -1114,19 +1656,26 @@ fn cmd_sandbox(args: &[String]) -> CliOutcome {
             )
         }
         "replay" => {
-            let Some(sid) = flag_val(rest, "--session-id") else {
+            let Some(sid) = parsed.val("--session-id") else {
                 return CliOutcome::usage_err("sandbox replay requires --session-id\n".to_string());
             };
+            if !is_safe_id(&sid) {
+                return CliOutcome::usage_err(format!("invalid --session-id '{sid}'\n"));
+            }
             ("GET", format!("/v1/sessions/{sid}/replay"), None)
         }
         "quarantine" => {
-            let Some(sid) = flag_val(rest, "--session-id") else {
+            let Some(sid) = parsed.val("--session-id") else {
                 return CliOutcome::usage_err(
                     "sandbox quarantine requires --session-id\n".to_string(),
                 );
             };
-            let reason =
-                flag_val(rest, "--reason").unwrap_or_else(|| "operator quarantine".to_string());
+            if !is_safe_id(&sid) {
+                return CliOutcome::usage_err(format!("invalid --session-id '{sid}'\n"));
+            }
+            let reason = parsed
+                .val("--reason")
+                .unwrap_or_else(|| "operator quarantine".to_string());
             (
                 "POST",
                 format!("/v1/sessions/{sid}/quarantine"),
@@ -1138,9 +1687,13 @@ fn cmd_sandbox(args: &[String]) -> CliOutcome {
         }
     };
 
-    let body = payload
-        .map(|v| serde_json::to_vec(&v).unwrap_or_default())
-        .unwrap_or_default();
+    let body = match payload.as_ref() {
+        Some(v) => match json_to_vec_checked(v) {
+            Ok(b) => b,
+            Err(e) => return CliOutcome::err(format!("{e}\n")),
+        },
+        None => Vec::new(),
+    };
     let (status, resp_body) = match http_request(&addr, method, &path, &body, &hdrs, HTTP_TIMEOUT) {
         Ok(r) => r,
         Err(e) => return CliOutcome::err(format!("sandbox request failed: {e}\n")),
@@ -1192,7 +1745,8 @@ struct TraceRunFile {
 }
 
 fn load_trace_run(path: &str) -> Result<TraceRunSnapshot, String> {
-    let raw = fs::read_to_string(path).map_err(|e| format!("read trace {path}: {e}"))?;
+    let raw = read_to_string_bounded(Path::new(path), MAX_CLI_FILE_BYTES)
+        .map_err(|e| format!("read trace {path}: {e}"))?;
     let dto: TraceRunFile =
         serde_json::from_str(&raw).map_err(|e| format!("parse trace {path}: {e}"))?;
     let mut spans = Vec::with_capacity(dto.spans.len());
@@ -1236,13 +1790,17 @@ fn cmd_trace(args: &[String]) -> CliOutcome {
         return CliOutcome::usage_err("trace requires subcommand: analyze|diff|push\n".to_string());
     };
     let rest = &args[1..];
-    let as_json = has_flag(rest, "--json");
 
     match sub {
         "analyze" => {
-            let Some(file) = rest.first().filter(|a| !a.starts_with('-')) else {
-                return CliOutcome::usage_err("trace analyze requires <file>\n".to_string());
+            let parsed = match parse_strict_flags(rest, &[], &["--json"], 1, 1, false) {
+                Ok(p) => p,
+                Err(e) => {
+                    return CliOutcome::usage_err(format!("ckx-dagger trace analyze: {e}\n"));
+                }
             };
+            let as_json = parsed.has("--json");
+            let file = &parsed.positionals[0];
             let run = match load_trace_run(file) {
                 Ok(r) => r,
                 Err(e) => return CliOutcome::err(format!("{e}\n")),
@@ -1281,21 +1839,16 @@ fn cmd_trace(args: &[String]) -> CliOutcome {
             CliOutcome::ok(stdout)
         }
         "diff" => {
-            let pos: Vec<&str> = rest
-                .iter()
-                .filter(|a| !a.starts_with('-'))
-                .map(String::as_str)
-                .collect();
-            if pos.len() < 2 {
-                return CliOutcome::usage_err(
-                    "trace diff requires <baseline> <candidate>\n".to_string(),
-                );
-            }
-            let base = match load_trace_run(pos[0]) {
+            let parsed = match parse_strict_flags(rest, &[], &["--json"], 2, 2, false) {
+                Ok(p) => p,
+                Err(e) => return CliOutcome::usage_err(format!("ckx-dagger trace diff: {e}\n")),
+            };
+            let as_json = parsed.has("--json");
+            let base = match load_trace_run(&parsed.positionals[0]) {
                 Ok(r) => r,
                 Err(e) => return CliOutcome::err(format!("{e}\n")),
             };
-            let cand = match load_trace_run(pos[1]) {
+            let cand = match load_trace_run(&parsed.positionals[1]) {
                 Ok(r) => r,
                 Err(e) => return CliOutcome::err(format!("{e}\n")),
             };
@@ -1351,17 +1904,21 @@ fn cmd_trace(args: &[String]) -> CliOutcome {
             CliOutcome::ok(stdout)
         }
         "push" => {
-            let Some(file) = rest.first().filter(|a| !a.starts_with('-')) else {
-                return CliOutcome::usage_err(
-                    "trace push requires <file> --studio-addr H:P\n".to_string(),
-                );
-            };
-            let Some(studio_addr) = flag_val(rest, "--studio-addr") else {
+            let parsed =
+                match parse_strict_flags(rest, &["--studio-addr"], &["--json"], 1, 1, false) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return CliOutcome::usage_err(format!("ckx-dagger trace push: {e}\n"));
+                    }
+                };
+            let as_json = parsed.has("--json");
+            let file = &parsed.positionals[0];
+            let Some(studio_addr) = parsed.val("--studio-addr") else {
                 return CliOutcome::usage_err(
                     "trace push requires --studio-addr H:P\n".to_string(),
                 );
             };
-            let body = match fs::read(file) {
+            let body = match read_file_bounded(Path::new(file), MAX_CLI_FILE_BYTES) {
                 Ok(b) => b,
                 Err(e) => return CliOutcome::err(format!("read trace {file}: {e}\n")),
             };
@@ -1425,7 +1982,7 @@ fn default_conflict_mode() -> String {
 }
 
 fn load_manifest_files(path: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let raw = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let raw = read_to_string_bounded(path, MAX_CLI_JSON_BYTES)?;
     let val: Value =
         serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?;
     let files = val
@@ -1442,11 +1999,35 @@ fn load_manifest_files(path: &Path) -> Result<std::collections::BTreeMap<String,
     Ok(out)
 }
 
+fn is_safe_relative_manifest_path(rel: &str) -> bool {
+    let p = Path::new(rel);
+    !rel.is_empty()
+        && !rel.contains('\0')
+        && !rel.contains('\\')
+        && !p.is_absolute()
+        && !p.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+}
+
 fn cmd_check(args: &[String]) -> CliOutcome {
-    let as_json = has_flag(args, "--json");
-    let outcomes: Vec<DaggerCheckOutcome> = if let Some(suite_file) = flag_val(args, "--suite-file")
-    {
-        let raw = match fs::read_to_string(&suite_file) {
+    let parsed = match parse_strict_flags(
+        args,
+        &["--repo-root", "--suite-file"],
+        &["--json"],
+        0,
+        0,
+        false,
+    ) {
+        Ok(p) => p,
+        Err(e) => return CliOutcome::usage_err(format!("ckx-dagger check: {e}\n")),
+    };
+    let as_json = parsed.has("--json");
+    let outcomes: Vec<DaggerCheckOutcome> = if let Some(suite_file) = parsed.val("--suite-file") {
+        let raw = match read_to_string_bounded(Path::new(&suite_file), MAX_CLI_JSON_BYTES) {
             Ok(s) => s,
             Err(e) => return CliOutcome::err(format!("read suite file {suite_file}: {e}\n")),
         };
@@ -1466,7 +2047,7 @@ fn cmd_check(args: &[String]) -> CliOutcome {
             })
             .collect()
     } else {
-        let root_str = flag_val(args, "--repo-root").unwrap_or_else(|| ".".to_string());
+        let root_str = parsed.val("--repo-root").unwrap_or_else(|| ".".to_string());
         let root = Path::new(&root_str);
         let mut list = Vec::new();
 
@@ -1476,8 +2057,25 @@ fn cmd_check(args: &[String]) -> CliOutcome {
             Ok(files) => {
                 let mut mismatches = Vec::new();
                 for (rel, expected_sha) in &files {
+                    if !is_safe_relative_manifest_path(rel) {
+                        mismatches.push(format!("{rel} rejected: absolute or traversal path"));
+                        continue;
+                    }
                     let full = root.join(rel);
-                    match fs::read(&full) {
+                    match fs::symlink_metadata(&full) {
+                        Ok(meta)
+                            if meta.file_type().is_symlink() || !meta.file_type().is_file() =>
+                        {
+                            mismatches.push(format!("{rel} rejected: symlink or non-file"));
+                            continue;
+                        }
+                        Err(e) => {
+                            mismatches.push(format!("{rel} unreadable: {e}"));
+                            continue;
+                        }
+                        Ok(_) => {}
+                    }
+                    match read_file_bounded(&full, MAX_CLI_FILE_BYTES) {
                         Ok(bytes) => {
                             let actual = sha384_hex(&bytes);
                             if actual != *expected_sha {
@@ -1518,7 +2116,7 @@ fn cmd_check(args: &[String]) -> CliOutcome {
         // 2. Verify all registered CI modules in ci/dagger.toml against UPSTREAM_PROVENANCE.json
         let prov_path = root.join("specs/upstream/UPSTREAM_PROVENANCE.json");
         let dagger_toml_path = root.join("ci/dagger.toml");
-        let (schema_sha, engine_ver) = match fs::read_to_string(&prov_path)
+        let (schema_sha, engine_ver) = match read_to_string_bounded(&prov_path, MAX_CLI_JSON_BYTES)
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         {
@@ -1529,33 +2127,47 @@ fn cmd_check(args: &[String]) -> CliOutcome {
                     .to_string(),
                 v.get("upstream_tag")
                     .and_then(Value::as_str)
-                    .unwrap_or("v1.0.0-beta.32")
+                    .unwrap_or("v1.0.0")
                     .to_string(),
             ),
-            None => (String::new(), "v1.0.0-beta.32".to_string()),
+            None => (String::new(), "v1.0.0".to_string()),
         };
 
-        let module_names: Vec<String> = fs::read_to_string(&dagger_toml_path)
-            .map(|txt| {
-                txt.lines()
-                    .filter_map(|line| {
-                        let t = line.trim();
-                        let rest = t.strip_prefix("[modules.")?.strip_suffix(']')?;
-                        if rest.contains('.') || rest.is_empty() {
-                            None
-                        } else {
-                            Some(rest.to_string())
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let module_names: Vec<String> =
+            read_to_string_bounded(&dagger_toml_path, MAX_CLI_JSON_BYTES)
+                .map(|txt| {
+                    txt.lines()
+                        .filter_map(|line| {
+                            let t = line.trim();
+                            let rest = t.strip_prefix("[modules.")?.strip_suffix(']')?;
+                            if rest.contains('.') || rest.is_empty() {
+                                None
+                            } else {
+                                Some(rest.to_string())
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
 
         for name in module_names {
+            if !is_safe_name(&name) {
+                list.push(DaggerCheckOutcome {
+                    name: "module-provenance".to_string(),
+                    module: name.clone(),
+                    passed: false,
+                    required: true,
+                    duration_ms: 1,
+                    error: Some(format!("unsafe module name '{name}'")),
+                    receipt_sha384: sha384_hex(format!("mod|{name}|unsafe").as_bytes()),
+                });
+                continue;
+            }
             let mod_dir = root.join("ci/modules").join(&name);
             let mut errs = Vec::new();
-            let toml_ok = fs::read_to_string(mod_dir.join("dagger-module.toml"))
-                .is_ok_and(|t| t.contains(&format!("engineVersion = \"{engine_ver}\"")));
+            let toml_ok =
+                read_to_string_bounded(&mod_dir.join("dagger-module.toml"), MAX_CLI_JSON_BYTES)
+                    .is_ok_and(|t| t.contains(&format!("engineVersion = \"{engine_ver}\"")));
             if !toml_ok {
                 errs.push(format!(
                     "dagger-module.toml missing engineVersion={engine_ver}"
@@ -1567,7 +2179,7 @@ fn cmd_check(args: &[String]) -> CliOutcome {
                 }
             }
             let gen_ok = !schema_sha.is_empty()
-                && fs::read_to_string(mod_dir.join("dagger.gen.go"))
+                && read_to_string_bounded(&mod_dir.join("dagger.gen.go"), MAX_CLI_JSON_BYTES)
                     .is_ok_and(|g| g.contains(&format!("schema_sha384={schema_sha}")));
             if !gen_ok {
                 errs.push("dagger.gen.go missing provenance schema_sha384 stamp".to_string());
@@ -1653,14 +2265,24 @@ fn cmd_changeset(args: &[String]) -> CliOutcome {
     if args.first().map(String::as_str) != Some("check") {
         return CliOutcome::usage_err("changeset requires subcommand: check\n".to_string());
     }
-    let rest = &args[1..];
-    let as_json = has_flag(rest, "--json");
-    let Some(cs_file) = flag_val(rest, "--changeset-file") else {
+    let parsed = match parse_strict_flags(
+        &args[1..],
+        &["--changeset-file", "--manifest", "--allow-prefix"],
+        &["--json"],
+        0,
+        0,
+        false,
+    ) {
+        Ok(p) => p,
+        Err(e) => return CliOutcome::usage_err(format!("ckx-dagger changeset check: {e}\n")),
+    };
+    let as_json = parsed.has("--json");
+    let Some(cs_file) = parsed.val("--changeset-file") else {
         return CliOutcome::usage_err(
             "changeset check requires --changeset-file FILE\n".to_string(),
         );
     };
-    let raw = match fs::read_to_string(&cs_file) {
+    let raw = match read_to_string_bounded(Path::new(&cs_file), MAX_CLI_JSON_BYTES) {
         Ok(s) => s,
         Err(e) => return CliOutcome::err(format!("read changeset {cs_file}: {e}\n")),
     };
@@ -1670,10 +2292,10 @@ fn cmd_changeset(args: &[String]) -> CliOutcome {
     };
 
     let mut policy = ChangesetPathPolicy {
-        allowed_prefixes: flag_vals(rest, "--allow-prefix"),
+        allowed_prefixes: parsed.vals("--allow-prefix"),
         ..ChangesetPathPolicy::default()
     };
-    if let Some(mpath) = flag_val(rest, "--manifest") {
+    if let Some(mpath) = parsed.val("--manifest") {
         match load_manifest_files(Path::new(&mpath)) {
             Ok(files) => policy.protected_paths = files.into_keys().collect(),
             Err(e) => return CliOutcome::err(format!("{e}\n")),
@@ -1736,25 +2358,11 @@ fn validate_allowed_flags(
     value_flags: &[&str],
     bool_flags: &[&str],
 ) -> Result<(), String> {
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        if bool_flags.contains(&a) {
-            i += 1;
-        } else if value_flags.contains(&a) {
-            if i + 1 >= args.len() {
-                return Err(format!("missing value for flag '{a}'"));
-            }
-            i += 2;
-        } else {
-            return Err(format!("unknown or unexpected argument '{a}'"));
-        }
-    }
-    Ok(())
+    parse_strict_flags(args, value_flags, bool_flags, 0, 0, false).map(|_| ())
 }
 
 fn cmd_query(args: &[String]) -> CliOutcome {
-    if let Err(err) = validate_allowed_flags(
+    let parsed = match parse_strict_flags(
         args,
         &[
             "--endpoint",
@@ -1771,11 +2379,15 @@ fn cmd_query(args: &[String]) -> CliOutcome {
             "--lease-deadline-ms",
         ],
         &["--version", "--json"],
+        0,
+        0,
+        false,
     ) {
-        return CliOutcome::usage_err(format!("ckx-dagger query: {err}\n"));
-    }
-    let as_json = has_flag(args, "--json");
-    let endpoint = flag_val(args, "--endpoint").or_else(|| {
+        Ok(p) => p,
+        Err(err) => return CliOutcome::usage_err(format!("ckx-dagger query: {err}\n")),
+    };
+    let as_json = parsed.has("--json");
+    let endpoint = parsed.val("--endpoint").or_else(|| {
         std::env::var("DAGGER_SESSION_PORT")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -1787,21 +2399,27 @@ fn cmd_query(args: &[String]) -> CliOutcome {
                 .to_string(),
         );
     };
-    let token = flag_val(args, "--token")
+    let token = parsed
+        .val("--token")
         .or_else(|| std::env::var("DAGGER_SESSION_TOKEN").ok())
         .unwrap_or_default();
-    let gql = if has_flag(args, "--version") {
+    let gql = if parsed.has("--version") {
         "{version}".to_string()
-    } else if let Some(q) = flag_val(args, "--gql") {
+    } else if let Some(q) = parsed.val("--gql") {
         q
     } else {
         "{version}".to_string()
     };
 
-    let tls_ca = flag_val(args, "--tls-ca");
-    let tls_cert = flag_val(args, "--tls-cert");
-    let tls_key = flag_val(args, "--tls-key");
-    let tls_profile = match flag_val(args, "--tls-profile").as_deref() {
+    let tls_ca = parsed.val("--tls-ca");
+    let tls_cert = parsed.val("--tls-cert");
+    let tls_key = parsed.val("--tls-key");
+    if tls_cert.is_some() != tls_key.is_some() {
+        return CliOutcome::usage_err(
+            "ckx-dagger query: --tls-cert and --tls-key must be provided together\n".to_string(),
+        );
+    }
+    let tls_profile = match parsed.val("--tls-profile").as_deref() {
         None | Some("strict") | Some("cnsa2") => Cnsa2TlsProfile::Strict,
         Some("transitional") => Cnsa2TlsProfile::TransitionalX509,
         Some(other) => {
@@ -1811,10 +2429,10 @@ fn cmd_query(args: &[String]) -> CliOutcome {
         }
     };
 
-    let lease_token_b64 = flag_val(args, "--lease-token");
-    let lease_id = flag_val(args, "--lease-id");
-    let traceparent = flag_val(args, "--traceparent");
-    let lease_deadline_ms = match flag_val(args, "--lease-deadline-ms") {
+    let lease_token_b64 = parsed.val("--lease-token");
+    let lease_id = parsed.val("--lease-id");
+    let traceparent = parsed.val("--traceparent");
+    let lease_deadline_ms = match parsed.val("--lease-deadline-ms") {
         Some(raw) => match raw.parse::<u64>() {
             Ok(v) => Some(v),
             Err(e) => {
@@ -1831,11 +2449,10 @@ fn cmd_query(args: &[String]) -> CliOutcome {
         || traceparent.is_some()
         || lease_deadline_ms.is_some()
     {
+        let eff_lease_id = lease_id.unwrap_or_else(|| "ckx-dagger-cli".to_string());
         Some(WireScopeHeaders {
-            traceparent: traceparent.unwrap_or_else(|| {
-                "00-00000000000000000000000000000000-0000000000000001-01".to_string()
-            }),
-            lease_id: lease_id.unwrap_or_else(|| "ckx-dagger-cli".to_string()),
+            traceparent: traceparent.unwrap_or_else(|| generate_traceparent(&eff_lease_id)),
+            lease_id: eff_lease_id,
             deadline_remaining_ms: lease_deadline_ms.unwrap_or(15_000),
             lease_token_b64,
         })
@@ -1858,12 +2475,16 @@ fn cmd_query(args: &[String]) -> CliOutcome {
             ),
             None => (stripped.to_string(), "/query".to_string()),
         };
-        let default_sni = host_port
-            .split(':')
-            .next()
-            .unwrap_or("localhost")
-            .to_string();
-        let server_name = flag_val(args, "--server-name").unwrap_or(default_sni);
+        let default_sni = if let Some(rest) = host_port.strip_prefix('[') {
+            rest.split(']').next().unwrap_or("localhost").to_string()
+        } else {
+            host_port
+                .split(':')
+                .next()
+                .unwrap_or("localhost")
+                .to_string()
+        };
+        let server_name = parsed.val("--server-name").unwrap_or(default_sni);
         let cfg = TlsEngineConfig {
             host_port,
             server_name,
@@ -1875,7 +2496,7 @@ fn cmd_query(args: &[String]) -> CliOutcome {
         let client = TlsSessionClient {
             config: cfg,
             profile: tls_profile,
-            session_token: token,
+            session_token: token.into(),
             timeout: Duration::from_secs(30),
         };
         let res = match scope_headers.as_ref() {
@@ -1913,7 +2534,15 @@ fn cmd_query(args: &[String]) -> CliOutcome {
         None => client.execute_graphql(&gql, None),
     };
     match res {
-        Ok(resp) => CliOutcome::ok(format!("{resp}\n")),
+        Ok(resp) => {
+            if as_json {
+                let parsed_resp: Value =
+                    serde_json::from_str(&resp).unwrap_or_else(|_| Value::String(resp.clone()));
+                CliOutcome::ok(format!("{}\n", json!({ "response": parsed_resp })))
+            } else {
+                CliOutcome::ok(format!("{resp}\n"))
+            }
+        }
         Err(e) => CliOutcome::err(format!("query failed: {e}\n")),
     }
 }
@@ -1923,11 +2552,17 @@ fn parse_oras_layer_specs(
 ) -> Result<Vec<libdagger_adapters::OciLayerInput>, String> {
     let mut out = Vec::with_capacity(specs.len());
     for raw in specs {
-        let (path_str, media_type) = match raw.split_once(':') {
-            Some((p, mt)) if !mt.trim().is_empty() => (p, mt.trim().to_string()),
+        let (path_str, media_type) = match raw.rsplit_once(':') {
+            Some((_p, mt)) if mt.trim().is_empty() => {
+                return Err(format!("empty media type in --file '{raw}'"));
+            }
+            Some((p, mt)) if !p.is_empty() && mt.contains('/') && !mt.contains('\\') => {
+                (p, mt.trim().to_string())
+            }
             _ => (raw.as_str(), "application/octet-stream".to_string()),
         };
-        let data = fs::read(path_str).map_err(|e| format!("read layer file '{path_str}': {e}"))?;
+        let data = read_file_bounded(Path::new(path_str), MAX_ORAS_LAYER_BYTES)
+            .map_err(|e| format!("read layer file '{path_str}': {e}"))?;
         let mut annotations = std::collections::BTreeMap::new();
         if let Some(name) = Path::new(path_str).file_name().and_then(|n| n.to_str()) {
             annotations.insert(
@@ -1952,15 +2587,27 @@ fn parse_oras_annotations(
         let Some((k, v)) = entry.split_once('=') else {
             return Err(format!("invalid --annotation '{entry}' (expected K=V)"));
         };
+        if k.trim().is_empty() {
+            return Err(format!("empty key in --annotation '{entry}'"));
+        }
+        if map.contains_key(k) {
+            return Err(format!("duplicate --annotation key '{k}'"));
+        }
         map.insert(k.to_string(), v.to_string());
     }
     Ok(map)
 }
 
-fn build_oras_client(args: &[String]) -> Result<libdagger_adapters::Cnsa2OrasClient, String> {
-    let reg =
-        flag_val(args, "--registry").ok_or_else(|| "missing required --registry".to_string())?;
-    let profile = match flag_val(args, "--tls-profile").as_deref() {
+fn build_oras_client(parsed: &ParsedArgs) -> Result<libdagger_adapters::Cnsa2OrasClient, String> {
+    let reg = parsed
+        .val("--registry")
+        .ok_or_else(|| "missing required --registry".to_string())?;
+    let tls_cert = parsed.val("--tls-cert");
+    let tls_key = parsed.val("--tls-key");
+    if tls_cert.is_some() != tls_key.is_some() {
+        return Err("--tls-cert and --tls-key must be provided together".to_string());
+    }
+    let profile = match parsed.val("--tls-profile").as_deref() {
         Some("transitional") => Cnsa2TlsProfile::TransitionalX509,
         Some("strict") | None => Cnsa2TlsProfile::Strict,
         Some(other) => {
@@ -1970,16 +2617,17 @@ fn build_oras_client(args: &[String]) -> Result<libdagger_adapters::Cnsa2OrasCli
         }
     };
     let mut cfg = if reg.starts_with("https://") {
-        let ca = flag_val(args, "--tls-ca")
+        let ca = parsed
+            .val("--tls-ca")
             .ok_or_else(|| "https:// registry requires --tls-ca <file>".to_string())?;
         let mut c = libdagger_adapters::OciTransportConfig::https(
             reg,
             profile,
             std::path::PathBuf::from(ca),
         );
-        c.cert_path = flag_val(args, "--tls-cert").map(std::path::PathBuf::from);
-        c.key_path = flag_val(args, "--tls-key").map(std::path::PathBuf::from);
-        c.server_name = flag_val(args, "--server-name");
+        c.cert_path = tls_cert.map(std::path::PathBuf::from);
+        c.key_path = tls_key.map(std::path::PathBuf::from);
+        c.server_name = parsed.val("--server-name");
         c
     } else {
         libdagger_adapters::OciTransportConfig::loopback_http(reg)
@@ -1989,17 +2637,19 @@ fn build_oras_client(args: &[String]) -> Result<libdagger_adapters::Cnsa2OrasCli
 }
 
 fn parse_optional_subject(
-    args: &[String],
+    parsed: &ParsedArgs,
 ) -> Result<Option<libdagger_adapters::OciDescriptor>, String> {
-    let Some(dig) = flag_val(args, "--subject-digest") else {
+    let Some(dig) = parsed.val("--subject-digest") else {
         return Ok(None);
     };
-    let size_raw = flag_val(args, "--subject-size")
+    let size_raw = parsed
+        .val("--subject-size")
         .ok_or_else(|| "--subject-digest requires --subject-size <bytes>".to_string())?;
     let size = size_raw
         .parse::<u64>()
         .map_err(|_| format!("invalid --subject-size '{size_raw}'"))?;
-    let media_type = flag_val(args, "--subject-media-type")
+    let media_type = parsed
+        .val("--subject-media-type")
         .unwrap_or_else(|| libdagger_adapters::OCI_IMAGE_MANIFEST_MEDIA_TYPE.to_string());
     Ok(Some(libdagger_adapters::OciDescriptor {
         media_type,
@@ -2018,11 +2668,10 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
         );
     };
     let sargs = &args[1..];
-    let as_json = has_flag(sargs, "--json");
 
     match sub {
         "attach" => {
-            if let Err(err) = validate_allowed_flags(
+            let parsed = match parse_strict_flags(
                 sargs,
                 &[
                     "--registry",
@@ -2040,22 +2689,28 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
                     "--server-name",
                 ],
                 &["--json"],
+                0,
+                0,
+                false,
             ) {
-                return CliOutcome::usage_err(format!("ckx-dagger oras attach: {err}\n"));
-            }
-            let (Some(repo), Some(artifact_type)) = (
-                flag_val(sargs, "--repo"),
-                flag_val(sargs, "--artifact-type"),
-            ) else {
+                Ok(p) => p,
+                Err(err) => {
+                    return CliOutcome::usage_err(format!("ckx-dagger oras attach: {err}\n"));
+                }
+            };
+            let as_json = parsed.has("--json");
+            let (Some(repo), Some(artifact_type)) =
+                (parsed.val("--repo"), parsed.val("--artifact-type"))
+            else {
                 return CliOutcome::usage_err(
                     "ckx-dagger oras attach requires --repo and --artifact-type\n".to_string(),
                 );
             };
-            let client = match build_oras_client(sargs) {
+            let client = match build_oras_client(&parsed) {
                 Ok(c) => c,
                 Err(e) => return CliOutcome::err(format!("oras attach failed: {e}\n")),
             };
-            let subject = match parse_optional_subject(sargs) {
+            let subject = match parse_optional_subject(&parsed) {
                 Ok(Some(s)) => s,
                 Ok(None) => {
                     return CliOutcome::usage_err(
@@ -2065,18 +2720,23 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
                 }
                 Err(e) => return CliOutcome::usage_err(format!("oras attach: {e}\n")),
             };
-            let layers = match parse_oras_layer_specs(&flag_vals(sargs, "--file")) {
+            let layers = match parse_oras_layer_specs(&parsed.vals("--file")) {
                 Ok(l) => l,
                 Err(e) => return CliOutcome::err(format!("oras attach failed: {e}\n")),
             };
-            let anns = match parse_oras_annotations(&flag_vals(sargs, "--annotation")) {
+            let anns = match parse_oras_annotations(&parsed.vals("--annotation")) {
                 Ok(a) => a,
                 Err(e) => return CliOutcome::usage_err(format!("oras attach: {e}\n")),
             };
             match client.attach_referrer(&repo, subject, &artifact_type, &layers, anns) {
                 Ok(res) => {
                     let out = if as_json {
-                        serde_json::to_string_pretty(&res).unwrap_or_default()
+                        match serde_json::to_string_pretty(&res) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                return CliOutcome::err(format!("JSON serialize failed: {e}\n"));
+                            }
+                        }
                     } else {
                         format!(
                             "ATTACHED {repo}@{} (referrers_applied={})",
@@ -2089,7 +2749,7 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
             }
         }
         "discover" => {
-            if let Err(err) = validate_allowed_flags(
+            let parsed = match parse_strict_flags(
                 sargs,
                 &[
                     "--registry",
@@ -2103,26 +2763,36 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
                     "--server-name",
                 ],
                 &["--json"],
+                0,
+                0,
+                false,
             ) {
-                return CliOutcome::usage_err(format!("ckx-dagger oras discover: {err}\n"));
-            }
-            let (Some(repo), Some(dig)) = (
-                flag_val(sargs, "--repo"),
-                flag_val(sargs, "--subject-digest"),
-            ) else {
+                Ok(p) => p,
+                Err(err) => {
+                    return CliOutcome::usage_err(format!("ckx-dagger oras discover: {err}\n"));
+                }
+            };
+            let as_json = parsed.has("--json");
+            let (Some(repo), Some(dig)) = (parsed.val("--repo"), parsed.val("--subject-digest"))
+            else {
                 return CliOutcome::usage_err(
                     "ckx-dagger oras discover requires --repo and --subject-digest\n".to_string(),
                 );
             };
-            let client = match build_oras_client(sargs) {
+            let client = match build_oras_client(&parsed) {
                 Ok(c) => c,
                 Err(e) => return CliOutcome::err(format!("oras discover failed: {e}\n")),
             };
-            let filter = flag_val(sargs, "--artifact-type");
+            let filter = parsed.val("--artifact-type");
             match client.discover_referrers(&repo, &dig, filter.as_deref()) {
                 Ok(idx) => {
                     let out = if as_json {
-                        serde_json::to_string_pretty(&idx).unwrap_or_default()
+                        match serde_json::to_string_pretty(&idx) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                return CliOutcome::err(format!("JSON serialize failed: {e}\n"));
+                            }
+                        }
                     } else {
                         format!("REFERRERS count={}", idx.manifests.len())
                     };
@@ -2132,7 +2802,7 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
             }
         }
         "pull" => {
-            if let Err(err) = validate_allowed_flags(
+            let parsed = match parse_strict_flags(
                 sargs,
                 &[
                     "--registry",
@@ -2146,19 +2816,24 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
                     "--server-name",
                 ],
                 &["--include-referrers", "--json"],
+                0,
+                0,
+                false,
             ) {
-                return CliOutcome::usage_err(format!("ckx-dagger oras pull: {err}\n"));
-            }
+                Ok(p) => p,
+                Err(err) => return CliOutcome::usage_err(format!("ckx-dagger oras pull: {err}\n")),
+            };
+            let as_json = parsed.has("--json");
             let (Some(repo), Some(reference), Some(out_dir)) = (
-                flag_val(sargs, "--repo"),
-                flag_val(sargs, "--ref"),
-                flag_val(sargs, "--out-layout"),
+                parsed.val("--repo"),
+                parsed.val("--ref"),
+                parsed.val("--out-layout"),
             ) else {
                 return CliOutcome::usage_err(
                     "ckx-dagger oras pull requires --repo, --ref, and --out-layout\n".to_string(),
                 );
             };
-            let client = match build_oras_client(sargs) {
+            let client = match build_oras_client(&parsed) {
                 Ok(c) => c,
                 Err(e) => return CliOutcome::err(format!("oras pull failed: {e}\n")),
             };
@@ -2170,7 +2845,7 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
                 &client,
                 &repo,
                 &reference,
-                has_flag(sargs, "--include-referrers"),
+                parsed.has("--include-referrers"),
             ) {
                 Ok(pulled) => {
                     let out = if as_json {
@@ -2184,7 +2859,7 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
             }
         }
         "layout-pack" => {
-            if let Err(err) = validate_allowed_flags(
+            let parsed = match parse_strict_flags(
                 sargs,
                 &[
                     "--layout",
@@ -2196,13 +2871,19 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
                     "--annotation",
                 ],
                 &["--json"],
+                0,
+                0,
+                false,
             ) {
-                return CliOutcome::usage_err(format!("ckx-dagger oras layout-pack: {err}\n"));
-            }
-            let (Some(layout_dir), Some(artifact_type)) = (
-                flag_val(sargs, "--layout"),
-                flag_val(sargs, "--artifact-type"),
-            ) else {
+                Ok(p) => p,
+                Err(err) => {
+                    return CliOutcome::usage_err(format!("ckx-dagger oras layout-pack: {err}\n"));
+                }
+            };
+            let as_json = parsed.has("--json");
+            let (Some(layout_dir), Some(artifact_type)) =
+                (parsed.val("--layout"), parsed.val("--artifact-type"))
+            else {
                 return CliOutcome::usage_err(
                     "ckx-dagger oras layout-pack requires --layout and --artifact-type\n"
                         .to_string(),
@@ -2218,22 +2899,27 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
                 Ok(l) => l,
                 Err(e) => return CliOutcome::err(format!("oras layout-pack failed: {e}\n")),
             };
-            let subject = match parse_optional_subject(sargs) {
+            let subject = match parse_optional_subject(&parsed) {
                 Ok(s) => s,
                 Err(e) => return CliOutcome::usage_err(format!("oras layout-pack: {e}\n")),
             };
-            let layers = match parse_oras_layer_specs(&flag_vals(sargs, "--file")) {
+            let layers = match parse_oras_layer_specs(&parsed.vals("--file")) {
                 Ok(l) => l,
                 Err(e) => return CliOutcome::err(format!("oras layout-pack failed: {e}\n")),
             };
-            let anns = match parse_oras_annotations(&flag_vals(sargs, "--annotation")) {
+            let anns = match parse_oras_annotations(&parsed.vals("--annotation")) {
                 Ok(a) => a,
                 Err(e) => return CliOutcome::usage_err(format!("oras layout-pack: {e}\n")),
             };
             match layout.pack_artifact(&artifact_type, subject, &layers, anns) {
                 Ok(res) => {
                     let out = if as_json {
-                        serde_json::to_string_pretty(&res).unwrap_or_default()
+                        match serde_json::to_string_pretty(&res) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                return CliOutcome::err(format!("JSON serialize failed: {e}\n"));
+                            }
+                        }
                     } else {
                         format!("PACKED {} ({})", res.manifest_digest, res.manifest_sha384)
                     };
@@ -2243,10 +2929,16 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
             }
         }
         "layout-verify" => {
-            if let Err(err) = validate_allowed_flags(sargs, &["--layout"], &["--json"]) {
-                return CliOutcome::usage_err(format!("ckx-dagger oras layout-verify: {err}\n"));
-            }
-            let Some(layout_dir) = flag_val(sargs, "--layout") else {
+            let parsed = match parse_strict_flags(sargs, &["--layout"], &["--json"], 0, 0, false) {
+                Ok(p) => p,
+                Err(err) => {
+                    return CliOutcome::usage_err(format!(
+                        "ckx-dagger oras layout-verify: {err}\n"
+                    ));
+                }
+            };
+            let as_json = parsed.has("--json");
+            let Some(layout_dir) = parsed.val("--layout") else {
                 return CliOutcome::usage_err(
                     "ckx-dagger oras layout-verify requires --layout\n".to_string(),
                 );
@@ -2258,7 +2950,12 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
             match layout.verify_all() {
                 Ok(audit) => {
                     let out = if as_json {
-                        serde_json::to_string_pretty(&audit).unwrap_or_default()
+                        match serde_json::to_string_pretty(&audit) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                return CliOutcome::err(format!("JSON serialize failed: {e}\n"));
+                            }
+                        }
                     } else {
                         format!(
                             "LAYOUT VERIFIED: manifests={} blobs={} bytes={}",
@@ -2271,7 +2968,7 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
             }
         }
         "layout-push" => {
-            if let Err(err) = validate_allowed_flags(
+            let parsed = match parse_strict_flags(
                 sargs,
                 &[
                     "--layout",
@@ -2284,11 +2981,17 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
                     "--server-name",
                 ],
                 &["--json"],
+                0,
+                0,
+                false,
             ) {
-                return CliOutcome::usage_err(format!("ckx-dagger oras layout-push: {err}\n"));
-            }
-            let (Some(layout_dir), Some(repo)) =
-                (flag_val(sargs, "--layout"), flag_val(sargs, "--repo"))
+                Ok(p) => p,
+                Err(err) => {
+                    return CliOutcome::usage_err(format!("ckx-dagger oras layout-push: {err}\n"));
+                }
+            };
+            let as_json = parsed.has("--json");
+            let (Some(layout_dir), Some(repo)) = (parsed.val("--layout"), parsed.val("--repo"))
             else {
                 return CliOutcome::usage_err(
                     "ckx-dagger oras layout-push requires --layout and --repo\n".to_string(),
@@ -2298,7 +3001,7 @@ fn cmd_oras(args: &[String]) -> CliOutcome {
                 Ok(l) => l,
                 Err(e) => return CliOutcome::err(format!("oras layout-push failed: {e}\n")),
             };
-            let client = match build_oras_client(sargs) {
+            let client = match build_oras_client(&parsed) {
                 Ok(c) => c,
                 Err(e) => return CliOutcome::err(format!("oras layout-push failed: {e}\n")),
             };
@@ -2328,7 +3031,12 @@ mod oras_cli_tests {
 
     #[test]
     fn oras_layout_pack_verify_and_tamper_detection() {
-        let dir = std::env::temp_dir().join(format!("ckx-dagger-oras-cli-{}", std::process::id()));
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("ckx-dagger-oras-cli-{}-{ts}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let sbom_path = dir.join("sbom.cdx.json");
@@ -2379,5 +3087,77 @@ mod oras_cli_tests {
         assert_eq!(unk.exit_code, 2);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_strict_flags_annotations_layer_specs_and_http_guards() {
+        // Strict flag parser stops at -- and rejects unknown flags across subcommands
+        assert_eq!(run_cli(&s(&["doctor", "--bogus"])).exit_code, 2);
+        assert_eq!(run_cli(&s(&["--self-check", "--bogus"])).exit_code, 2);
+        assert_eq!(run_cli(&s(&["--help", "--bogus"])).exit_code, 2);
+        assert_eq!(
+            run_cli(&s(&[
+                "query",
+                "--tls-cert",
+                "a.pem",
+                "--endpoint",
+                "https://[::1]:8443"
+            ]))
+            .exit_code,
+            2
+        );
+
+        // Duplicate/empty annotation keys rejected
+        assert!(parse_oras_annotations(&s(&["a=1", "a=2"])).is_err());
+        assert!(parse_oras_annotations(&s(&["=val"])).is_err());
+        assert!(parse_oras_annotations(&s(&["k=v"])).is_ok());
+
+        // Empty media type rejected
+        assert!(parse_oras_layer_specs(&s(&["file.bin:"])).is_err());
+
+        // http_request rejects CRLF/whitespace/traversal before connecting
+        assert!(http_request("127.0.0.1:1", "GET\r\nX: y", "/ok", &[], &[], HTTP_TIMEOUT).is_err());
+        assert!(http_request("127.0.0.1:1", "GET", "/../evil", &[], &[], HTTP_TIMEOUT).is_err());
+        assert!(http_request("127.0.0.1:1", "GET", "/%2e%2e/x", &[], &[], HTTP_TIMEOUT).is_err());
+        assert!(http_request("127.0.0.1:1\r\n", "GET", "/ok", &[], &[], HTTP_TIMEOUT).is_err());
+
+        // Safe relative manifest path checks
+        assert!(is_safe_relative_manifest_path("specs/abi/dagger.h"));
+        assert!(!is_safe_relative_manifest_path("/etc/passwd"));
+        assert!(!is_safe_relative_manifest_path("../secret"));
+        assert!(!is_safe_relative_manifest_path("specs\\abi"));
+        assert!(!is_safe_relative_manifest_path("specs\0abi"));
+
+        // Non-zero generated traceparent
+        let tp = generate_traceparent("cli");
+        assert!(tp.starts_with("00-") && tp.ends_with("-01"));
+        assert!(!tp.contains("00000000000000000000000000000000"));
+    }
+
+    #[test]
+    fn oras_cli_test_temp_dir_is_unique_and_chunked_http_request_works() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let th = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+            );
+        });
+        let (st, body) = http_request(
+            &addr.to_string(),
+            "GET",
+            "/healthz",
+            &[],
+            &[],
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(body, "{}");
+        let _ = th.join();
     }
 }

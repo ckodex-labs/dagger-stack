@@ -171,6 +171,10 @@ fn handle_mock_oci(
                 b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
         }
+    } else if method == "DELETE" {
+        blobs.lock().unwrap().remove(path);
+        let _ = stream
+            .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     } else if method == "GET" {
         if let Some(data) = blobs.lock().unwrap().get(path).cloned() {
             let resp = format!(
@@ -404,7 +408,7 @@ fn two_tier_cas_proxy_enforces_mtls_warm_reads_and_quarantines_writes() {
     assert!(stale_resp.contains("403 Forbidden"), "stale={stale_resp}");
     assert!(stale_resp.contains("SAFE_HOLD"), "stale={stale_resp}");
 
-    // 5. protected-rw invalidation blocks subsequent isolated-pr-ro read
+    // 5. protected-rw invalidation blocks subsequent isolated-pr-ro read and emits gate receipt
     let inv_req = format!(
         "POST /admin/invalidate?key=/v2/ckodex-test/cas/blobs/{digest} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
@@ -416,6 +420,10 @@ fn two_tier_cas_proxy_enforces_mtls_warm_reads_and_quarantines_writes() {
         inv_req.as_bytes(),
     );
     assert!(inv_resp.contains("200 OK"), "inv={inv_resp}");
+    assert!(
+        inv_resp.contains("X-Ckodex-Gate-Receipt-Root:"),
+        "inv missing receipt root={inv_resp}"
+    );
     let after_inv = mtls_call(
         addr,
         &certs.ca_pem,
@@ -451,7 +459,11 @@ fn cas_proxy_fails_closed_on_unregistered_blob_read() {
     let trunc_addr = listener.local_addr().unwrap();
     drop(listener);
 
-    let dir = std::env::temp_dir().join(format!("ckx-cas-eof-{}", std::process::id()));
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("ckx-cas-eof-{}-{ts}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let certs = generate_p384_spiffe_certs();
@@ -497,7 +509,11 @@ fn cas_proxy_fails_closed_on_unregistered_blob_read() {
 
 #[test]
 fn e2e_oci11_referrers_read_allowed_for_pr_and_write_quarantined() {
-    let dir = std::env::temp_dir().join(format!("ckx-cas-referrers-{}", std::process::id()));
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("ckx-cas-referrers-{}-{ts}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let certs = generate_p384_spiffe_certs();
@@ -577,4 +593,143 @@ fn e2e_oci11_referrers_read_allowed_for_pr_and_write_quarantined() {
     registry.shutdown();
     gate.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cas_proxy_delete_invalidates_and_rejects_bad_framing_and_spoofed_gate() {
+    let registry = MockOciRegistry::start();
+    let signer = Arc::new(MlDsa87Signer::generate_random().unwrap());
+    let gate = CkodexGateServer::start("127.0.0.1:0", signer, 16).unwrap();
+    let cfg = CasProxyConfig::new(registry.addr.to_string(), gate.local_addr().to_string());
+    let proxy = CkxCasProxyServer::start_loopback("127.0.0.1:0", cfg).unwrap();
+    let addr = proxy.local_addr();
+
+    let send = |raw: &str| -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(raw.as_bytes()).unwrap();
+        s.flush().unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    };
+
+    let digest = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    let rw = "spiffe://ckodex.internal/engines/protected-rw";
+    let pr = "spiffe://ckodex.internal/engines/isolated-pr-ro";
+
+    // Upload valid manifest as protected-rw
+    let put = format!(
+        "PUT /v2/repo/manifests/{digest} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Spiffe-Id: {rw}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    );
+    assert!(send(&put).starts_with("HTTP/1.1 201 Created"));
+
+    // DELETE 2xx must mark entry invalidated (never valid)
+    let del = format!(
+        "DELETE /v2/repo/manifests/{digest} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Spiffe-Id: {rw}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    assert!(send(&del).starts_with("HTTP/1.1 202 Accepted"));
+
+    let pr_get = format!(
+        "GET /v2/repo/manifests/{digest} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Spiffe-Id: {pr}\r\nConnection: close\r\n\r\n"
+    );
+    let pr_resp = send(&pr_get);
+    assert!(
+        pr_resp.starts_with("HTTP/1.1 403 Forbidden"),
+        "got={pr_resp}"
+    );
+    assert!(
+        pr_resp.contains("deleted"),
+        "expected deleted reason, got={pr_resp}"
+    );
+
+    // Encoded traversal, invalid digest, duplicate security header, duplicate CL rejected with 400
+    for bad in [
+        format!(
+            "GET /v2/repo/%2e%2e/blobs/{digest} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Spiffe-Id: {rw}\r\nConnection: close\r\n\r\n"
+        ),
+        format!(
+            "GET /v2/repo/blobs/uploads/1?digest=sha256:short HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Spiffe-Id: {rw}\r\nConnection: close\r\n\r\n"
+        ),
+        format!(
+            "POST /admin/invalidate?key=/v2/repo%2fblobs HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Spiffe-Id: {rw}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+        format!(
+            "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Spiffe-Id: {rw}\r\nX-Spiffe-Id: {pr}\r\nConnection: close\r\n\r\n"
+        ),
+        format!(
+            "POST /v2/repo/blobs/uploads/ HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Spiffe-Id: {rw}\r\nContent-Length: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+    ] {
+        let resp = send(&bad);
+        assert!(
+            resp.starts_with("HTTP/1.1 400 Bad Request"),
+            "expected 400 for {bad:?}, got={resp}"
+        );
+    }
+
+    proxy.shutdown();
+    gate.shutdown();
+
+    // Fake gate returning "HTTP/1.1 500 error 200" must fail closed with 503
+    let fake_gate = TcpListener::bind("127.0.0.1:0").unwrap();
+    let fake_gate_addr = fake_gate.local_addr().unwrap();
+    let gt = thread::spawn(move || {
+        if let Ok((mut s, _)) = fake_gate.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let body = r#"{"allowed":true,"poisoning_attempt":false,"mode":"read-write","denial_reasons":[],"merkle_root_sha384":"aa"}"#;
+            let resp = format!(
+                "HTTP/1.1 500 error 200\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let bad_gate_cfg = CasProxyConfig::new(registry.addr.to_string(), fake_gate_addr.to_string());
+    let proxy2 = CkxCasProxyServer::start_loopback("127.0.0.1:0", bad_gate_cfg).unwrap();
+    let mut s = TcpStream::connect(proxy2.local_addr()).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let inv = format!(
+        "POST /admin/invalidate?key=/v2/repo/manifests/{digest} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Spiffe-Id: {rw}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(inv.as_bytes()).unwrap();
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    assert!(
+        out.starts_with("HTTP/1.1 503 Service Unavailable"),
+        "got={out}"
+    );
+    proxy2.shutdown();
+    let _ = gt.join();
+
+    // Fake upstream returning duplicate Content-Length must fail closed with 502
+    let fake_up = TcpListener::bind("127.0.0.1:0").unwrap();
+    let fake_up_addr = fake_up.local_addr().unwrap();
+    let ut = thread::spawn(move || {
+        if let Ok((mut s, _)) = fake_up.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+        }
+    });
+    let signer2 = Arc::new(MlDsa87Signer::generate_random().unwrap());
+    let gate2 = CkodexGateServer::start("127.0.0.1:0", signer2, 16).unwrap();
+    let bad_up_cfg = CasProxyConfig::new(fake_up_addr.to_string(), gate2.local_addr().to_string());
+    let proxy3 = CkxCasProxyServer::start_loopback("127.0.0.1:0", bad_up_cfg).unwrap();
+    let mut s3 = TcpStream::connect(proxy3.local_addr()).unwrap();
+    s3.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let put3 = format!(
+        "PUT /v2/repo/manifests/{digest} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Spiffe-Id: {rw}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    );
+    s3.write_all(put3.as_bytes()).unwrap();
+    let mut out3 = String::new();
+    let _ = s3.read_to_string(&mut out3);
+    assert!(out3.starts_with("HTTP/1.1 502 Bad Gateway"), "got={out3}");
+    proxy3.shutdown();
+    gate2.shutdown();
+    let _ = ut.join();
+
+    registry.shutdown();
 }

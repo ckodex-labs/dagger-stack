@@ -67,7 +67,28 @@ spec:
       ckodex.io/pool: untrusted-sandbox
   policyTypes:
     - Egress
-  egress: []
+  egress:
+    # Restrict untrusted sandbox strictly to internal OTLP collector telemetry
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              ckodex.io/enclave-infra: "true"
+      ports:
+        - protocol: TCP
+          port: 4318
+    # Internal cluster DNS for OTLP collector hostname resolution
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

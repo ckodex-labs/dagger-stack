@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use libdagger_adapters::oras::{
     CYCLONEDX_ARTIFACT_TYPE, MLDSA87_RECEIPT_ARTIFACT_TYPE, OCI_IMAGE_MANIFEST_MEDIA_TYPE,
@@ -13,8 +12,9 @@ use libdagger_adapters::{MlDsa87Signer, OFFLINE_BUNDLE_CONTEXT, SignedOfflineBun
 use serde_json::{Value, json};
 
 use crate::{
-    cnsa2_audit, dmz_stage, fips_audit, formal, json_check, manifests, oscal, publish_audit,
-    sbom_audit, schema, sha256_hex, sha384_hex, slsa, zero_debt,
+    cnsa2_audit, dmz_stage, fips_audit, formal, git_commit_and_clean, json_check, manifests, oscal,
+    parse_sha384sums, publish_audit, rel_posix, sbom_audit, schema, sha256_hex, sha384_hex, slsa,
+    walk_files, zero_debt,
 };
 
 const REQUIRED_GATES: &[&str] = &[
@@ -59,26 +59,6 @@ const EVIDENCE_FILES: &[&str] = &[
     "third_party/aws-lc-fips/MANIFEST.json",
     "deploy/image-digests.lock.json",
 ];
-
-fn git_commit_and_clean(root: &Path) -> (String, bool) {
-    let commit = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .unwrap_or_else(|| "0".repeat(40));
-    let clean = Command::new("git")
-        .args(["status", "--short"])
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim().is_empty());
-    (commit, clean)
-}
 
 fn run_gates(root: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut gates = BTreeMap::new();
@@ -156,7 +136,7 @@ pub fn build_bundle(root: &Path, out_dir: &Path) -> Result<(), String> {
     // Emit CycloneDX 1.7 + CBOM and OSCAL 1.2.3 assessment-results via offline sbom-tools
     let cdx_rel = GENERATED_SBOM_FILES[0];
     let ar_rel = GENERATED_SBOM_FILES[1];
-    let cdx_doc = sbom_audit::build_platform_cyclonedx_1_7(root);
+    let cdx_doc = sbom_audit::build_platform_cyclonedx_1_7(root)?;
     let cdx_bytes =
         serde_json::to_vec_pretty(&cdx_doc).map_err(|e| format!("serialize {cdx_rel}: {e}"))?;
     let cdx_dst = out_dir.join(cdx_rel);
@@ -185,7 +165,7 @@ pub fn build_bundle(root: &Path, out_dir: &Path) -> Result<(), String> {
         .collect();
     let bundle_root_sha384 = compute_bundle_root(&root_refs);
 
-    let (git_commit, git_tree_clean) = git_commit_and_clean(root);
+    let (git_commit, git_tree_clean) = git_commit_and_clean(root)?;
     let manifest = json!({
         "schema": "ckodex.scrutiny.evidence-bundle.v1",
         "oscal_version": "1.2.3",
@@ -384,8 +364,11 @@ pub fn verify_bundle(bundle_dir: &Path) -> Result<(), String> {
         return Err("unexpected evidence-manifest.json schema".to_string());
     }
     let git_commit = manifest["git_commit"].as_str().unwrap_or("");
-    if git_commit.len() != 40 || !git_commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("evidence-manifest.json missing valid 40-hex git_commit".to_string());
+    if git_commit.len() != 40
+        || !git_commit.bytes().all(|b| b.is_ascii_hexdigit())
+        || git_commit.bytes().all(|b| b == b'0')
+    {
+        return Err("evidence-manifest.json missing valid non-zero 40-hex git_commit".to_string());
     }
     let gates = manifest["gates"]
         .as_object()
@@ -465,17 +448,7 @@ pub fn verify_bundle(bundle_dir: &Path) -> Result<(), String> {
     expected_sums.insert("trusted-root.json".to_string(), sha384_hex(&root_bytes));
     let sums_raw = fs::read_to_string(bundle_dir.join("SHA384SUMS"))
         .map_err(|e| format!("read SHA384SUMS: {e}"))?;
-    let mut seen_sums: BTreeMap<String, String> = BTreeMap::new();
-    for line in sums_raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Some((digest, rel)) = trimmed.split_once("  ") else {
-            return Err(format!("malformed SHA384SUMS line: '{trimmed}'"));
-        };
-        seen_sums.insert(rel.to_string(), digest.to_string());
-    }
+    let seen_sums = parse_sha384sums(&sums_raw)?;
     let oci_dir = bundle_dir.join("oci-layout");
     let oci_store = OciLayoutStore::open(&oci_dir)
         .map_err(|e| format!("open bundle OCI layout '{}': {e}", oci_dir.display()))?;
@@ -503,6 +476,25 @@ pub fn verify_bundle(bundle_dir: &Path) -> Result<(), String> {
     if seen_sums != expected_sums {
         return Err("SHA384SUMS mismatch against verified bundle contents".to_string());
     }
+    let mut disk_files = Vec::new();
+    walk_files(bundle_dir, &["oci-layout"], &mut disk_files)?;
+    let mut expected_disk: BTreeSet<String> = expected_sums
+        .keys()
+        .filter(|k| !k.starts_with("oci-layout/"))
+        .cloned()
+        .collect();
+    expected_disk.insert("SHA384SUMS".to_string());
+    let actual_disk: BTreeSet<String> = disk_files
+        .iter()
+        .map(|p| rel_posix(bundle_dir, p))
+        .collect();
+    if actual_disk != expected_disk {
+        let extra: Vec<&String> = actual_disk.difference(&expected_disk).collect();
+        let missing: Vec<&String> = expected_disk.difference(&actual_disk).collect();
+        return Err(format!(
+            "evidence bundle directory contents mismatch: extra={extra:?}, missing={missing:?}"
+        ));
+    }
 
     println!(
         "EVIDENCE BUNDLE VERIFIED: files={}, gates={}, root_sha384={}",
@@ -521,8 +513,7 @@ mod tests {
     #[test]
     fn evidence_bundle_verifies_and_rejects_single_byte_tamper() {
         let root = default_repo_root();
-        let out_dir =
-            std::env::temp_dir().join(format!("ckx-evidence-bundle-test-{}", std::process::id()));
+        let out_dir = crate::unique_temp_dir("ckx-evidence-bundle-test");
         let _ = fs::remove_dir_all(&out_dir);
 
         build_bundle(&root, &out_dir).unwrap();

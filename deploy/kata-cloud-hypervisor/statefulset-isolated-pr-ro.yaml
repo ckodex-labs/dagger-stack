@@ -21,6 +21,8 @@ spec:
     spec:
       runtimeClassName: kata-clh
       serviceAccountName: dagger-engine-pr
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -33,7 +35,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: dagger-engine
-          image: registry.internal.corp/dagger/engine-fips:v1.0.0-beta.32@sha256:ac2122a679df84de06ab841a92a4255580e6b1262538a8b684b3087b4c483ee3
+          image: registry.internal.corp/dagger/engine-fips:v1.0.0@sha256:ac2122a679df84de06ab841a92a4255580e6b1262538a8b684b3087b4c483ee3
           args:
             - "--addr"
             - "tls://0.0.0.0:1234"
@@ -73,9 +75,16 @@ spec:
             requests:
               cpu: "1"
               memory: "2Gi"
+              ephemeral-storage: "1Gi"
             limits:
               cpu: "4"
               memory: "8Gi"
+              ephemeral-storage: "4Gi"
+          startupProbe:
+            tcpSocket:
+              port: tls-grpc
+            periodSeconds: 5
+            failureThreshold: 24
           readinessProbe:
             tcpSocket:
               port: tls-grpc

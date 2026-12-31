@@ -1,12 +1,12 @@
 # Swift 6 Dagger 1.0 SDK (`sdks/swift`)
 
-Zone `Z3` zero-cryptography Swift 6 binding consuming the universal Zone `Z2` C11 ABI (`LIBDAGGER_1.1`, `0x00010100`, 32 exports) over both Rust (`liblibdagger_ffi`) and Zig (`libdagger_zig`) shared libraries.
+Zone `Z3` zero-cryptography Swift 6 binding consuming the universal Zone `Z2` C11 ABI (`LIBDAGGER_1.2`, `0x00010200`, 34 exports) over both Rust (`liblibdagger_ffi`) and Zig (`libdagger_zig`) shared libraries.
 
 ## Key Modules
 
 - `Sources/CDaggerABI/` — C11 modulemap and frozen `dagger.h` shim.
 - `Sources/DaggerClient/DaggerClient.swift` — `DaggerLibrary`, `DaggerClient`, `QueryBuilder`, `CancelToken`, `SecretHandle`, and `DaggerScope` (`I1`–`I12`).
-- `Sources/DaggerClient/Schema.swift` — AOT-generated Dagger `v1.0.0-beta.32` GraphQL schema (`94/94` objects, `28/28` enums, `5/5` inputs, `931/931` fields).
+- `Sources/DaggerClient/Schema.swift` — AOT-generated Dagger `v1.0.0` GraphQL schema (`101/101` objects, `29/29` enums, `5/5` inputs, `982/982` fields).
 - `Sources/DaggerClient/Resilience.swift` — `Sendable` `RetryPolicy`, lock-guarded `CircuitBreaker`, `isRetryableStatus(_:)` (retries only `DAGGER_ERR_IO = 12`), and `executeGraphQLResilient(...)`.
 
 ## Memory Safety & Guarantees

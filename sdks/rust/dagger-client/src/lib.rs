@@ -15,6 +15,7 @@ use std::fmt;
 use std::os::raw::{c_char, c_int, c_void};
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use libdagger_ffi::{
@@ -23,10 +24,11 @@ use libdagger_ffi::{
     DaggerSecretOptions, DaggerStatus, DaggerVerifyOptions, dagger_abi_version, dagger_bytes_free,
     dagger_cancel_token_cancel, dagger_cancel_token_free, dagger_cancel_token_new,
     dagger_client_close, dagger_client_drain_events, dagger_client_open, dagger_client_poll_fd,
-    dagger_client_set_secret, dagger_error_free, dagger_error_message, dagger_eval_async,
-    dagger_execute_graphql, dagger_fips_status, dagger_handle_release, dagger_init,
-    dagger_query_builder_arg_str, dagger_query_builder_build, dagger_query_builder_free,
-    dagger_query_builder_new, dagger_query_builder_select, dagger_verify_artifact,
+    dagger_client_set_secret, dagger_client_wait_handle, dagger_error_free, dagger_error_message,
+    dagger_eval_async, dagger_eval_submit, dagger_execute_graphql, dagger_fips_status,
+    dagger_handle_release, dagger_init, dagger_query_builder_arg_str, dagger_query_builder_build,
+    dagger_query_builder_free, dagger_query_builder_new, dagger_query_builder_select,
+    dagger_verify_artifact,
 };
 
 /// Active cryptographic profile matching `dagger_crypto_profile_t` in `specs/abi/dagger.h`.
@@ -126,7 +128,7 @@ impl DaggerRuntime {
         };
         let mut err: *mut DaggerError = ptr::null_mut();
         // SAFETY: `opts` and `err` satisfy `specs/abi/dagger.h` contracts.
-        let rc = unsafe { dagger_init(&opts, &mut err) };
+        let rc = unsafe { dagger_init(&raw const opts, &raw mut err) };
         check_status(rc, err)
     }
 
@@ -139,7 +141,7 @@ impl DaggerRuntime {
         };
         let mut err: *mut DaggerError = ptr::null_mut();
         // SAFETY: `raw` and `err` are valid stack pointers.
-        let rc = unsafe { dagger_fips_status(&mut raw, &mut err) };
+        let rc = unsafe { dagger_fips_status(&raw mut raw, &raw mut err) };
         check_status(rc, err)?;
         let module_name = if raw.module_name.is_null() {
             String::new()
@@ -179,7 +181,7 @@ impl OwnedBytes {
     }
 
     fn as_mut_ptr(&mut self) -> *mut DaggerBytes {
-        &mut self.0
+        &raw mut self.0
     }
 
     fn into_string_lossy(self) -> String {
@@ -196,7 +198,7 @@ impl Drop for OwnedBytes {
     fn drop(&mut self) {
         if !self.0.data.is_null() {
             // SAFETY: `self.0` was allocated by `libdagger-ffi`.
-            unsafe { dagger_bytes_free(&mut self.0) };
+            unsafe { dagger_bytes_free(&raw mut self.0) };
         }
     }
 }
@@ -234,8 +236,14 @@ impl CancelToken {
         let mut raw: *mut DaggerCancelToken = ptr::null_mut();
         let mut err: *mut DaggerError = ptr::null_mut();
         // SAFETY: `raw` and `err` are valid stack pointers.
-        let rc = unsafe { dagger_cancel_token_new(&mut raw, &mut err) };
+        let rc = unsafe { dagger_cancel_token_new(&raw mut raw, &raw mut err) };
         check_status(rc, err)?;
+        if raw.is_null() {
+            return Err(SdkError {
+                code: DaggerStatus::ErrInternal as i32,
+                message: "dagger_cancel_token_new returned null handle on success".to_string(),
+            });
+        }
         Ok(Self {
             raw,
             cancelled: AtomicBool::new(false),
@@ -275,8 +283,14 @@ impl QueryBuilder {
         let mut raw: *mut DaggerQueryBuilder = ptr::null_mut();
         let mut err: *mut DaggerError = ptr::null_mut();
         // SAFETY: `raw` and `err` are valid stack pointers.
-        let rc = unsafe { dagger_query_builder_new(&mut raw, &mut err) };
+        let rc = unsafe { dagger_query_builder_new(&raw mut raw, &raw mut err) };
         check_status(rc, err)?;
+        if raw.is_null() {
+            return Err(SdkError {
+                code: DaggerStatus::ErrInternal as i32,
+                message: "dagger_query_builder_new returned null handle on success".to_string(),
+            });
+        }
         Ok(Self { raw })
     }
 
@@ -284,7 +298,7 @@ impl QueryBuilder {
         let c_field = to_cstring(field, "field")?;
         let mut err: *mut DaggerError = ptr::null_mut();
         // SAFETY: `self.raw` and `c_field` are valid pointers.
-        let rc = unsafe { dagger_query_builder_select(self.raw, c_field.as_ptr(), &mut err) };
+        let rc = unsafe { dagger_query_builder_select(self.raw, c_field.as_ptr(), &raw mut err) };
         check_status(rc, err)?;
         Ok(self)
     }
@@ -295,7 +309,7 @@ impl QueryBuilder {
         let mut err: *mut DaggerError = ptr::null_mut();
         // SAFETY: `self.raw`, `c_name`, and `c_val` are valid pointers.
         let rc = unsafe {
-            dagger_query_builder_arg_str(self.raw, c_name.as_ptr(), c_val.as_ptr(), &mut err)
+            dagger_query_builder_arg_str(self.raw, c_name.as_ptr(), c_val.as_ptr(), &raw mut err)
         };
         check_status(rc, err)?;
         Ok(self)
@@ -329,7 +343,7 @@ impl QueryBuilder {
         let mut out = OwnedBytes::new();
         let mut err: *mut DaggerError = ptr::null_mut();
         // SAFETY: `self.raw`, `out`, and `err` are valid pointers.
-        let rc = unsafe { dagger_query_builder_build(self.raw, out.as_mut_ptr(), &mut err) };
+        let rc = unsafe { dagger_query_builder_build(self.raw, out.as_mut_ptr(), &raw mut err) };
         check_status(rc, err)?;
         Ok(out.into_string_lossy())
     }
@@ -363,37 +377,120 @@ pub struct DaggerClient {
 unsafe impl Send for DaggerClient {}
 unsafe impl Sync for DaggerClient {}
 
-struct AsyncCallbackState {
+/// Detailed result returned by [`DaggerClient::eval_async_detailed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsyncEvalResult {
+    pub status: i32,
+    pub payload: Option<String>,
+    pub logs: Vec<String>,
+}
+
+struct EventBufGuard(Vec<DaggerEvent>);
+
+impl Drop for EventBufGuard {
+    fn drop(&mut self) {
+        for ev in &mut self.0 {
+            if !ev.payload.data.is_null() {
+                // SAFETY: Any non-null payload remaining in `self.0` was populated by
+                // `dagger_client_drain_events` and has not yet been moved into `OwnedBytes`.
+                unsafe { dagger_bytes_free(&raw mut ev.payload) };
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct AsyncCallbackInner {
     completed_status: Option<i32>,
+    payload: Option<String>,
+    error_message: Option<String>,
     logs: Vec<String>,
+    callback_panicked: bool,
+}
+
+#[derive(Default)]
+struct AsyncCallbackState {
+    inner: Mutex<AsyncCallbackInner>,
+}
+
+impl AsyncCallbackState {
+    fn lock_unpoisoned(&self) -> std::sync::MutexGuard<'_, AsyncCallbackInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn mark_panicked(&self) {
+        self.lock_unpoisoned().callback_panicked = true;
+    }
 }
 
 extern "C" fn on_async_complete(
     userdata: *mut c_void,
     status: c_int,
-    _result: DaggerBytes,
-    _err: *mut DaggerError,
+    result: DaggerBytes,
+    err: *mut DaggerError,
 ) {
-    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-        if userdata.is_null() {
-            return;
+    if userdata.is_null() {
+        return;
+    }
+    // SAFETY: `userdata` points to a live `AsyncCallbackState` during `dagger_eval_async`.
+    let state = unsafe { &*userdata.cast::<AsyncCallbackState>() };
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+        let payload = if result.data.is_null() || result.len == 0 {
+            None
+        } else {
+            // SAFETY: `result` borrows `result.len` bytes for the duration of the callback.
+            let bytes = unsafe { std::slice::from_raw_parts(result.data, result.len) };
+            Some(String::from_utf8_lossy(bytes).into_owned())
+        };
+        let error_message = if err.is_null() {
+            None
+        } else {
+            // SAFETY: `err` is borrowed for the duration of the callback invocation.
+            let cptr = unsafe { dagger_error_message(err) };
+            if cptr.is_null() {
+                None
+            } else {
+                // SAFETY: `cptr` points to a NUL-terminated error message owned by `err`.
+                Some(
+                    unsafe { CStr::from_ptr(cptr) }
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            }
+        };
+        let mut inner = state.lock_unpoisoned();
+        inner.completed_status = Some(status);
+        if payload.is_some() {
+            inner.payload = payload;
         }
-        // SAFETY: `userdata` points to `AsyncCallbackState` during `dagger_eval_async`.
-        let state = unsafe { &mut *(userdata as *mut AsyncCallbackState) };
-        state.completed_status = Some(status);
+        if error_message.is_some() {
+            inner.error_message = error_message;
+        }
     }));
+    if outcome.is_err() {
+        state.mark_panicked();
+    }
 }
 
 extern "C" fn on_async_log(userdata: *mut c_void, line: *const u8, line_len: usize) {
-    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-        if userdata.is_null() || line.is_null() || line_len == 0 {
-            return;
-        }
-        // SAFETY: `userdata` points to `AsyncCallbackState` and `line` has `line_len` bytes.
-        let state = unsafe { &mut *(userdata as *mut AsyncCallbackState) };
+    if userdata.is_null() || line.is_null() || line_len == 0 {
+        return;
+    }
+    // SAFETY: `userdata` points to a live `AsyncCallbackState` during `dagger_eval_async`.
+    let state = unsafe { &*userdata.cast::<AsyncCallbackState>() };
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `line` is valid for `line_len` bytes during the callback invocation.
         let bytes = unsafe { std::slice::from_raw_parts(line, line_len) };
-        state.logs.push(String::from_utf8_lossy(bytes).into_owned());
+        state
+            .lock_unpoisoned()
+            .logs
+            .push(String::from_utf8_lossy(bytes).into_owned());
     }));
+    if outcome.is_err() {
+        state.mark_panicked();
+    }
 }
 
 impl DaggerClient {
@@ -434,8 +531,14 @@ impl DaggerClient {
         let mut raw: *mut FfiClient = ptr::null_mut();
         let mut err: *mut DaggerError = ptr::null_mut();
         // SAFETY: `ffi_opts`, `raw`, and `err` satisfy `specs/abi/dagger.h`.
-        let rc = unsafe { dagger_client_open(&ffi_opts, &mut raw, &mut err) };
+        let rc = unsafe { dagger_client_open(&raw const ffi_opts, &raw mut raw, &raw mut err) };
         check_status(rc, err)?;
+        if raw.is_null() {
+            return Err(SdkError {
+                code: DaggerStatus::ErrInternal as i32,
+                message: "dagger_client_open returned null client on success".to_string(),
+            });
+        }
         Ok(Self { raw })
     }
 
@@ -455,6 +558,38 @@ impl DaggerClient {
     pub fn poll_fd(&self) -> i32 {
         // SAFETY: `self.raw` is valid for the lifetime of `&self`.
         unsafe { dagger_client_poll_fd(self.raw) }
+    }
+
+    /// Returns a native waitable manual-reset Win32 Event `HANDLE` on Windows
+    /// (signaled whenever the pending event queue is non-empty), or `0` on POSIX.
+    #[must_use]
+    pub fn wait_handle(&self) -> usize {
+        // SAFETY: `self.raw` is valid for the lifetime of `&self`.
+        unsafe { dagger_client_wait_handle(self.raw) as usize }
+    }
+
+    /// Submits a GraphQL query asynchronously without blocking.
+    ///
+    /// Returns a monotonic `request_id` immediately; both success and failure
+    /// outcomes are delivered to [`Self::drain_events`] and wake
+    /// [`Self::poll_fd`] (POSIX) / [`Self::wait_handle`] (Windows).
+    pub fn eval_submit(&self, query: &str, cancel: Option<&CancelToken>) -> Result<u64, SdkError> {
+        let mut request_id = 0u64;
+        let mut err: *mut DaggerError = ptr::null_mut();
+        let tok_ptr = cancel.map_or(ptr::null(), |t| t.raw.cast_const());
+        // SAFETY: `self.raw`, query buffer, and output pointers are valid.
+        let rc = unsafe {
+            dagger_eval_submit(
+                self.raw,
+                query.as_ptr().cast::<c_char>(),
+                query.len(),
+                tok_ptr,
+                &raw mut request_id,
+                &raw mut err,
+            )
+        };
+        check_status(rc, err)?;
+        Ok(request_id)
     }
 
     pub fn set_secret(
@@ -480,8 +615,22 @@ impl DaggerClient {
         let mut handle: *mut DaggerHandle = ptr::null_mut();
         let mut err: *mut DaggerError = ptr::null_mut();
         // SAFETY: `self.raw`, `sopts`, `handle`, and `err` satisfy `specs/abi/dagger.h`.
-        let rc = unsafe { dagger_client_set_secret(self.raw, &sopts, &mut handle, &mut err) };
-        check_status(rc, err)?;
+        let rc = unsafe {
+            dagger_client_set_secret(self.raw, &raw const sopts, &raw mut handle, &raw mut err)
+        };
+        if let Err(sdk_err) = check_status(rc, err) {
+            if !handle.is_null() {
+                // SAFETY: Defensively release any handle populated alongside an error status.
+                unsafe { dagger_handle_release(handle) };
+            }
+            return Err(sdk_err);
+        }
+        if handle.is_null() {
+            return Err(SdkError {
+                code: DaggerStatus::ErrInternal as i32,
+                message: "dagger_client_set_secret returned null handle on success".to_string(),
+            });
+        }
         Ok(SecretHandle { raw: handle })
     }
 
@@ -492,16 +641,16 @@ impl DaggerClient {
     ) -> Result<String, SdkError> {
         let mut out = OwnedBytes::new();
         let mut err: *mut DaggerError = ptr::null_mut();
-        let tok_ptr = cancel.map_or(ptr::null(), |t| t.raw as *const DaggerCancelToken);
+        let tok_ptr = cancel.map_or(ptr::null(), |t| t.raw.cast_const());
         // SAFETY: `self.raw`, query buffer, and output pointers are valid.
         let rc = unsafe {
             dagger_execute_graphql(
                 self.raw,
-                query.as_ptr() as *const c_char,
+                query.as_ptr().cast::<c_char>(),
                 query.len(),
                 tok_ptr,
                 out.as_mut_ptr(),
-                &mut err,
+                &raw mut err,
             )
         };
         check_status(rc, err)?;
@@ -513,50 +662,93 @@ impl DaggerClient {
         query: &str,
         cancel: Option<&CancelToken>,
     ) -> Result<(i32, Vec<String>), SdkError> {
-        let mut state = AsyncCallbackState {
-            completed_status: None,
-            logs: Vec::new(),
-        };
+        let res = self.eval_async_detailed(query, cancel)?;
+        Ok((res.status, res.logs))
+    }
+
+    pub fn eval_async_detailed(
+        &self,
+        query: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Result<AsyncEvalResult, SdkError> {
+        let state = AsyncCallbackState::default();
         let mut err: *mut DaggerError = ptr::null_mut();
-        let tok_ptr = cancel.map_or(ptr::null(), |t| t.raw as *const DaggerCancelToken);
+        let tok_ptr = cancel.map_or(ptr::null(), |t| t.raw.cast_const());
         // SAFETY: `self.raw`, query buffer, and `state` remain valid for the synchronous call.
         let rc = unsafe {
             dagger_eval_async(
                 self.raw,
-                query.as_ptr() as *const c_char,
+                query.as_ptr().cast::<c_char>(),
                 query.len(),
                 tok_ptr,
                 Some(on_async_complete),
                 Some(on_async_log),
-                (&mut state as *mut AsyncCallbackState).cast::<c_void>(),
-                &mut err,
+                ptr::from_ref(&state).cast_mut().cast::<c_void>(),
+                &raw mut err,
             )
         };
         check_status(rc, err)?;
-        Ok((state.completed_status.unwrap_or(rc), state.logs))
+        let mut inner = state.lock_unpoisoned();
+        if inner.callback_panicked {
+            return Err(SdkError {
+                code: DaggerStatus::ErrInternal as i32,
+                message: "async callback panicked".to_string(),
+            });
+        }
+        let status = inner.completed_status.unwrap_or(rc);
+        if status != DaggerStatus::Ok as i32 {
+            return Err(SdkError {
+                code: status,
+                message: inner
+                    .error_message
+                    .take()
+                    .unwrap_or_else(|| format!("status {status}")),
+            });
+        }
+        Ok(AsyncEvalResult {
+            status,
+            payload: inner.payload.take(),
+            logs: std::mem::take(&mut inner.logs),
+        })
     }
 
     pub fn drain_events(&self, max_events: usize) -> Result<Vec<ClientEvent>, SdkError> {
-        let mut buf: Vec<DaggerEvent> = (0..max_events)
-            .map(|_| DaggerEvent {
-                request_id: 0,
-                status: 0,
-                payload: DaggerBytes {
-                    data: ptr::null(),
-                    len: 0,
-                },
-            })
-            .collect();
+        let mut buf = EventBufGuard(
+            (0..max_events)
+                .map(|_| DaggerEvent {
+                    request_id: 0,
+                    status: 0,
+                    payload: DaggerBytes {
+                        data: ptr::null(),
+                        len: 0,
+                    },
+                })
+                .collect(),
+        );
         let mut count = 0usize;
         let mut err: *mut DaggerError = ptr::null_mut();
-        // SAFETY: `buf` has capacity for `max_events` events.
+        // SAFETY: `buf.0` has capacity for `max_events` events.
         let rc = unsafe {
-            dagger_client_drain_events(self.raw, buf.as_mut_ptr(), max_events, &mut count, &mut err)
+            dagger_client_drain_events(
+                self.raw,
+                buf.0.as_mut_ptr(),
+                max_events,
+                &raw mut count,
+                &raw mut err,
+            )
         };
         check_status(rc, err)?;
+        if count > buf.0.len() {
+            return Err(SdkError {
+                code: DaggerStatus::ErrInternal as i32,
+                message: format!(
+                    "dagger_client_drain_events returned count {count} exceeding max_events {max_events}"
+                ),
+            });
+        }
 
         let mut out = Vec::with_capacity(count);
-        for ev in buf.iter_mut().take(count) {
+        for ev in buf.0.iter_mut().take(count) {
             let owned = OwnedBytes(DaggerBytes {
                 data: ev.payload.data,
                 len: ev.payload.len,
@@ -593,7 +785,7 @@ impl DaggerClient {
         };
         let mut err: *mut DaggerError = ptr::null_mut();
         // SAFETY: `self.raw`, `vopts`, and `err` satisfy `specs/abi/dagger.h`.
-        let rc = unsafe { dagger_verify_artifact(self.raw, &vopts, &mut err) };
+        let rc = unsafe { dagger_verify_artifact(self.raw, &raw const vopts, &raw mut err) };
         check_status(rc, err)
     }
 }
@@ -605,5 +797,60 @@ impl Drop for DaggerClient {
             unsafe { dagger_client_close(self.raw) };
             self.raw = ptr::null_mut();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_buf_guard_frees_untransferred_payloads_on_partial_error() {
+        let raw_slice: Box<[u8]> = vec![b'x', b'y', 0u8].into_boxed_slice();
+        let buf = Box::into_raw(raw_slice).cast::<u8>().cast_const();
+        let guard = EventBufGuard(vec![
+            DaggerEvent {
+                request_id: 1,
+                status: 0,
+                payload: DaggerBytes { data: buf, len: 2 },
+            },
+            DaggerEvent {
+                request_id: 2,
+                status: 0,
+                payload: DaggerBytes {
+                    data: ptr::null(),
+                    len: 0,
+                },
+            },
+        ]);
+        // Simulates partial drain where ownership was not transferred before error return.
+        assert!(!guard.0[0].payload.data.is_null());
+        drop(guard);
+    }
+
+    #[test]
+    fn async_callback_state_captures_payload_and_logs() {
+        let state = AsyncCallbackState::default();
+        let payload = b"{\"data\":{\"version\":\"v1.0.0\"}}";
+        let log = b"step-1";
+        let ud = ptr::from_ref(&state).cast_mut().cast::<c_void>();
+        on_async_log(ud, log.as_ptr(), log.len());
+        on_async_complete(
+            ud,
+            DaggerStatus::Ok as c_int,
+            DaggerBytes {
+                data: payload.as_ptr(),
+                len: payload.len(),
+            },
+            ptr::null_mut(),
+        );
+        let inner = state.lock_unpoisoned();
+        assert_eq!(inner.completed_status, Some(DaggerStatus::Ok as i32));
+        assert_eq!(
+            inner.payload.as_deref(),
+            Some("{\"data\":{\"version\":\"v1.0.0\"}}")
+        );
+        assert_eq!(inner.logs, vec!["step-1".to_string()]);
+        assert!(!inner.callback_panicked);
     }
 }

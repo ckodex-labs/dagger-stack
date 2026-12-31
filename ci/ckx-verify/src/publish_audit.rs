@@ -15,27 +15,9 @@ use libdagger_adapters::receipt::{
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::{now_unix_s, rel_posix, sha256_hex, sha384_hex, walk_files};
-
-const SKIP_DIRS: &[&str] = &[
-    "target",
-    "target-cabi",
-    "target-cabi-fips",
-    "target-wasm",
-    ".win-target",
-    ".build",
-    ".lake",
-    "bin",
-    "obj",
-    ".zig-cache",
-    "zig-out",
-    "zig-out-fips",
-    ".git",
-    ".cache",
-    "artifacts",
-    "node_modules",
-    "__pycache__",
-];
+use crate::{
+    SKIP_DIRS, format_rfc3339_utc, now_unix_s, rel_posix, sha256_hex, sha384_hex, walk_files,
+};
 
 const REQUIRED_CODEOWNERS_PATHS: &[&str] = &[
     "/specs/",
@@ -83,7 +65,40 @@ const REQUIRED_MATRIX_MARKERS: &[&str] = &[
     "DER-2026-01",
     "POAM-2026-02",
     "POAM-2026-03",
+    "POAM-2026-04",
 ];
+
+fn load_open_poam_items(root: &Path) -> Result<Vec<String>, String> {
+    let poam_path = root.join("compliance/assessment/ckodex-poam-oscal.json");
+    let raw = fs::read_to_string(&poam_path)
+        .map_err(|e| format!("read '{}': {e}", poam_path.display()))?;
+    let val: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("parse '{}': {e}", poam_path.display()))?;
+    let risks = val
+        .pointer("/plan-of-action-and-milestones/risks")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "ckodex-poam-oscal.json missing risks array".to_string())?;
+    let mut items = Vec::new();
+    for risk in risks {
+        if risk["status"].as_str() != Some("open") {
+            continue;
+        }
+        let title = risk["title"].as_str().unwrap_or("");
+        let id = if title.contains("DER-2026-01") {
+            "DER-2026-01".to_string()
+        } else if let Some(tok) = title.split([':', ' ']).next()
+            && !tok.is_empty()
+        {
+            tok.to_string()
+        } else {
+            continue;
+        };
+        if !items.contains(&id) {
+            items.push(id);
+        }
+    }
+    Ok(items)
+}
 
 fn load_promoted_digests(root: &Path) -> Result<BTreeSet<String>, String> {
     let raw = fs::read_to_string(root.join("deploy/image-digests.lock.json"))
@@ -311,13 +326,15 @@ fn check_no_workstation_leaks(root: &Path) -> Result<usize, String> {
         {
             continue;
         }
+        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if !scan_exts.contains(&ext) {
+        let is_extensionless_tracked = fname == "Makefile"
+            || fname.starts_with("Dockerfile")
+            || matches!(fname, "CODEOWNERS" | "LICENSE" | "NOTICE");
+        if !is_extensionless_tracked && !scan_exts.contains(&ext) {
             continue;
         }
-        let Ok(txt) = fs::read_to_string(&p) else {
-            continue;
-        };
+        let txt = fs::read_to_string(&p).map_err(|e| format!("read '{rel}': {e}"))?;
         scanned += 1;
         for (idx, line) in txt.lines().enumerate() {
             let low = line.to_ascii_lowercase();
@@ -338,7 +355,7 @@ fn check_no_workstation_leaks(root: &Path) -> Result<usize, String> {
     Ok(scanned)
 }
 
-fn check_slsa_source_policy(root: &Path) -> Result<(), String> {
+fn check_slsa_source_policy(root: &Path) -> Result<String, String> {
     let raw = fs::read_to_string(root.join("compliance/slsa-source-policy.json"))
         .map_err(|e| format!("read compliance/slsa-source-policy.json: {e}"))?;
     let val: Value =
@@ -349,15 +366,43 @@ fn check_slsa_source_policy(root: &Path) -> Result<(), String> {
     if val["target_level"].as_str() != Some("SLSA_SOURCE_LEVEL_3") {
         return Err("slsa-source-policy.json must target SLSA_SOURCE_LEVEL_3".to_string());
     }
+    let enforced = val["current_enforced_level"]
+        .as_str()
+        .ok_or_else(|| "slsa-source-policy.json missing current_enforced_level".to_string())?;
+    if !matches!(
+        enforced,
+        "SLSA_SOURCE_LEVEL_2_BOOTSTRAP" | "SLSA_SOURCE_LEVEL_3"
+    ) {
+        return Err(format!(
+            "slsa-source-policy.json invalid current_enforced_level '{enforced}'"
+        ));
+    }
+    if enforced == "SLSA_SOURCE_LEVEL_3"
+        && (val["require_two_party_review"].as_bool() != Some(true)
+            || val["two_party_review_enforced_on_github"].as_bool() != Some(true))
+    {
+        return Err(
+            "slsa-source-policy.json claims SLSA_SOURCE_LEVEL_3 without enforced two-party review"
+                .to_string(),
+        );
+    }
     for flag in [
         "require_signed_commits",
         "require_signed_tags",
-        "require_two_party_review",
+        "require_two_party_review_for_ga",
         "codeowners_enforced",
     ] {
         if val[flag].as_bool() != Some(true) {
             return Err(format!("slsa-source-policy.json {flag} must be true"));
         }
+    }
+    if val["require_two_party_review"].as_bool() == Some(true)
+        && val["two_party_review_enforced_on_github"].as_bool() != Some(true)
+    {
+        return Err(
+            "slsa-source-policy.json contradicts active GitHub ruleset (require_two_party_review=true without enforcement)"
+                .to_string(),
+        );
     }
     if val["allow_force_push"].as_bool() != Some(false)
         || val["allow_deletions"].as_bool() != Some(false)
@@ -371,9 +416,15 @@ fn check_slsa_source_policy(root: &Path) -> Result<(), String> {
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     if allowed.is_empty()
-        || allowed
-            .iter()
-            .any(|a| a.contains("ed25519") || a.contains("p256"))
+        || allowed.iter().any(|a| {
+            let low = a.to_ascii_lowercase();
+            low.contains("ed25519")
+                || low.contains("p256")
+                || low.contains("p-256")
+                || low.contains("secp256r1")
+                || low.contains("prime256v1")
+                || low.contains("x25519")
+        })
     {
         return Err("slsa-source-policy.json allowed_git_signature_algorithms invalid".to_string());
     }
@@ -390,7 +441,7 @@ fn check_slsa_source_policy(root: &Path) -> Result<(), String> {
             return Err(format!("slsa-source-policy.json missing trust zone '{z}'"));
         }
     }
-    Ok(())
+    Ok(enforced.to_string())
 }
 
 fn check_matrix_and_cargo_config(root: &Path) -> Result<(), String> {
@@ -492,12 +543,13 @@ fn check_airgap_readiness(root: &Path) -> Result<usize, String> {
     let makefile =
         fs::read_to_string(root.join("Makefile")).map_err(|e| format!("read Makefile: {e}"))?;
     for req in [
-        "export CARGO_NET_OFFLINE := true",
+        "AIRGAP_OFFLINE ?=",
         "export CARGO_NET_GIT_FETCH_WITH_CLI := false",
         "export DO_NOT_TRACK := 1",
         "export DOTNET_CLI_TELEMETRY_OPTOUT := 1",
         "export SBOM_TOOLS_OFFLINE := 1",
         "airgap-bundle:",
+        "CARGO_NET_OFFLINE=true",
     ] {
         if !makefile.contains(req) {
             return Err(format!(
@@ -515,18 +567,18 @@ fn check_airgap_readiness(root: &Path) -> Result<usize, String> {
             continue;
         }
         if cargo_cmd_re.is_match(t)
-            && !t.contains("--offline")
+            && !t.contains("--locked")
             && !t.contains("$(WIN_CARGO_FLAGS)")
             && !t.contains("$(CKX_VERIFY)")
         {
             return Err(format!(
-                "Makefile:{} invokes cargo without --offline",
+                "Makefile:{} invokes cargo without --locked",
                 idx + 1
             ));
         }
-        if go_cmd_re.is_match(t) && !t.contains("GOPROXY=off") {
+        if go_cmd_re.is_match(t) && !t.contains("GOPROXY=off") && !t.contains("$(GO_PROXY_ENV)") {
             return Err(format!(
-                "Makefile:{} invokes go without GOPROXY=off",
+                "Makefile:{} invokes go without GOPROXY=off or $(GO_PROXY_ENV)",
                 idx + 1
             ));
         }
@@ -544,7 +596,10 @@ fn check_airgap_readiness(root: &Path) -> Result<usize, String> {
 
     let wf_gate = fs::read_to_string(root.join(".github/workflows/ssdlc-slsa-release-gate.yml"))
         .map_err(|e| format!("read .github/workflows/ssdlc-slsa-release-gate.yml: {e}"))?;
-    for req in ["public-offline-standalone-gate", "CKX_ENCLAVE_RUNNER"] {
+    for req in [
+        "public-offline-standalone-gate",
+        "enclave-supplemental-assurance",
+    ] {
         if !wf_gate.contains(req) {
             return Err(format!(
                 ".github/workflows/ssdlc-slsa-release-gate.yml missing required public-CI marker '{req}'"
@@ -561,17 +616,22 @@ fn emit_bundle(
     workflows: usize,
     leak_scanned: usize,
     airgap_checked: usize,
+    slsa_source_enforced: &str,
 ) -> Result<(), String> {
     if out_dir.exists() {
         fs::remove_dir_all(out_dir).map_err(|e| format!("clean '{}': {e}", out_dir.display()))?;
     }
     fs::create_dir_all(out_dir).map_err(|e| format!("mkdir '{}': {e}", out_dir.display()))?;
 
+    let open_poam_items = load_open_poam_items(root)?;
     let report = json!({
         "schema": "ckodex.publish-readiness.v1",
         "oscal_version": "1.2.3",
         "cyclonedx_version": "1.7",
-        "slsa_source_level": "SLSA_SOURCE_LEVEL_3",
+        "slsa_source_target_level": "SLSA_SOURCE_LEVEL_3",
+        "slsa_source_enforced_level": slsa_source_enforced,
+        "attestation_tier": "LOCAL_DEV_ATTESTATION",
+        "ephemeral_local_key": true,
         "slsa_vsa_version": "1.0",
         "workflows_checked": workflows,
         "files_leak_scanned": leak_scanned,
@@ -579,7 +639,7 @@ fn emit_bundle(
         "airgap_ready": true,
         "workstation_leaks": 0,
         "governance_files": ["LICENSE", "NOTICE", "SECURITY.md", "CONTRIBUTING.md", "CHANGELOG.md", "CODEOWNERS"],
-        "open_poam_items": ["DER-2026-01", "POAM-2026-02", "POAM-2026-03"],
+        "open_poam_items": open_poam_items,
         "status": "READY_FOR_PUBLISH_REVIEW",
     });
     let report_bytes =
@@ -720,28 +780,7 @@ fn emit_bundle(
         sha384_hex(&oci_i),
     );
     fs::write(out_dir.join("SHA384SUMS"), sums).map_err(|e| format!("write SHA384SUMS: {e}"))?;
-    let _ = root;
     Ok(())
-}
-
-fn format_rfc3339_utc(unix_s: u64) -> String {
-    let days = (unix_s / 86_400) as i64;
-    let rem = unix_s % 86_400;
-    let hh = rem / 3_600;
-    let mm = (rem % 3_600) / 60;
-    let ss = rem % 60;
-    // Howard Hinnant's civil_from_days algorithm (pure integer, zero dependencies).
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
 }
 
 /// Runs the pre-publish readiness and full SSDLC/SLSA governance audit.
@@ -750,14 +789,21 @@ pub fn run(root: &Path, out_dir: Option<&Path>) -> Result<(), String> {
     let promoted = load_promoted_digests(root)?;
     let workflows = check_workflows(root, &promoted)?;
     let leak_scanned = check_no_workstation_leaks(root)?;
-    check_slsa_source_policy(root)?;
+    let enforced = check_slsa_source_policy(root)?;
     check_matrix_and_cargo_config(root)?;
     let airgap_checked = check_airgap_readiness(root)?;
     if let Some(dir) = out_dir {
-        emit_bundle(root, dir, workflows, leak_scanned, airgap_checked)?;
+        emit_bundle(
+            root,
+            dir,
+            workflows,
+            leak_scanned,
+            airgap_checked,
+            &enforced,
+        )?;
     }
     println!(
-        "PUBLISH READINESS AUDIT PASSED: workflows={workflows}, files_leak_scanned={leak_scanned}, airgap_assets_checked={airgap_checked}, slsa_source_level=3, vsa=1.0, workstation_leaks=0"
+        "PUBLISH READINESS AUDIT PASSED: workflows={workflows}, files_leak_scanned={leak_scanned}, airgap_assets_checked={airgap_checked}, slsa_source_enforced={enforced}, slsa_source_target=SLSA_SOURCE_LEVEL_3, attestation_tier=LOCAL_DEV_ATTESTATION, vsa=1.0, workstation_leaks=0"
     );
     Ok(())
 }
@@ -770,8 +816,7 @@ mod tests {
     #[test]
     fn publish_audit_passes_and_emits_verified_vsa_bundle() {
         let root = default_repo_root();
-        let out_dir =
-            std::env::temp_dir().join(format!("ckx-publish-audit-test-{}", std::process::id()));
+        let out_dir = crate::unique_temp_dir("ckx-publish-audit-test");
         let _ = fs::remove_dir_all(&out_dir);
         run(&root, Some(&out_dir)).unwrap();
         let vsa_raw = fs::read_to_string(out_dir.join("vsa.intoto.jsonl")).unwrap();
@@ -787,6 +832,20 @@ mod tests {
         .unwrap();
         let store = OciLayoutStore::open(&out_dir.join("oci-layout")).unwrap();
         assert_eq!(store.verify_all().unwrap().manifests_verified, 2);
+        let report: Value = serde_json::from_slice(
+            &fs::read(out_dir.join("publish-readiness-report.json")).unwrap(),
+        )
+        .unwrap();
+        let poams: Vec<&str> = report["open_poam_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            poams.contains(&"POAM-2026-04"),
+            "missing POAM-2026-04 in {poams:?}"
+        );
 
         // Tampered VSA signature fails closed
         let mut bad_env = vsa_env;
@@ -807,7 +866,7 @@ mod tests {
 
     #[test]
     fn publish_audit_rejects_unpinned_action_leak_and_missing_license() {
-        let base = std::env::temp_dir().join(format!("ckx-publish-neg-{}", std::process::id()));
+        let base = crate::unique_temp_dir("ckx-publish-neg");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join(".github/workflows")).unwrap();
         fs::write(
@@ -831,7 +890,7 @@ mod tests {
 
     #[test]
     fn workflow_accepts_parameterized_registry_with_promoted_digest_only() {
-        let base = std::env::temp_dir().join(format!("ckx-wf-param-{}", std::process::id()));
+        let base = crate::unique_temp_dir("ckx-wf-param");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join(".github/workflows")).unwrap();
         let promoted_digest =
@@ -849,7 +908,7 @@ mod tests {
 
     #[test]
     fn airgap_readiness_rejects_cdn_url_unlocked_nuget_and_online_trusted_root() {
-        let base = std::env::temp_dir().join(format!("ckx-airgap-neg-{}", std::process::id()));
+        let base = crate::unique_temp_dir("ckx-airgap-neg");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("docs")).unwrap();
         fs::create_dir_all(base.join("sdks/wasm-browser/web")).unwrap();
@@ -919,7 +978,7 @@ mod tests {
 
     #[test]
     fn workflow_audit_rejects_run_expr_prt_eol_sha_and_missing_step_persist_false() {
-        let base = std::env::temp_dir().join(format!("ckx-wf-audit-{}", std::process::id()));
+        let base = crate::unique_temp_dir("ckx-wf-audit");
         let _ = fs::remove_dir_all(&base);
         let wf_dir = base.join(".github/workflows");
         fs::create_dir_all(&wf_dir).unwrap();

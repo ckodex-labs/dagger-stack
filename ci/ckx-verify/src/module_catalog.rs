@@ -3,25 +3,13 @@
 use std::collections::BTreeMap;
 
 use libdagger_adapters::oras::{Cnsa2OrasClient, OciLayerInput, OciTransportConfig};
+use libdagger_domain::ALLOWED_SECRET_SCHEMES;
 use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::{sha256_hex, sha384_hex};
 
 pub const MODULE_MEDIA_TYPE: &str = "application/vnd.ckodex.dagger.module.v1+json";
-const ALLOWED_SECRET_SCHEMES: &[&str] = &[
-    "env://",
-    "file://",
-    "cmd://",
-    "vault://",
-    "op://",
-    "doppler://",
-    "aws+sm://",
-    "aws+ps://",
-    "gcp://",
-    "libsecret://",
-    "llmconfig://",
-];
 const ALLOWED_POOLS: &[&str] = &["protected-rw", "isolated-pr-ro", "untrusted-sandbox"];
 
 pub fn validate_manifest(manifest: &Value) -> Result<(), String> {

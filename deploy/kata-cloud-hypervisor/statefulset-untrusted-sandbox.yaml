@@ -21,6 +21,8 @@ spec:
     spec:
       runtimeClassName: kata-clh
       serviceAccountName: dagger-engine-sandbox
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -33,7 +35,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: dagger-engine
-          image: registry.internal.corp/dagger/engine-fips:v1.0.0-beta.32@sha256:ac2122a679df84de06ab841a92a4255580e6b1262538a8b684b3087b4c483ee3
+          image: registry.internal.corp/dagger/engine-fips:v1.0.0@sha256:ac2122a679df84de06ab841a92a4255580e6b1262538a8b684b3087b4c483ee3
           args:
             - "--addr"
             - "tls://0.0.0.0:1234"
@@ -75,9 +77,16 @@ spec:
             requests:
               cpu: "500m"
               memory: "1Gi"
+              ephemeral-storage: "512Mi"
             limits:
               cpu: "2"
               memory: "4Gi"
+              ephemeral-storage: "2Gi"
+          startupProbe:
+            tcpSocket:
+              port: tls-grpc
+            periodSeconds: 5
+            failureThreshold: 24
           readinessProbe:
             tcpSocket:
               port: tls-grpc
@@ -146,15 +155,9 @@ spec:
           hostPath:
             path: /run/ckx-custody/untrusted-sandbox
             type: DirectoryOrCreate
-  volumeClaimTemplates:
-    - metadata:
-        name: nvme-cache
-      spec:
-        accessModes: ["ReadWriteOnce"]
-        storageClassName: local-nvme-xfs
-        resources:
-          requests:
-            storage: 50Gi
+        - name: nvme-cache
+          emptyDir:
+            sizeLimit: 10Gi
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

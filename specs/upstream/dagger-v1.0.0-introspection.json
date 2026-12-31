@@ -435,7 +435,7 @@
           {
             "args": [],
             "deprecationReason": null,
-            "description": "The opaque runtime handle minted by the spawn that created this agent.\n\nIt is the same value the agent's loop span publishes as dagger.io/agent.id, so a client can correlate the agent with what it discovers in the trace. Two spawns of an identical composition have different handles; a display name is shared freely.",
+            "description": "The opaque runtime handle minted by the spawn that created this agent.\n\nIt is the same value the agent's loop span publishes as dagger.io/agent.id, so a client can correlate the agent with what it discovers in the trace. Two spawns of an identical composition have different handles; a display name is shared freely.\n\nThe handle is a capability: any client of the engine that holds it can address the live agent with the top-level agent(handle:) lookup.",
             "isDeprecated": false,
             "name": "handle",
             "type": {
@@ -467,7 +467,7 @@
           {
             "args": [],
             "deprecationReason": null,
-            "description": "Why the loop failed, for a FAILED agent; empty otherwise.\n\nThe snapshot holds the completed prefix \u2014 send or resume retries from it.",
+            "description": "Why the loop failed, for a FAILED agent; empty otherwise.\n\nThe snapshot holds the completed prefix — send or resume retries from it.",
             "isDeprecated": false,
             "name": "error",
             "type": {
@@ -483,7 +483,7 @@
           {
             "args": [],
             "deprecationReason": null,
-            "description": "The conversation the agent was spawned from: the tools, workspace and message history its loop started with.\n\nFixed by the spawn; stepping does not move it (see snapshot for the latest committed step). Its workspace is the baseline the agent's own changes are measured from.\n\nFor an agent restored under a handle, this is the conversation it was restored from.",
+            "description": "The conversation the agent was spawned from: the tools, workspace and message history its loop started with.\n\nFixed by the spawn; stepping does not move it (see snapshot for the latest committed step). Its workspace is the baseline the agent's own changes are measured from.\n\nFor an agent restored under a handle, this is the conversation it was restored from.\n\nOnly the session that owns the agent may read it: the conversation is bound to that session's resources. Another session can read the agent's current conversation, not its seed, with messages or transcript.",
             "isDeprecated": false,
             "name": "seed",
             "type": {
@@ -499,7 +499,7 @@
           {
             "args": [],
             "deprecationReason": null,
-            "description": "The conversation as of the last committed step: immutable, branchable, persistable.\n\nThe seed conversation if the agent never stepped.\n\nBranching from it does not affect the agent.",
+            "description": "The conversation as of the last committed step: immutable, branchable, persistable.\n\nThe seed conversation if the agent never stepped.\n\nBranching from it does not affect the agent.\n\nOnly the session that owns the agent may read it: the conversation is bound to that session's resources. From another session, read the conversation's data with messages or transcript instead.",
             "isDeprecated": false,
             "name": "snapshot",
             "type": {
@@ -508,6 +508,78 @@
               "ofType": {
                 "kind": "OBJECT",
                 "name": "LLM",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "The conversation's message history as of the last committed step, as structured messages: what snapshot's messages would return.\n\nThe seed conversation's messages if the agent never stepped. Unlike snapshot, readable from any session that holds the agent, including one that looked it up with the top-level agent(handle:).\n\nNot to be confused with message(ref:), which looks up one message sent to the agent's mailbox.",
+            "isDeprecated": false,
+            "name": "messages",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "LIST",
+                "name": null,
+                "ofType": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "OBJECT",
+                    "name": "LLMMessage",
+                    "ofType": null
+                  }
+                }
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "The message history as of the last committed step, rendered as a plain-text transcript: what snapshot's transcript would return.\n\nReadable from any session that holds the agent, like messages.",
+            "isDeprecated": false,
+            "name": "transcript",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "The text of the model's most recent reply as of the last committed step: what snapshot's lastReply would return.\n\nReadable from any session that holds the agent, like messages.",
+            "isDeprecated": false,
+            "name": "lastReply",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "The cumulative token usage of the conversation as of the last committed step, summed across every API call: what snapshot's tokenUsage would return.\n\nReadable from any session that holds the agent, like messages.",
+            "isDeprecated": false,
+            "name": "tokenUsage",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "LLMTokenUsage",
                 "ofType": null
               }
             }
@@ -697,7 +769,7 @@
               }
             ],
             "deprecationReason": null,
-            "description": "Subscribe another agent to this agent's lifecycle: each transition into one of the given states enqueues an event message to the subscriber \u2014 steering its open turn, or waking it if idle, like any other message.\n\nThis is how a supervisor hears every completion and failure without polling or blocking: subscribe at spawn time, keep working, and events arrive as attributed messages.\n\nEvents never relaunch a stopped subscriber, and an already-reached state fires immediately at subscribe time, so a fast agent settling before the subscription lands is not missed.\n\nA restored agent that nothing has sent to, started, or resumed yet is the exception: its state was reached in the session it was restored from, so subscribing to it announces nothing until it next transitions. This is how a restore reinstalls recorded subscriptions without waking their subscribers.\n\nIdempotent per subscriber; re-subscribing replaces the state set.",
+            "description": "Subscribe another agent to this agent's lifecycle: each transition into one of the given states enqueues an event message to the subscriber — steering its open turn, or waking it if idle, like any other message.\n\nThis is how a supervisor hears every completion and failure without polling or blocking: subscribe at spawn time, keep working, and events arrive as attributed messages.\n\nEvents never relaunch a stopped subscriber, and an already-reached state fires immediately at subscribe time, so a fast agent settling before the subscription lands is not missed.\n\nA restored agent that nothing has sent to, started, or resumed yet is the exception: its state was reached in the session it was restored from, so subscribing to it announces nothing until it next transitions. This is how a restore reinstalls recorded subscriptions without waking their subscribers.\n\nIdempotent per subscriber; re-subscribing replaces the state set.",
             "isDeprecated": false,
             "name": "notify",
             "type": {
@@ -755,7 +827,7 @@
               }
             ],
             "deprecationReason": null,
-            "description": "Replace this instance's committed conversation with the given one, keeping the entry: identity, mailbox, and lifecycle state are untouched. A paused suspended turn is abandoned and its consumed messages are resolved before replacement.\n\nThis is the continuity verb. Compaction, a workspace rebind, a model change, or rewinding an interrupted prompt produce a new conversation value for the SAME agent; reseed swaps it in place, where a stop-and-respawn would mint a successor instance and split the agent across two roster entries. It is the client-facing form of what a continuation tool already does mid-turn: the agent adopts a new conversation without changing who it is.\n\nThe next turn continues from the reseeded conversation, and queued messages drain onto it. A FAILED agent keeps its error \u2014 resume retries from the new conversation.\n\nFails if the instance has no runtime entry in this session (only a spawned or re-hydrated instance holds a conversation to replace), if a step is in flight, or if the agent is stopped.",
+            "description": "Replace this instance's committed conversation with the given one, keeping the entry: identity, mailbox, and lifecycle state are untouched. A paused suspended turn is abandoned and its consumed messages are resolved before replacement.\n\nThis is the continuity verb. Compaction, a workspace rebind, a model change, or rewinding an interrupted prompt produce a new conversation value for the SAME agent; reseed swaps it in place, where a stop-and-respawn would mint a successor instance and split the agent across two roster entries. It is the client-facing form of what a continuation tool already does mid-turn: the agent adopts a new conversation without changing who it is.\n\nThe next turn continues from the reseeded conversation, and queued messages drain onto it. A FAILED agent keeps its error — resume retries from the new conversation.\n\nFails if the instance has no runtime entry in this session (only a spawned or re-hydrated instance holds a conversation to replace), if a step is in flight, or if the agent is stopped.",
             "isDeprecated": false,
             "name": "reseed",
             "type": {
@@ -811,9 +883,40 @@
             }
           },
           {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "Replacement for the message argument of send. Pass an empty string to clear the text.",
+                "name": "message",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Replace the text of a message you sent, keeping its ref, queue position and content blocks.\n\nReturns true if edited, false if the agent already took the message from its mailbox or discarded it. Edits never enqueue another message. Conversation history and already resolved replies are unchanged.\n\nOnly the original sender can edit pending mail. Non-agent callers share the user identity. Lifecycle events cannot be edited.",
+            "isDeprecated": false,
+            "name": "edit",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "Boolean",
+                "ofType": null
+              }
+            }
+          },
+          {
             "args": [],
             "deprecationReason": null,
-            "description": "The message's short ref within the receiving agent's runtime, e.g. \"#3\".\n\nThis is the deterministic token the recipient's attribution header shows and a reply's replyTo names \u2014 quote it when telling the recipient what to answer.",
+            "description": "The message's short ref within the receiving agent's runtime, e.g. \"#3\".\n\nThis is the deterministic token the recipient's attribution header shows and a reply's replyTo names — quote it when telling the recipient what to answer.",
             "isDeprecated": false,
             "name": "ref",
             "type": {
@@ -829,7 +932,7 @@
           {
             "args": [],
             "deprecationReason": null,
-            "description": "Block until this message is answered, and return the answer: an explicit reply (a send whose replyTo names this message), or the final reply of the turn that consumed it, whichever comes first.\n\nIdempotent: cancel and request the response again freely; concurrent waiters share the result.\n\nFails if the agent stops before the message resolves. On a failed agent it projects the failure \u2014 but the message stays pending, so after a resume consumes it, requesting the response again returns the real reply.\n\nRefused when called from inside an agent turn whose wait would deadlock: turns should not block on other agents \u2014 send without awaiting, and the reply arrives as a message.",
+            "description": "Block until this message is answered, and return the answer: an explicit reply (a send whose replyTo names this message), or the final reply of the turn that consumed it, whichever comes first.\n\nIdempotent: cancel and request the response again freely; concurrent waiters share the result.\n\nFails if the agent stops before the message resolves. On a failed agent it projects the failure — but the message stays pending, so after a resume consumes it, requesting the response again returns the real reply.\n\nRefused when called from inside an agent turn whose wait would deadlock: turns should not block on other agents — send without awaiting, and the reply arrives as a message.",
             "isDeprecated": false,
             "name": "response",
             "type": {
@@ -945,6 +1048,22 @@
           {
             "args": [],
             "deprecationReason": null,
+            "description": "The GraphQL type name of the artifact value.",
+            "isDeprecated": false,
+            "name": "typeName",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
             "description": "A module load failure, or an empty string if discovery succeeded.",
             "isDeprecated": false,
             "name": "loadError",
@@ -1014,28 +1133,8 @@
             "args": [
               {
                 "defaultValue": "false",
-                "description": "Prefix the workspace's Git address and commit: dag://<workspace>@<commit>:<path>. Fails if the artifact has no workspace, or its workspace has no Git address.",
+                "description": "Include the workspace Git address and commit.",
                 "name": "absolute",
-                "type": {
-                  "kind": "SCALAR",
-                  "name": "Boolean",
-                  "ofType": null
-                }
-              },
-              {
-                "defaultValue": "true",
-                "description": "Include the dimension keys as a query. Without them, the address is a path selector.",
-                "name": "dimensionKeys",
-                "type": {
-                  "kind": "SCALAR",
-                  "name": "Boolean",
-                  "ofType": null
-                }
-              },
-              {
-                "defaultValue": "false",
-                "description": "Include the artifact type in the scheme: dag+container://.",
-                "name": "typeAssertion",
                 "type": {
                   "kind": "SCALAR",
                   "name": "Boolean",
@@ -1044,7 +1143,7 @@
               }
             ],
             "deprecationReason": null,
-            "description": "The artifact's DAG address, such as dag://engine-dev/playground.",
+            "description": "The DAG address of this matrix row, such as dag://#GolangTest.test&golang-test=TestFoo.",
             "isDeprecated": false,
             "name": "uri",
             "type": {
@@ -1098,20 +1197,9 @@
             }
           },
           {
-            "args": [
-              {
-                "defaultValue": "false",
-                "description": "Return all artifact coordinates, including constant dimensions.",
-                "name": "all",
-                "type": {
-                  "kind": "SCALAR",
-                  "name": "Boolean",
-                  "ofType": null
-                }
-              }
-            ],
+            "args": [],
             "deprecationReason": null,
-            "description": "The artifact coordinates in its source selection's visible dimensions. Without a source selection, return all coordinates.",
+            "description": "The keys that select this row in its matrix.",
             "isDeprecated": false,
             "name": "dimensionKeys",
             "type": {
@@ -1244,7 +1332,7 @@
           {
             "args": [],
             "deprecationReason": null,
-            "description": "Collection schema type name, module, name, or a legacy selector identifier.",
+            "description": "The identifier of this matrix dimension.",
             "isDeprecated": false,
             "name": "identifier",
             "type": {
@@ -1436,13 +1524,13 @@
         "possibleTypes": []
       },
       {
-        "description": "A schema path and its dimensions. The path can exist even when its collections have no runtime items.",
+        "description": "Artifacts from the same field of a collection item or module.",
         "enumValues": [],
         "fields": [
           {
             "args": [],
             "deprecationReason": null,
-            "description": "A unique identifier for this ArtifactPath.",
+            "description": "A unique identifier for this ArtifactMatrix.",
             "isDeprecated": false,
             "name": "id",
             "type": {
@@ -1458,9 +1546,25 @@
           {
             "args": [],
             "deprecationReason": null,
-            "description": "The installed module name.",
+            "description": "The exact number of selected artifacts in this matrix. Resolves collection keys.",
             "isDeprecated": false,
-            "name": "moduleName",
+            "name": "count",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "Int",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "The full matrix name.",
+            "isDeprecated": false,
+            "name": "name",
             "type": {
               "kind": "NON_NULL",
               "name": null,
@@ -1474,23 +1578,7 @@
           {
             "args": [],
             "deprecationReason": null,
-            "description": "The DAG address of this path, without dimension keys.",
-            "isDeprecated": false,
-            "name": "uri",
-            "type": {
-              "kind": "NON_NULL",
-              "name": null,
-              "ofType": {
-                "kind": "SCALAR",
-                "name": "String",
-                "ofType": null
-              }
-            }
-          },
-          {
-            "args": [],
-            "deprecationReason": null,
-            "description": "The description of the field at this path.",
+            "description": "The shared description of the selected schema fields, or an empty string if their descriptions differ.",
             "isDeprecated": false,
             "name": "description",
             "type": {
@@ -1506,23 +1594,7 @@
           {
             "args": [],
             "deprecationReason": null,
-            "description": "A module load failure for this path, or an empty string.",
-            "isDeprecated": false,
-            "name": "loadError",
-            "type": {
-              "kind": "NON_NULL",
-              "name": null,
-              "ofType": {
-                "kind": "SCALAR",
-                "name": "String",
-                "ofType": null
-              }
-            }
-          },
-          {
-            "args": [],
-            "deprecationReason": null,
-            "description": "The dimension identifiers required by this path.",
+            "description": "The sorted dimension identifiers for this matrix, including dimensions of empty collections.",
             "isDeprecated": false,
             "name": "dimensions",
             "type": {
@@ -1546,7 +1618,7 @@
         ],
         "inputFields": [],
         "kind": "OBJECT",
-        "name": "ArtifactPath",
+        "name": "ArtifactMatrix",
         "possibleTypes": []
       },
       {
@@ -1683,61 +1755,6 @@
                   "ofType": {
                     "kind": "OBJECT",
                     "name": "Service",
-                    "ofType": null
-                  }
-                }
-              }
-            }
-          },
-          {
-            "args": [
-              {
-                "defaultValue": "false",
-                "description": "Prefix each address with the workspace's Git address and commit.",
-                "name": "absolute",
-                "type": {
-                  "kind": "SCALAR",
-                  "name": "Boolean",
-                  "ofType": null
-                }
-              },
-              {
-                "defaultValue": "false",
-                "description": "Include the artifact type in each address scheme.",
-                "name": "typeAssertion",
-                "type": {
-                  "kind": "SCALAR",
-                  "name": "Boolean",
-                  "ofType": null
-                }
-              },
-              {
-                "defaultValue": null,
-                "description": "Project paths to the items of this collection dimension. Preserve parent dimensions and remove descendant dimensions.",
-                "name": "dimension",
-                "type": {
-                  "kind": "SCALAR",
-                  "name": "String",
-                  "ofType": null
-                }
-              }
-            ],
-            "deprecationReason": null,
-            "description": "List selected schema paths, including empty collections. Does not read runtime values. Applies type keys and collection presence; collection key values require items.",
-            "isDeprecated": false,
-            "name": "pathDefinitions",
-            "type": {
-              "kind": "NON_NULL",
-              "name": null,
-              "ofType": {
-                "kind": "LIST",
-                "name": null,
-                "ofType": {
-                  "kind": "NON_NULL",
-                  "name": null,
-                  "ofType": {
-                    "kind": "OBJECT",
-                    "name": "ArtifactPath",
                     "ofType": null
                   }
                 }
@@ -2219,7 +2236,7 @@
             "args": [
               {
                 "defaultValue": null,
-                "description": "A DAG address: [dag[+<type>]://][<path>][?<dimension>=<key>&...]",
+                "description": "A matrix link or a path selector.",
                 "name": "uri",
                 "type": {
                   "kind": "NON_NULL",
@@ -2233,7 +2250,7 @@
               }
             ],
             "deprecationReason": null,
-            "description": "Apply a DAG address as one filter: the chain of path, type, and dimension-key filters it encodes.\n\nThe scheme is optional. The path may be a pattern; an empty path selects all artifacts.\n\nA module that failed to load keeps its load failure when the module could hold what the address selects, as with every filter (see Artifacts).",
+            "description": "Select artifacts by matrix, field path, type, and dimension keys.",
             "isDeprecated": false,
             "name": "filterUri",
             "type": {
@@ -2250,7 +2267,7 @@
             "args": [
               {
                 "defaultValue": "false",
-                "description": "List all workspace schema dimensions without runtime discovery.",
+                "description": "Include dimensions of selected matrices with no rows.",
                 "name": "all",
                 "type": {
                   "kind": "SCALAR",
@@ -2260,7 +2277,7 @@
               }
             ],
             "deprecationReason": null,
-            "description": "List dimensions whose cells differ across selected rows. Missing cells differ from present keys.",
+            "description": "List the dimensions of the selected matrix rows.",
             "isDeprecated": false,
             "name": "dimensions",
             "type": {
@@ -2321,26 +2338,11 @@
             }
           },
           {
-            "args": [
-              {
-                "defaultValue": null,
-                "description": "",
-                "name": "dimension",
-                "type": {
-                  "kind": "NON_NULL",
-                  "name": null,
-                  "ofType": {
-                    "kind": "SCALAR",
-                    "name": "String",
-                    "ofType": null
-                  }
-                }
-              }
-            ],
+            "args": [],
             "deprecationReason": null,
-            "description": "List collection items represented in this selection. Retain the source selection's visible dimensions without evaluating item values.",
+            "description": "List matrices from the selected schema, including empty collections, without resolving collection keys. Module load failures have no matrix.",
             "isDeprecated": false,
-            "name": "dimensionItems",
+            "name": "matrices",
             "type": {
               "kind": "NON_NULL",
               "name": null,
@@ -2352,7 +2354,7 @@
                   "name": null,
                   "ofType": {
                     "kind": "OBJECT",
-                    "name": "Artifact",
+                    "name": "ArtifactMatrix",
                     "ofType": null
                   }
                 }
@@ -3542,6 +3544,16 @@
                 "type": {
                   "kind": "SCALAR",
                   "name": "Boolean",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": null,
+                "description": "Use this provider exclusively for registry authentication during this operation.",
+                "name": "registryAuthProvider",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "ID",
                   "ofType": null
                 }
               }
@@ -6409,6 +6421,16 @@
                   "name": "Int",
                   "ofType": null
                 }
+              },
+              {
+                "defaultValue": null,
+                "description": "Use this provider exclusively for registry authentication during this operation.",
+                "name": "registryAuthProvider",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "ID",
+                  "ofType": null
+                }
               }
             ],
             "deprecationReason": null,
@@ -6954,6 +6976,16 @@
                   "name": "Boolean",
                   "ofType": null
                 }
+              },
+              {
+                "defaultValue": null,
+                "description": "The endpoint name when the container runs as a service. Defaults to the protocol and port number, for example \"tcp-80\".",
+                "name": "name",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
               }
             ],
             "deprecationReason": null,
@@ -7001,6 +7033,68 @@
             "description": "Unexpose a previously exposed port.",
             "isDeprecated": false,
             "name": "withoutExposedPort",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Container",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "Absolute path of the socket in the container. Example: \"/run/docker.sock\"",
+                "name": "path",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Expose a unix socket when the container runs as a service. An OCI label keeps it, so that a published image keeps it.\n\nThe service gets an endpoint for it, named for its file name without extension: \"/run/docker.sock\" is \"docker\".\n\nThe service is ready only when the socket accepts connections.",
+            "isDeprecated": false,
+            "name": "withExposedUnixSocket",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Container",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "Absolute path of the socket to unexpose.",
+                "name": "path",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Unexpose a previously exposed unix socket.",
+            "isDeprecated": false,
+            "name": "withoutExposedUnixSocket",
             "type": {
               "kind": "NON_NULL",
               "name": null,
@@ -7536,6 +7630,101 @@
           {
             "args": [
               {
+                "defaultValue": "[]",
+                "description": "Command to run instead of the container's default command (e.g., [\"node\", \"mcp-server.js\"]).\n\nIf empty, the container's default command is used.",
+                "name": "args",
+                "type": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "String",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              {
+                "defaultValue": "false",
+                "description": "If the container has an entrypoint, prepend it to the args.",
+                "name": "useEntrypoint",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": "false",
+                "description": "Disable Dagger API access for the executed command. By default, commands can connect to the current Dagger engine.",
+                "name": "disableDaggerInDagger",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": "false",
+                "description": "Connect Dagger clients started by the command to the current engine as new sessions, instead of as clients of the current session. Each connection gets its own session, released when that client closes.\n\nThe command reaches the engine through DAGGER_ENGINE, so SDKs run a Dagger CLI: set _EXPERIMENTAL_DAGGER_CLI_BIN to one in the container, or let the SDK download one.\n\nCannot be combined with \"disableDaggerInDagger\".",
+                "name": "daggerInDaggerNewSession",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": "false",
+                "description": "Execute the command with all root capabilities. This is similar to running a command with \"sudo\" or executing \"docker run\" with the \"--privileged\" flag. Containerization does not provide any security guarantees when using this option. It should only be used when absolutely necessary and only with trusted commands.",
+                "name": "insecureRootCapabilities",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": "false",
+                "description": "Replace \"${VAR}\" or \"$VAR\" in the args according to the current environment variables defined in the container (e.g. \"/$VAR/foo\").",
+                "name": "expand",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": "false",
+                "description": "If set, skip the automatic init process injected into containers by default.",
+                "name": "noInit",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Turn the container into a stdio server: an endpoint that starts a new process for each connection.\n\nThe connection is the stdin and the stdout of the process. Its stderr goes to the logs.\n\nWhen the process exits with an error, the connection is aborted with that error.",
+            "isDeprecated": false,
+            "name": "asStdioServer",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "ServiceEndpoint",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
                 "defaultValue": "false",
                 "description": "Bind each tunnel port to a random port on the host.",
                 "name": "random",
@@ -7640,6 +7829,16 @@
                   "name": "Boolean",
                   "ofType": null
                 }
+              },
+              {
+                "defaultValue": "false",
+                "description": "Listen on all host interfaces (0.0.0.0). Other machines can then connect to the forwarded ports.",
+                "name": "allInterfaces",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
               }
             ],
             "deprecationReason": null,
@@ -7651,11 +7850,106 @@
               "name": "Void",
               "ofType": null
             }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The name of the environment variable.",
+                "name": "name",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              },
+              {
+                "defaultValue": null,
+                "description": "The alias of the service binding.",
+                "name": "alias",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              },
+              {
+                "defaultValue": null,
+                "description": "The name of the endpoint.",
+                "name": "endpoint",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              },
+              {
+                "defaultValue": "\"\"",
+                "description": "The URL scheme. Default: the appProtocol of the endpoint. With no scheme, the value is \"host:port\".",
+                "name": "scheme",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Set an environment variable to the URL of an endpoint of a bound service, for example \"http://http.api:8080\".",
+            "isDeprecated": false,
+            "name": "withServiceEndpointVariable",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Container",
+                "ofType": null
+              }
+            }
           }
         ],
         "inputFields": [],
         "kind": "OBJECT",
         "name": "Container",
+        "possibleTypes": []
+      },
+      {
+        "description": "A server that supplies credentials for container registries.",
+        "enumValues": [],
+        "fields": [
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "A unique identifier for this ContainerRegistryAuthProvider.",
+            "isDeprecated": false,
+            "name": "id",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "ID",
+                "ofType": null
+              }
+            }
+          }
+        ],
+        "inputFields": [],
+        "kind": "OBJECT",
+        "name": "ContainerRegistryAuthProvider",
         "possibleTypes": []
       },
       {
@@ -8226,7 +8520,7 @@
               },
               {
                 "defaultValue": null,
-                "description": "The text to match.",
+                "description": "The text to match.\n\nA pattern matching too much fails the search: more than 2000 results without a limit, or results over about 8 MiB with or without one (see limit).",
                 "name": "pattern",
                 "type": {
                   "kind": "NON_NULL",
@@ -8310,7 +8604,7 @@
               },
               {
                 "defaultValue": null,
-                "description": "Limit the number of results to return",
+                "description": "Limit the number of results to return.\n\nWithout a limit, a search matching more than 2000 results fails; a limit replaces that cap, truncating the results instead. Either way, a search whose results (paths, matched lines and submatches) exceed about 8 MiB fails.",
                 "name": "limit",
                 "type": {
                   "kind": "SCALAR",
@@ -11472,7 +11766,7 @@
             "args": [
               {
                 "defaultValue": null,
-                "description": "The text to match.",
+                "description": "The text to match.\n\nA pattern matching too much fails the search: more than 2000 results without a limit, or results over about 8 MiB with or without one (see limit).",
                 "name": "pattern",
                 "type": {
                   "kind": "NON_NULL",
@@ -11556,7 +11850,7 @@
               },
               {
                 "defaultValue": null,
-                "description": "Limit the number of results to return",
+                "description": "Limit the number of results to return.\n\nWithout a limit, a search matching more than 2000 results fails; a limit replaces that cap, truncating the results instead. Either way, a search whose results (paths, matched lines and submatches) exceed about 8 MiB fails.",
                 "name": "limit",
                 "type": {
                   "kind": "SCALAR",
@@ -11967,6 +12261,40 @@
         "inputFields": [],
         "kind": "SCALAR",
         "name": "Float",
+        "possibleTypes": []
+      },
+      {
+        "description": "How a binding can forward a service endpoint. Each level permits less forwarding than the level before it.",
+        "enumValues": [
+          {
+            "deprecationReason": null,
+            "description": "Forwarding is permitted to a unix socket, to any TCP port, or to a native connection.",
+            "isDeprecated": false,
+            "name": "ANY_PROTOCOL"
+          },
+          {
+            "deprecationReason": null,
+            "description": "Forwarding is permitted only to a TCP port.\n\nUse this for servers whose clients connect again to the same address, for example to follow URLs.",
+            "isDeprecated": false,
+            "name": "TCP_ANY_PORT"
+          },
+          {
+            "deprecationReason": null,
+            "description": "Forwarding is permitted only to a TCP port with the same number.\n\nUse this for servers that tell clients their port.",
+            "isDeprecated": false,
+            "name": "TCP_SAME_PORT"
+          },
+          {
+            "deprecationReason": null,
+            "description": "Forwarding is permitted only at the IP layer: all ports, UDP, and the IP address of the client are kept.\n\nUse this for FTP, SIP, and access control by IP address. Only a port of a container can have this level.",
+            "isDeprecated": false,
+            "name": "IP"
+          }
+        ],
+        "fields": [],
+        "inputFields": [],
+        "kind": "ENUM",
+        "name": "ForwardLevel",
         "possibleTypes": []
       },
       {
@@ -13630,6 +13958,32 @@
         "inputFields": [],
         "kind": "OBJECT",
         "name": "GitCommit",
+        "possibleTypes": []
+      },
+      {
+        "description": "A server that supplies credentials for an HTTP or HTTPS Git remote.",
+        "enumValues": [],
+        "fields": [
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "A unique identifier for this GitHTTPAuthProvider.",
+            "isDeprecated": false,
+            "name": "id",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "ID",
+                "ofType": null
+              }
+            }
+          }
+        ],
+        "inputFields": [],
+        "kind": "OBJECT",
+        "name": "GitHTTPAuthProvider",
         "possibleTypes": []
       },
       {
@@ -15349,7 +15703,7 @@
             "args": [
               {
                 "defaultValue": null,
-                "description": "Service to send traffic from the tunnel.",
+                "description": "The service.",
                 "name": "service",
                 "type": {
                   "kind": "NON_NULL",
@@ -15363,35 +15717,17 @@
               },
               {
                 "defaultValue": "false",
-                "description": "Map each service port to the same port on the host, as if the service were running natively.\n\nNote: enabling may result in port conflicts.",
-                "name": "native",
+                "description": "Listen on all host interfaces (0.0.0.0). Other machines can then connect to the TCP endpoints.",
+                "name": "allInterfaces",
                 "type": {
                   "kind": "SCALAR",
                   "name": "Boolean",
                   "ofType": null
                 }
-              },
-              {
-                "defaultValue": "[]",
-                "description": "Configure explicit port forwarding rules for the tunnel.\n\nIf a port's frontend is unspecified or 0, a random port will be chosen by the host.\n\nIf no ports are given, all of the service's ports are forwarded. If native is true, each port maps to the same port on the host. If native is false, each port maps to a random port chosen by the host.\n\nIf ports are given and native is true, the ports are additive.",
-                "name": "ports",
-                "type": {
-                  "kind": "LIST",
-                  "name": null,
-                  "ofType": {
-                    "kind": "NON_NULL",
-                    "name": null,
-                    "ofType": {
-                      "kind": "INPUT_OBJECT",
-                      "name": "PortForward",
-                      "ofType": null
-                    }
-                  }
-                }
               }
             ],
             "deprecationReason": null,
-            "description": "Creates a tunnel that forwards traffic from the host to a service.",
+            "description": "Make the TCP endpoints of a service available on the host, at their TCP ports.\n\nThe tunnel listens on 127.0.0.1 by default. Port 0 selects a free host port.\n\nIt fails for an endpoint at the forward level IP. It skips UDP endpoints.",
             "isDeprecated": false,
             "name": "tunnel",
             "type": {
@@ -15399,7 +15735,7 @@
               "name": null,
               "ofType": {
                 "kind": "OBJECT",
-                "name": "Service",
+                "name": "HostTunnel",
                 "ofType": null
               }
             }
@@ -15488,6 +15824,95 @@
         "inputFields": [],
         "kind": "OBJECT",
         "name": "Host",
+        "possibleTypes": []
+      },
+      {
+        "description": "The TCP endpoints of a service, available on the host of the client.",
+        "enumValues": [],
+        "fields": [
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "A unique identifier for this HostTunnel.",
+            "isDeprecated": false,
+            "name": "id",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "ID",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The name of the endpoint.",
+                "name": "endpoint",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "The local address of an endpoint, for example \"127.0.0.1:54112\", even when the tunnel listens on all interfaces. This starts the tunnel if needed.",
+            "isDeprecated": false,
+            "name": "address",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "Start the tunnel.",
+            "isDeprecated": false,
+            "name": "start",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "ID",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "Stop the tunnel.",
+            "isDeprecated": false,
+            "name": "stop",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "Void",
+                "ofType": null
+              }
+            }
+          }
+        ],
+        "inputFields": [],
+        "kind": "OBJECT",
+        "name": "HostTunnel",
         "possibleTypes": []
       },
       {
@@ -16531,7 +16956,7 @@
           {
             "args": [],
             "deprecationReason": null,
-            "description": "Clear the user-added system prompts, keeping only the default system prompt.",
+            "description": "Clear all system prompts.",
             "isDeprecated": false,
             "name": "withoutSystemPrompts",
             "type": {
@@ -16611,7 +17036,7 @@
             "args": [
               {
                 "defaultValue": null,
-                "description": "Only include artifacts matching these path patterns, as with Workspace.artifacts. A path selects that path and its children.",
+                "description": "Include whole matrix addresses or path patterns, as with Workspace.artifacts.",
                 "name": "include",
                 "type": {
                   "kind": "LIST",
@@ -16660,7 +17085,7 @@
               },
               {
                 "defaultValue": null,
-                "description": "The provider serving the model, e.g. \"openai\". Overrides the provider otherwise inferred from the model name \u2014 useful when the name matches no known pattern (e.g. a fine-tune), or matches the wrong one.",
+                "description": "The provider serving the model, e.g. \"openai\". Overrides the provider otherwise inferred from the model name — useful when the name matches no known pattern (e.g. a fine-tune), or matches the wrong one.",
                 "name": "provider",
                 "type": {
                   "kind": "SCALAR",
@@ -16719,7 +17144,7 @@
             "args": [
               {
                 "defaultValue": null,
-                "description": "The reasoning effort, e.g. \"low\", \"medium\", or \"high\"; \"none\" disables reasoning. Supported levels are model-specific \u2014 some models also accept e.g. \"minimal\", \"xhigh\", or \"max\".",
+                "description": "The reasoning effort, e.g. \"low\", \"medium\", or \"high\"; \"none\" disables reasoning. Supported levels are model-specific — some models also accept e.g. \"minimal\", \"xhigh\", or \"max\".",
                 "name": "effort",
                 "type": {
                   "kind": "NON_NULL",
@@ -17165,22 +17590,6 @@
             }
           },
           {
-            "args": [],
-            "deprecationReason": null,
-            "description": "Disable the default system prompt",
-            "isDeprecated": false,
-            "name": "withoutDefaultSystemPrompt",
-            "type": {
-              "kind": "NON_NULL",
-              "name": null,
-              "ofType": {
-                "kind": "OBJECT",
-                "name": "LLM",
-                "ofType": null
-              }
-            }
-          },
-          {
             "args": [
               {
                 "defaultValue": null,
@@ -17382,7 +17791,7 @@
               },
               {
                 "defaultValue": null,
-                "description": "Display label for the agent \u2014 telemetry and error messages; carries no identity. Defaults to a short name derived from the conversation.",
+                "description": "Display label for the agent — telemetry and error messages; carries no identity. Defaults to a short name derived from the conversation.",
                 "name": "name",
                 "type": {
                   "kind": "SCALAR",
@@ -17402,7 +17811,7 @@
               },
               {
                 "defaultValue": "IDLE",
-                "description": "The lifecycle state to create the agent in, as facts on the entry: IDLE is ready to be prompted, PAUSED parks it, FAILED holds an error a resume retries past, STOPPED preserves a dormant snapshot that send or resume can relaunch.\n\nRUNNING and WAITING_INPUT are refused: they describe a loop, and a restored loop died with the session that published it \u2014 restore such an agent as IDLE, its interrupted turn's input still pending on the conversation.",
+                "description": "The lifecycle state to create the agent in, as facts on the entry: IDLE is ready to be prompted, PAUSED parks it, FAILED holds an error a resume retries past, STOPPED preserves a dormant snapshot that send or resume can relaunch.\n\nRUNNING and WAITING_INPUT are refused: they describe a loop, and a restored loop died with the session that published it — restore such an agent as IDLE, its interrupted turn's input still pending on the conversation.",
                 "name": "state",
                 "type": {
                   "kind": "ENUM",
@@ -17432,7 +17841,7 @@
               }
             ],
             "deprecationReason": null,
-            "description": "Spawn the conversation as an agent: a startable, addressable evaluation loop seeded with this conversation's state, tools, and workspace.\n\nEvery spawn mints a unique agent instance \u2014 two spawns of an identical conversation are two distinct agents, like two calls to a process spawn. The result is pinned to the instance (via the agent lookup field), so re-loading its ID re-addresses the same agent from any request in the session.\n\nThe loop is not started: the agent spends nothing until it is prompted or resumed, and any input pending on the conversation is stepped then.\n\nWith a handle, spawn restores an instance instead of minting one: this conversation becomes the committed history of the agent that handle names, so prompting it continues where it left off \u2014 rebuild a conversation's ID from a trace, load it, and spawn it under the handle it belonged to. Fails if that instance already has a runtime entry in this session: a restore must happen before anything else addresses the instance, since by then it may have stepped.",
+            "description": "Spawn the conversation as an agent: a startable, addressable evaluation loop seeded with this conversation's state, tools, and workspace.\n\nEvery spawn mints a unique agent instance — two spawns of an identical conversation are two distinct agents, like two calls to a process spawn. The result is pinned to the instance (via the agent lookup field), so re-loading its ID re-addresses the same agent from any request in the session.\n\nThe loop is not started: the agent spends nothing until it is prompted or resumed, and any input pending on the conversation is stepped then.\n\nWith a handle, spawn restores an instance instead of minting one: this conversation becomes the committed history of the agent that handle names, so prompting it continues where it left off — rebuild a conversation's ID from a trace, load it, and spawn it under the handle it belonged to. Fails if that instance already has a runtime entry in this session: a restore must happen before anything else addresses the instance, since by then it may have stepped.",
             "isDeprecated": false,
             "name": "spawn",
             "type": {
@@ -19496,6 +19905,22 @@
           {
             "args": [],
             "deprecationReason": null,
+            "description": "User-defined defaults read from local .env files",
+            "isDeprecated": false,
+            "name": "userDefaults",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "EnvFile",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
             "description": "A content-hash of the module source. Module sources with the same digest will output the same generated context and convert into the same module instance.",
             "isDeprecated": false,
             "name": "digest",
@@ -20618,22 +21043,6 @@
           {
             "args": [],
             "deprecationReason": null,
-            "description": "User-defined defaults read from local .env files",
-            "isDeprecated": false,
-            "name": "userDefaults",
-            "type": {
-              "kind": "NON_NULL",
-              "name": null,
-              "ofType": {
-                "kind": "OBJECT",
-                "name": "EnvFile",
-                "ofType": null
-              }
-            }
-          },
-          {
-            "args": [],
-            "deprecationReason": null,
             "description": "The clients generated for the module.",
             "isDeprecated": false,
             "name": "configClients",
@@ -21127,7 +21536,7 @@
           },
           {
             "kind": "OBJECT",
-            "name": "ArtifactPath"
+            "name": "ArtifactMatrix"
           },
           {
             "kind": "OBJECT",
@@ -21168,6 +21577,10 @@
           {
             "kind": "OBJECT",
             "name": "Container"
+          },
+          {
+            "kind": "OBJECT",
+            "name": "ContainerRegistryAuthProvider"
           },
           {
             "kind": "OBJECT",
@@ -21271,6 +21684,10 @@
           },
           {
             "kind": "OBJECT",
+            "name": "GitHTTPAuthProvider"
+          },
+          {
+            "kind": "OBJECT",
             "name": "GitPushResult"
           },
           {
@@ -21296,6 +21713,10 @@
           {
             "kind": "OBJECT",
             "name": "Host"
+          },
+          {
+            "kind": "OBJECT",
+            "name": "HostTunnel"
           },
           {
             "kind": "OBJECT",
@@ -21387,6 +21808,14 @@
           },
           {
             "kind": "OBJECT",
+            "name": "Prompt"
+          },
+          {
+            "kind": "OBJECT",
+            "name": "PromptAnswer"
+          },
+          {
+            "kind": "OBJECT",
             "name": "Query"
           },
           {
@@ -21423,7 +21852,15 @@
           },
           {
             "kind": "OBJECT",
+            "name": "ServiceEndpoint"
+          },
+          {
+            "kind": "OBJECT",
             "name": "Socket"
+          },
+          {
+            "kind": "OBJECT",
+            "name": "SocketListener"
           },
           {
             "kind": "OBJECT",
@@ -21837,6 +22274,299 @@
         "possibleTypes": []
       },
       {
+        "description": "A question for the user, answered in the terminal of the client running the session.\n\nSelect the kind of answer wanted to ask it: each selection asks, unless the answer is remembered.",
+        "enumValues": [],
+        "fields": [
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "A unique identifier for this Prompt.",
+            "isDeprecated": false,
+            "name": "id",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "ID",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": "false",
+                "description": "The answer selected to begin with, and the answer when nobody can be asked (the client is not interactive).",
+                "name": "default",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Ask for a yes or no answer.",
+            "isDeprecated": false,
+            "name": "boolean",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "Boolean",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": "\"\"",
+                "description": "The text the answer starts with, and the answer when nobody can be asked (the client is not interactive).",
+                "name": "default",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": "false",
+                "description": "Accept several lines.",
+                "name": "multiline",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Ask for a text answer.",
+            "isDeprecated": false,
+            "name": "string",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": "false",
+                "description": "Accept several lines.",
+                "name": "multiline",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Ask for a secret value, masking the user's input.\n\nThe answer is never remembered beyond the session. When nobody can be asked (the client is not interactive), this is an error.",
+            "isDeprecated": false,
+            "name": "secret",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Secret",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "What identifies the choice in the answer; unique among the choices.",
+                "name": "id",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              },
+              {
+                "defaultValue": null,
+                "description": "The choice, as shown to the user.",
+                "name": "label",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              },
+              {
+                "defaultValue": "\"\"",
+                "description": "What choosing it means, shown beneath the label.",
+                "name": "description",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": "false",
+                "description": "Recommend this choice, which is marked so and selected to begin with. At most one choice is recommended.\n\nIt is the answer when nobody can be asked (the client is not interactive).",
+                "name": "recommended",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Offer one more choice to answer with, after those already offered.\n\nThe choices are only asked for by choice: the other kinds of answer take none.",
+            "isDeprecated": false,
+            "name": "withChoice",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Prompt",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": "false",
+                "description": "Let the user answer in their own words instead of making a choice.",
+                "name": "allowOther",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": "false",
+                "description": "Let the user attach notes to their answer.",
+                "name": "allowNotes",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Ask for one of the choices offered with withChoice; at least two are needed.\n\nThe answers are remembered per set of choices: another set of choices is another question.\n\nWhen nobody can be asked (the client is not interactive), the recommended choice is the answer; without one, this is an error.",
+            "isDeprecated": false,
+            "name": "choice",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "PromptAnswer",
+                "ofType": null
+              }
+            }
+          }
+        ],
+        "inputFields": [],
+        "kind": "OBJECT",
+        "name": "Prompt",
+        "possibleTypes": []
+      },
+      {
+        "description": "The user's answer to a question with choices.",
+        "enumValues": [],
+        "fields": [
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "A unique identifier for this PromptAnswer.",
+            "isDeprecated": false,
+            "name": "id",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "ID",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "The ID of the choice made, or an empty string when the user answered in their own words (other).",
+            "isDeprecated": false,
+            "name": "choice",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "The user's answer in their own words, instead of a choice; an empty string when they made one.",
+            "isDeprecated": false,
+            "name": "other",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "Notes the user attached to their answer; may be empty.",
+            "isDeprecated": false,
+            "name": "notes",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              }
+            }
+          }
+        ],
+        "inputFields": [],
+        "kind": "OBJECT",
+        "name": "PromptAnswer",
+        "possibleTypes": []
+      },
+      {
         "description": "The root of the DAG.",
         "enumValues": [],
         "fields": [
@@ -22088,6 +22818,37 @@
             "args": [
               {
                 "defaultValue": null,
+                "description": "A socket serving dagger.git.v1.GitHTTPAuth.",
+                "name": "socket",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "ID",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Use a server on this socket to obtain Git HTTP credentials on demand.",
+            "isDeprecated": false,
+            "name": "gitHttpAuthProvider",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "GitHTTPAuthProvider",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
                 "description": "URL of the git repository.\n\nCan be formatted as `https://{host}/{owner}/{repo}`, `git@{host}:{owner}/{repo}`.\n\nSuffix \".git\" is optional.",
                 "name": "url",
                 "type": {
@@ -22159,6 +22920,16 @@
                   "name": "ID",
                   "ofType": null
                 }
+              },
+              {
+                "defaultValue": null,
+                "description": "Ask this provider for HTTP credentials for this remote. Cannot be combined with other authentication options.",
+                "name": "httpAuthProvider",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "ID",
+                  "ofType": null
+                }
               }
             ],
             "deprecationReason": null,
@@ -22171,6 +22942,37 @@
               "ofType": {
                 "kind": "OBJECT",
                 "name": "GitRepository",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "A socket serving dagger.registry.v1.ContainerRegistryAuth.",
+                "name": "socket",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "ID",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Use a server on this socket to obtain container registry credentials on demand.",
+            "isDeprecated": false,
+            "name": "containerRegistryAuthProvider",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "ContainerRegistryAuthProvider",
                 "ofType": null
               }
             }
@@ -22245,6 +23047,16 @@
                 "type": {
                   "kind": "SCALAR",
                   "name": "String",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": "false",
+                "description": "Whether a file of one copy of this volume may be added to a copy that lacks it.\n\nWhen Dagger Cloud starts a check on a new engine, it fills the volume from the copies that earlier runs saved. If this is true and several copies are available, as when a check was split over several engines, the volume gets the files of all of them. A file that several copies have stays as the first copy has it.\n\nSet it for volumes whose files stand alone: downloads, and caches that store each entry under a hash.\n\nDo not set it for volumes whose files have to match each other, such as the incremental build state of tsc.\n\nIt is part of the volume's identity, as sharing and owner are: the volume with this set and the volume with the same key without it are two volumes. Adding it to a volume that has been used starts a new, empty volume.",
+                "name": "mergeable",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
                   "ofType": null
                 }
               }
@@ -22486,6 +23298,47 @@
             }
           },
           {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The question, as Markdown.",
+                "name": "message",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              },
+              {
+                "defaultValue": null,
+                "description": "Remember answers beyond the session under this key, in the user's configuration (prompt-answers.json in Dagger's configuration directory, where they can be removed), for the asking module only. The user is told so when asked.\n\nOnly modules loaded from git are remembered so; secrets never are.",
+                "name": "key",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Ask the user a question.\n\nNothing is asked until an answer is selected from the returned Prompt, in the terminal of the client running the session, which shows who asks: the agent, module and function, as the engine knows them.\n\nAnswers are remembered for the session, per asking module, message and kind of answer (and, for a choice, the choices offered).\n\nA module function that asks is never reused for another call, and neither is what it returns: calls on an object it returns are made again for each call of the function.",
+            "isDeprecated": false,
+            "name": "prompt",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Prompt",
+                "ofType": null
+              }
+            }
+          },
+          {
             "args": [],
             "deprecationReason": null,
             "description": "Queries the host environment.",
@@ -22594,6 +23447,38 @@
               "ofType": {
                 "kind": "SCALAR",
                 "name": "Platform",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "Allocate a socket listener and return its ID. The SDK registers the server separately.",
+            "isDeprecated": false,
+            "name": "socketListener",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "ID",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "A service with no endpoints. Add endpoints with Service.withEndpoint.",
+            "isDeprecated": false,
+            "name": "service",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Service",
                 "ofType": null
               }
             }
@@ -23053,7 +23938,7 @@
               },
               {
                 "defaultValue": null,
-                "description": "The provider serving the model, e.g. \"openai\". Overrides the provider otherwise inferred from the model name \u2014 useful when the name matches no known pattern (e.g. a fine-tune), or matches the wrong one.",
+                "description": "The provider serving the model, e.g. \"openai\". Overrides the provider otherwise inferred from the model name — useful when the name matches no known pattern (e.g. a fine-tune), or matches the wrong one.",
                 "name": "provider",
                 "type": {
                   "kind": "SCALAR",
@@ -23088,6 +23973,37 @@
               "ofType": {
                 "kind": "OBJECT",
                 "name": "LLMContent",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The opaque runtime handle minted by the spawn that created the agent.",
+                "name": "handle",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Look up a live agent by its runtime handle, in this session or any other session of the engine.\n\nThe handle is the capability: any client of the engine that holds an agent's handle may address it, as published on its loop span as dagger.io/agent.id. Fails if the handle names no live agent: one that was never spawned or restored, or whose owning session has ended. An agent of this session is found first; otherwise a handle restored into more than one other session is ambiguous, and refused.\n\nThe agent still lives in, and dies with, the session that spawned it: messages sent from here are consumed by its loop in that session, and traced there. The returned agent stays bound to that one instance; once its session ends, it names no live agent, even if another session restores the same handle. Verbs that exchange session-bound values with an agent of another session (seed, snapshot, reseed, notify across sessions) are not supported yet: read its conversation with messages, transcript, lastReply and tokenUsage instead. Blocking waits across sessions are not checked for deadlock cycles.\n\nUnlike LLM.agent, which reconstructs an agent value without checking it, this is the checked lookup.",
+            "isDeprecated": false,
+            "name": "agent",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Agent",
                 "ofType": null
               }
             }
@@ -23793,7 +24709,7 @@
         "possibleTypes": []
       },
       {
-        "description": "A content-addressed service providing TCP connectivity.",
+        "description": "A set of named endpoints with one lifecycle. The service starts when a client needs one of its endpoints, and stops when no client needs it.",
         "enumValues": [],
         "fields": [
           {
@@ -23911,43 +24827,6 @@
             }
           },
           {
-            "args": [
-              {
-                "defaultValue": null,
-                "description": "The exposed port number for the endpoint",
-                "name": "port",
-                "type": {
-                  "kind": "SCALAR",
-                  "name": "Int",
-                  "ofType": null
-                }
-              },
-              {
-                "defaultValue": "\"\"",
-                "description": "Return a URL with the given scheme, eg. http for http://",
-                "name": "scheme",
-                "type": {
-                  "kind": "SCALAR",
-                  "name": "String",
-                  "ofType": null
-                }
-              }
-            ],
-            "deprecationReason": null,
-            "description": "Retrieves an endpoint that clients can use to reach this container.\n\nIf no port is specified, the first exposed port is used. If none exist an error is returned.\n\nIf a scheme is specified, a URL is returned. Otherwise, a host:port pair is returned.",
-            "isDeprecated": false,
-            "name": "endpoint",
-            "type": {
-              "kind": "NON_NULL",
-              "name": null,
-              "ofType": {
-                "kind": "SCALAR",
-                "name": "String",
-                "ofType": null
-              }
-            }
-          },
-          {
             "args": [],
             "deprecationReason": null,
             "description": "Start the service and wait for its health checks to succeed.\n\nServices bound to a Container do not need to be manually started.",
@@ -23987,6 +24866,16 @@
                 "defaultValue": "false",
                 "description": "Bind each tunnel port to a random port on the host.",
                 "name": "random",
+                "type": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": "false",
+                "description": "Listen on all host interfaces (0.0.0.0). Other machines can then connect to the forwarded ports.",
+                "name": "allInterfaces",
                 "type": {
                   "kind": "SCALAR",
                   "name": "Boolean",
@@ -24065,6 +24954,289 @@
                 "ofType": null
               }
             }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "The names of the endpoints.",
+            "isDeprecated": false,
+            "name": "endpoints",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "LIST",
+                "name": null,
+                "ofType": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The name of the endpoint. Example: \"tcp-80\"",
+                "name": "name",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "The endpoint with this name.",
+            "isDeprecated": false,
+            "name": "endpointByName",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "ServiceEndpoint",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The TCP port on the service.",
+                "name": "port",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "Int",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "The endpoint with this TCP binding port. Fails if no endpoint or more than one endpoint matches.",
+            "isDeprecated": false,
+            "name": "endpointByPort",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "ServiceEndpoint",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The absolute path of the Unix socket on the service.",
+                "name": "path",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "The endpoint with this Unix socket binding path. Fails if no endpoint or more than one endpoint matches.",
+            "isDeprecated": false,
+            "name": "endpointByPath",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "ServiceEndpoint",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The name of the endpoint. Use a-z, 0-9 and hyphens.",
+                "name": "name",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              },
+              {
+                "defaultValue": null,
+                "description": "The endpoint.",
+                "name": "endpoint",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "ID",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Add an endpoint, or replace the endpoint with this name.\n\nThe endpoint keeps its backend: services that share endpoints of one container start that container one time.",
+            "isDeprecated": false,
+            "name": "withEndpoint",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Service",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The current name of the endpoint.",
+                "name": "oldName",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              },
+              {
+                "defaultValue": null,
+                "description": "The new name of the endpoint. Use a-z, 0-9 and hyphens.",
+                "name": "newName",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Rename an endpoint. The new name must not belong to another endpoint.",
+            "isDeprecated": false,
+            "name": "withEndpointName",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Service",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The name of the endpoint.",
+                "name": "name",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              },
+              {
+                "defaultValue": null,
+                "description": "The port. 0 is a random port, only for Host.tunnel.",
+                "name": "port",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "Int",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Set the TCP binding port of an existing endpoint. The server port stays the same.",
+            "isDeprecated": false,
+            "name": "withTcpPort",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Service",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The name of the endpoint.",
+                "name": "name",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Remove the endpoint with this name.",
+            "isDeprecated": false,
+            "name": "withoutEndpoint",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Service",
+                "ofType": null
+              }
+            }
           }
         ],
         "inputFields": [],
@@ -24073,7 +25245,257 @@
         "possibleTypes": []
       },
       {
-        "description": "A Unix or TCP/IP socket that can be mounted into a container.",
+        "description": "One way to connect to a service: a port, a unix socket, a stdio server, or any socket. A backend serves it, and a binding puts it in a network.",
+        "enumValues": [],
+        "fields": [
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "A unique identifier for this ServiceEndpoint.",
+            "isDeprecated": false,
+            "name": "id",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "ID",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "The IANA service name of the protocol, for example \"http\". It gives the URL scheme and the default TCP port.",
+            "isDeprecated": false,
+            "name": "appProtocol",
+            "type": {
+              "kind": "SCALAR",
+              "name": "String",
+              "ofType": null
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The IANA service name. Example: \"http\"",
+                "name": "protocol",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Set the IANA service name of the protocol.",
+            "isDeprecated": false,
+            "name": "withAppProtocol",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "ServiceEndpoint",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "The port of a TCP binding. 0 is a random port. Null is no TCP binding.\n\nDefault: the port of the server, or the port of appProtocol.",
+            "isDeprecated": false,
+            "name": "tcpPort",
+            "type": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The port. 0 is a random port, only for Host.tunnel.",
+                "name": "port",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "Int",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Set the port of a TCP binding.",
+            "isDeprecated": false,
+            "name": "withTcpPort",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "ServiceEndpoint",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "Remove the TCP binding.",
+            "isDeprecated": false,
+            "name": "withoutTcpPort",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "ServiceEndpoint",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "The path of a unix socket binding. Null is no unix socket binding.\n\nDefault: the path of the server, for a unix socket.",
+            "isDeprecated": false,
+            "name": "unixPath",
+            "type": {
+              "kind": "SCALAR",
+              "name": "String",
+              "ofType": null
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The absolute path. Example: \"/run/docker.sock\"",
+                "name": "path",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Set the path of a unix socket binding.",
+            "isDeprecated": false,
+            "name": "withUnixPath",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "ServiceEndpoint",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "Remove the unix socket binding.",
+            "isDeprecated": false,
+            "name": "withoutUnixPath",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "ServiceEndpoint",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "How a binding can forward the endpoint. Default: ANY_PROTOCOL. A UDP port is always IP.",
+            "isDeprecated": false,
+            "name": "forwardLevel",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "ENUM",
+                "name": "ForwardLevel",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "The forward level.",
+                "name": "level",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "ENUM",
+                    "name": "ForwardLevel",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Set how a binding can forward the endpoint. A setting that breaks the level fails.",
+            "isDeprecated": false,
+            "name": "withForwardLevel",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "ServiceEndpoint",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "The socket of the endpoint. Connect to it from native code, or mount it with Container.withUnixSocket.\n\nIt fails at the forward level IP.",
+            "isDeprecated": false,
+            "name": "socket",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Socket",
+                "ofType": null
+              }
+            }
+          }
+        ],
+        "inputFields": [],
+        "kind": "OBJECT",
+        "name": "ServiceEndpoint",
+        "possibleTypes": []
+      },
+      {
+        "description": "A Unix or TCP/IP socket that can be mounted into a container, or that a client can connect to.",
         "enumValues": [],
         "fields": [
           {
@@ -24091,11 +25513,138 @@
                 "ofType": null
               }
             }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "An endpoint that connects to this socket. Add it to a service with Service.withEndpoint.",
+            "isDeprecated": false,
+            "name": "asServiceEndpoint",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "ServiceEndpoint",
+                "ofType": null
+              }
+            }
           }
         ],
         "inputFields": [],
         "kind": "OBJECT",
         "name": "Socket",
+        "possibleTypes": []
+      },
+      {
+        "description": "The right to serve a socket in this session. Share its socket with clients.",
+        "enumValues": [],
+        "fields": [
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "A unique identifier for this SocketListener.",
+            "isDeprecated": false,
+            "name": "id",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "ID",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "The socket that clients can connect to. It does not grant the right to serve.",
+            "isDeprecated": false,
+            "name": "socket",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Socket",
+                "ofType": null
+              }
+            }
+          }
+        ],
+        "inputFields": [],
+        "kind": "OBJECT",
+        "name": "SocketListener",
+        "possibleTypes": []
+      },
+      {
+        "description": "An object whose serve function accepts connections for the lifetime of a socket.",
+        "enumValues": [],
+        "fields": [
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "",
+            "isDeprecated": false,
+            "name": "id",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "ID",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "args": [
+              {
+                "defaultValue": null,
+                "description": "",
+                "name": "listener",
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "ID",
+                    "ofType": null
+                  }
+                }
+              }
+            ],
+            "deprecationReason": null,
+            "description": "Serve connections until the engine stops the server.",
+            "isDeprecated": false,
+            "name": "serve",
+            "type": {
+              "kind": "SCALAR",
+              "name": "Void",
+              "ofType": null
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": "Return a socket that starts this object's serve function on demand.",
+            "isDeprecated": false,
+            "name": "asSocket",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "Socket",
+                "ofType": null
+              }
+            }
+          }
+        ],
+        "inputFields": [],
+        "kind": "INTERFACE",
+        "name": "SocketServer",
         "possibleTypes": []
       },
       {
@@ -25637,7 +27186,7 @@
               }
             ],
             "deprecationReason": null,
-            "description": "Integrate source commits into this workspace and return the result, preserving this workspace's uncommitted changes and metadata.\n\nFast-forward when the selected commits include all new ancestors of their tip; otherwise cherry-pick them oldest first. Already integrated commits and patches already present are skipped. Any conflict fails the operation. Source uncommitted changes are not transferred; merge them explicitly if needed. Use compareCommitsFrom to preview the integration.\n\nA local receiver is snapshotted automatically; untracked files require interactive approval. The checkout is not modified. Export the result with an explicit path to write it to a checkout.\n\nCherry-picks preserve the source author and author date, use the calling client's Git config for committer identity, and reuse the source committer date for reproducible hashes. Origin trailers track cherry-picked commits. Divergent merge commits require manual integration.",
+            "description": "Integrate source commits into this workspace and return the result, preserving this workspace's uncommitted changes and metadata.\n\nFast-forward when the selected commits include all new ancestors of their tip; otherwise cherry-pick them oldest first. Already integrated commits and patches already present are skipped. Any conflict fails the operation. Source uncommitted changes are not transferred; merge them explicitly if needed. Use compareCommitsFrom to preview the integration.\n\nA local receiver is snapshotted automatically; untracked files require interactive approval. The checkout is not modified. Export the result with an explicit path to write it to a checkout.\n\nCherry-picks preserve the source author and author date, use the calling client's Git config for committer identity, and reuse the source committer date for reproducible hashes. When a module or an agent pulls, that identity is used only with the owner's approval, otherwise the commits are attributed to the agent that asked (see withCommit); a fast-forward commits nothing and needs no committer. Origin trailers track cherry-picked commits. Divergent merge commits require manual integration.",
             "isDeprecated": false,
             "name": "withCommitsFrom",
             "type": {
@@ -25696,7 +27245,7 @@
               },
               {
                 "defaultValue": null,
-                "description": "Author and committer name. Defaults to git config user.name in the calling client's working directory, otherwise Dagger.",
+                "description": "Author and committer name. Defaults to git config user.name in the calling client's working directory, otherwise Dagger. A module or agent gets that default only with the owner's approval, otherwise the asking agent's name.",
                 "name": "authorName",
                 "type": {
                   "kind": "SCALAR",
@@ -25706,7 +27255,7 @@
               },
               {
                 "defaultValue": null,
-                "description": "Author and committer email. Defaults to git config user.email in the calling client's working directory, otherwise dagger@localhost.",
+                "description": "Author and committer email. Defaults to git config user.email in the calling client's working directory, otherwise dagger@localhost. A module or agent gets that default only with the owner's approval, otherwise <agent>@<trace ID>.",
                 "name": "authorEmail",
                 "type": {
                   "kind": "SCALAR",
@@ -25726,7 +27275,7 @@
               }
             ],
             "deprecationReason": null,
-            "description": "Create a Git commit from a changeset and return a stable workspace with HEAD advanced.\n\nThe changeset is three-way merged into both HEAD and the frozen working tree. Compatible unselected edits remain uncommitted; incoming changes need not already be in the working tree. Conflicts with either tree fail without modifying the workspace. Empty changesets, or changes already present in HEAD, fail with nothing to commit.\n\nA local workspace is snapshotted automatically before committing; untracked files require interactive approval. The host checkout is not modified.\n\nMissing author fields are resolved from Git config in the calling client's working directory at commit time, then recorded explicitly for reproducible commits. Unconfigured fields default to Dagger and dagger@localhost.",
+            "description": "Create a Git commit from a changeset and return a stable workspace with HEAD advanced.\n\nThe changeset is three-way merged into both HEAD and the frozen working tree. Compatible unselected edits remain uncommitted; incoming changes need not already be in the working tree. Conflicts with either tree fail without modifying the workspace. Empty changesets, or changes already present in HEAD, fail with nothing to commit.\n\nA local workspace is snapshotted automatically before committing; untracked files require interactive approval. The host checkout is not modified.\n\nMissing author fields are resolved from Git config in the calling client's working directory at commit time, then recorded explicitly for reproducible commits. Unconfigured fields default to Dagger and dagger@localhost. When a module or an agent commits, that identity is used only with the owner's approval; if it is denied or cannot be asked, the commit is attributed to the agent that asked, as <agent>@<trace ID> named for the agent (for a module without an agent, the module's name; otherwise dagger), or as Dagger <dagger@localhost> outside a trace.",
             "isDeprecated": false,
             "name": "withCommit",
             "type": {
@@ -25767,7 +27316,7 @@
               }
             ],
             "deprecationReason": null,
-            "description": "Move this workspace's Git HEAD to a commit and return the resulting stable workspace.\n\nA local workspace is snapshotted automatically before resetting; untracked files require interactive approval. The host checkout is not modified. By default the difference between the previous working tree and the target commit stays uncommitted, as with git reset --mixed, so history can be reworked and reapplied with withCommit \u2014 e.g. to amend the latest commit message, reset to its parent and commit again.\n\nWith hard, the working tree is reset to the commit and every uncommitted change is discarded.\n\nCommits orphaned by the reset are not preserved: the frozen repository keeps reachable history only, so a reset cannot be undone by resetting forward again.",
+            "description": "Move this workspace's Git HEAD to a commit and return the resulting stable workspace.\n\nA local workspace is snapshotted automatically before resetting; untracked files require interactive approval. The host checkout is not modified. By default the difference between the previous working tree and the target commit stays uncommitted, as with git reset --mixed, so history can be reworked and reapplied with withCommit — e.g. to amend the latest commit message, reset to its parent and commit again.\n\nWith hard, the working tree is reset to the commit and every uncommitted change is discarded.\n\nCommits orphaned by the reset are not preserved: the frozen repository keeps reachable history only, so a reset cannot be undone by resetting forward again.",
             "isDeprecated": false,
             "name": "withReset",
             "type": {
@@ -26091,7 +27640,7 @@
               },
               {
                 "defaultValue": null,
-                "description": "The text to match.",
+                "description": "The text to match.\n\nA pattern matching too much fails the search: more than 2000 results without a limit, or results over about 8 MiB with or without one (see limit).",
                 "name": "pattern",
                 "type": {
                   "kind": "NON_NULL",
@@ -26175,7 +27724,7 @@
               },
               {
                 "defaultValue": null,
-                "description": "Limit the number of results to return",
+                "description": "Limit the number of results to return.\n\nWithout a limit, a search matching more than 2000 results fails; a limit replaces that cap, truncating the results instead. Either way, a search whose results (paths, matched lines and submatches) exceed about 8 MiB fails.",
                 "name": "limit",
                 "type": {
                   "kind": "SCALAR",
@@ -28002,7 +29551,7 @@
             "args": [
               {
                 "defaultValue": null,
-                "description": "Only include artifacts matching these path patterns, as with checks and services. A path selects that path and its children.",
+                "description": "Include whole matrix addresses or path patterns. A path selects itself and its children.",
                 "name": "include",
                 "type": {
                   "kind": "LIST",
@@ -28835,7 +30384,7 @@
               "name": null,
               "ofType": {
                 "kind": "OBJECT",
-                "name": "Changeset",
+                "name": "Generator",
                 "ofType": null
               }
             }

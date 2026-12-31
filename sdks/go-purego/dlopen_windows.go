@@ -11,3 +11,11 @@ func openLibrary(libPath string) (uintptr, error) {
 	}
 	return uintptr(h), nil
 }
+
+func lookupSymbol(handle uintptr, name string) (uintptr, error) {
+	return syscall.GetProcAddress(syscall.Handle(handle), name)
+}
+
+func closeLibrary(handle uintptr) error {
+	return syscall.FreeLibrary(syscall.Handle(handle))
+}

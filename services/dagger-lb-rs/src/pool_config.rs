@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::net::ToSocketAddrs;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -28,6 +28,78 @@ pub struct PoolConfigFile {
     pub protected_rw: Vec<PoolNodeSpec>,
     #[serde(default)]
     pub isolated_pr_ro: Vec<PoolNodeSpec>,
+}
+
+/// Strictly validates a `host:port` or `[ipv6]:port` endpoint string (port in `1..=65535`).
+pub fn validate_host_port(endpoint: &str) -> Result<(), String> {
+    if endpoint.is_empty()
+        || endpoint
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'/' | b'?' | b'#' | b'@'))
+    {
+        return Err(format!(
+            "invalid upstream endpoint '{endpoint}': expected host:port"
+        ));
+    }
+    let (host, port_str) = if let Some(rest) = endpoint.strip_prefix('[') {
+        let Some((ipv6_str, after)) = rest.split_once(']') else {
+            return Err(format!(
+                "invalid IPv6 upstream endpoint '{endpoint}': missing closing ']'"
+            ));
+        };
+        let Some(port_s) = after.strip_prefix(':') else {
+            return Err(format!(
+                "invalid IPv6 upstream endpoint '{endpoint}': expected [ipv6]:port"
+            ));
+        };
+        if ipv6_str.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(format!("invalid IPv6 literal in endpoint '{endpoint}'"));
+        }
+        (ipv6_str, port_s)
+    } else {
+        let Some((h, port_s)) = endpoint.rsplit_once(':') else {
+            return Err(format!(
+                "invalid upstream endpoint '{endpoint}': expected host:port"
+            ));
+        };
+        if h.is_empty() || h.contains([':', '[', ']']) {
+            return Err(format!(
+                "invalid host in upstream endpoint '{endpoint}': expected host:port"
+            ));
+        }
+        let is_ip = h.parse::<IpAddr>().is_ok();
+        let is_hostname = h.len() <= 253
+            && h.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            });
+        if !is_ip && !is_hostname {
+            return Err(format!(
+                "invalid hostname or IP in upstream endpoint '{endpoint}'"
+            ));
+        }
+        (h, port_s)
+    };
+    let _ = host;
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "invalid port in upstream endpoint '{endpoint}': expected 1..=65535"
+        ));
+    }
+    let port: u16 = port_str
+        .parse()
+        .map_err(|_| format!("port out of range in upstream endpoint '{endpoint}'"))?;
+    if port == 0 {
+        return Err(format!(
+            "port 0 forbidden in upstream endpoint '{endpoint}'"
+        ));
+    }
+    Ok(())
 }
 
 /// Parses an upstream spec formatted as either `engine-id=host:port` or `host:port`.
@@ -55,11 +127,7 @@ pub fn parse_upstream_spec(
             trimmed.to_string(),
         )
     };
-    if !endpoint.contains(':') {
-        return Err(format!(
-            "invalid upstream endpoint '{endpoint}': expected host:port"
-        ));
-    }
+    validate_host_port(&endpoint)?;
     Ok(PoolNodeSpec {
         engine_id,
         endpoint,
@@ -89,6 +157,10 @@ pub fn build_router_from_sources(
     let mut seen = HashSet::new();
 
     for spec in cfg.protected_rw.iter().chain(rw_specs.iter()) {
+        if spec.engine_id.trim().is_empty() {
+            return Err("engine_id must not be empty".to_string());
+        }
+        validate_host_port(&spec.endpoint)?;
         if !seen.insert(spec.engine_id.clone()) {
             return Err(format!("duplicate engine_id '{}'", spec.engine_id));
         }
@@ -105,6 +177,10 @@ pub fn build_router_from_sources(
     }
 
     for spec in cfg.isolated_pr_ro.iter().chain(pr_specs.iter()) {
+        if spec.engine_id.trim().is_empty() {
+            return Err("engine_id must not be empty".to_string());
+        }
+        validate_host_port(&spec.endpoint)?;
         if !seen.insert(spec.engine_id.clone()) {
             return Err(format!("duplicate engine_id '{}'", spec.engine_id));
         }
@@ -120,7 +196,7 @@ pub fn build_router_from_sources(
         endpoints.push((spec.engine_id.clone(), spec.endpoint.clone()));
     }
 
-    let mut router = RendezvousRouter::new(nodes, max_cpu, max_mem);
+    let mut router = RendezvousRouter::try_new(nodes, max_cpu, max_mem)?;
     for (id, ep) in endpoints {
         router.set_endpoint(id, ep);
     }
@@ -133,6 +209,7 @@ pub fn resolve_headless_dns(
     host_port: &str,
     id_prefix: &str,
 ) -> Result<Vec<(String, String)>, String> {
+    validate_host_port(host_port)?;
     let addrs = host_port
         .to_socket_addrs()
         .map_err(|e| format!("DNS resolution failed for '{host_port}': {e}"))?;
@@ -189,18 +266,28 @@ impl DnsPoolWatcher {
                 if let Some(ref dns) = rw_dns
                     && let Ok(specs) = resolve_headless_dns(dns, "engine-rw")
                 {
-                    let mut r = router
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    r.reconcile_pool_endpoints(EnginePool::ProtectedRw, &specs);
+                    match router.write() {
+                        Ok(mut r) => r.reconcile_pool_endpoints(EnginePool::ProtectedRw, &specs),
+                        Err(_) => {
+                            eprintln!(
+                                "dagger-lb-rs: router lock poisoned in DnsPoolWatcher; stopping watcher"
+                            );
+                            break;
+                        }
+                    }
                 }
                 if let Some(ref dns) = pr_dns
                     && let Ok(specs) = resolve_headless_dns(dns, "engine-pr")
                 {
-                    let mut r = router
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    r.reconcile_pool_endpoints(EnginePool::IsolatedPrRo, &specs);
+                    match router.write() {
+                        Ok(mut r) => r.reconcile_pool_endpoints(EnginePool::IsolatedPrRo, &specs),
+                        Err(_) => {
+                            eprintln!(
+                                "dagger-lb-rs: router lock poisoned in DnsPoolWatcher; stopping watcher"
+                            );
+                            break;
+                        }
+                    }
                 }
             }
         });
@@ -237,7 +324,12 @@ mod tests {
 
         assert!(parse_upstream_spec("missing-port", "engine-rw", 0).is_err());
 
-        let path = std::env::temp_dir().join(format!("ckx-lb-pools-{}.json", std::process::id()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("ckx-lb-pools-{}-{nanos}.json", std::process::id()));
         let cfg = PoolConfigFile {
             max_cpu_bps: Some(9000),
             max_mem_bps: Some(8800),

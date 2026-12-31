@@ -27,10 +27,7 @@ namespace Ckodex.Dagger
         private NativeFunctionTable AcquireFunctions()
         {
             EnsureNotDisposed();
-            if (!Functions.TryAddRef())
-            {
-                throw new ObjectDisposedException(nameof(DaggerLibrary));
-            }
+            ObjectDisposedException.ThrowIf(!Functions.TryAddRef(), this);
             return Functions;
         }
 
@@ -187,7 +184,7 @@ namespace Ckodex.Dagger
             var fn = AcquireFunctions();
             try
             {
-                if (options is null) throw new ArgumentNullException(nameof(options));
+                ArgumentNullException.ThrowIfNull(options);
                 using var leaseStr = Utf8NativeString.CreateRequired(options.LeaseId);
                 using var urnStr = Utf8NativeString.CreateRequired(options.ScopeUrn);
                 using var lockStr = Utf8NativeString.CreateOptional(options.CapabilityLockSha384);

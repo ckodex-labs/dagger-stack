@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -92,11 +93,12 @@ type tapEntry struct {
 }
 
 type observabilityHub struct {
-	mu      sync.Mutex
-	nextSeq uint64
-	nextID  uint64
-	events  []ScopeObservabilityEvent
-	taps    []tapEntry
+	dispatchMu sync.Mutex
+	mu         sync.Mutex
+	nextSeq    uint64
+	nextID     uint64
+	events     []ScopeObservabilityEvent
+	taps       []tapEntry
 }
 
 func newObservabilityHub(initial ScopeObserver) *observabilityHub {
@@ -109,6 +111,9 @@ func newObservabilityHub(initial ScopeObserver) *observabilityHub {
 }
 
 func (h *observabilityHub) emit(ev ScopeObservabilityEvent) {
+	h.dispatchMu.Lock()
+	defer h.dispatchMu.Unlock()
+
 	h.mu.Lock()
 	ev.Seq = h.nextSeq
 	h.nextSeq++
@@ -135,6 +140,7 @@ func (h *observabilityHub) tap(obs ScopeObserver, replay bool) func() {
 	if obs == nil {
 		return func() {}
 	}
+	h.dispatchMu.Lock()
 	h.mu.Lock()
 	id := h.nextID
 	h.nextID++
@@ -148,6 +154,7 @@ func (h *observabilityHub) tap(obs ScopeObserver, replay bool) func() {
 	for _, ev := range hist {
 		obs.OnScopeEvent(ev)
 	}
+	h.dispatchMu.Unlock()
 
 	var once sync.Once
 	return func() {
@@ -335,8 +342,22 @@ func (s *Scope) ExportOTLPJSON(runID, workspace, policyEpoch, trustEpoch string)
 	rootDigest := sha384Hex(fmt.Sprintf("go-scope-merkle|%s|%d", s.scopeURN, len(events)))
 	spans := make([]map[string]any, 0, len(events))
 	for _, ev := range events {
-		startNs := uint64(ev.TimestampUnixMs) * 1_000_000
-		endNs := startNs + ev.DurationMs*1_000_000
+		tsMs := ev.TimestampUnixMs
+		if tsMs < 0 {
+			tsMs = 0
+		}
+		var startNs uint64
+		if uint64(tsMs) > math.MaxUint64/1_000_000 {
+			startNs = math.MaxUint64
+		} else {
+			startNs = uint64(tsMs) * 1_000_000
+		}
+		endNs := startNs
+		if ev.DurationMs > (math.MaxUint64-startNs)/1_000_000 {
+			endNs = math.MaxUint64
+		} else {
+			endNs = startNs + ev.DurationMs*1_000_000
+		}
 		vertex := sha384Hex(fmt.Sprintf("vertex|%s|%s|%s", ev.ScopeURN, ev.LeaseID, ev.EventKind))
 		input := sha384Hex(fmt.Sprintf("input|%d|%s|%s", ev.Seq, ev.Trace.String(), ev.Channel))
 		if ev.ReceiptSHA384 != "" {
@@ -425,6 +446,9 @@ func (s *Scope) ExportOTLPJSON(runID, workspace, policyEpoch, trustEpoch string)
 
 func validateLoopbackURL(raw string) (string, error) {
 	rawURL := strings.TrimSpace(raw)
+	if strings.Contains(rawURL, "://") && !strings.HasPrefix(rawURL, "http://") {
+		return "", fmt.Errorf("loopback http:// URL required, got %q", rawURL)
+	}
 	if !strings.HasPrefix(rawURL, "http://") {
 		rawURL = "http://" + rawURL
 	}
@@ -432,11 +456,29 @@ func validateLoopbackURL(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid loopback URL: %w", err)
 	}
+	if parsed.User != nil {
+		return "", fmt.Errorf("loopback URL must not include userinfo: %q", raw)
+	}
+	if parsed.RawQuery != "" || parsed.ForceQuery {
+		return "", fmt.Errorf("loopback URL must not include query string: %q", raw)
+	}
+	if parsed.Fragment != "" {
+		return "", fmt.Errorf("loopback URL must not include fragment: %q", raw)
+	}
 	host := strings.ToLower(parsed.Hostname())
 	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
 		return "", fmt.Errorf("loopback endpoint required, got %q", parsed.Host)
 	}
-	return strings.TrimRight(rawURL, "/"), nil
+	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+func newLoopbackHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // PushToStudio posts exported OTLP/HTTP JSON to a loopback ckx-dagger studio collector (/v1/traces).
@@ -451,7 +493,7 @@ func (s *Scope) PushToStudio(studioBaseURL, runID, workspace, policyEpoch, trust
 		return err
 	}
 	endpoint := base + "/v1/traces"
-	cli := &http.Client{Timeout: 5 * time.Second}
+	cli := newLoopbackHTTPClient()
 	resp, err := cli.Post(endpoint, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -489,7 +531,7 @@ func (s *Scope) RegisterWithGate(gateBaseURL string) error {
 	if err != nil {
 		return err
 	}
-	cli := &http.Client{Timeout: 5 * time.Second}
+	cli := newLoopbackHTTPClient()
 	resp, err := cli.Post(base+"/v1/scope/register", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -513,15 +555,19 @@ func (s *Scope) PollGateHeartbeat(gateBaseURL string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	cli := &http.Client{Timeout: 5 * time.Second}
+	cli := newLoopbackHTTPClient()
 	resp, err := cli.Post(base+"/v1/scope/heartbeat", "application/json", bytes.NewReader(body))
 	if err != nil {
-		_ = s.RecordHeartbeat(false, false)
+		if hbErr := s.RecordHeartbeat(false, false); hbErr != nil {
+			return false, fmt.Errorf("%w (heartbeat update: %v)", err, hbErr)
+		}
 		return false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		_ = s.RecordHeartbeat(false, false)
+		if hbErr := s.RecordHeartbeat(false, false); hbErr != nil {
+			return false, fmt.Errorf("gate /v1/scope/heartbeat returned HTTP %d (heartbeat update: %v)", resp.StatusCode, hbErr)
+		}
 		return false, fmt.Errorf("gate /v1/scope/heartbeat returned HTTP %d", resp.StatusCode)
 	}
 	var hb struct {
@@ -532,7 +578,9 @@ func (s *Scope) PollGateHeartbeat(gateBaseURL string) (bool, error) {
 		RevokedBy      string `json:"revoked_by"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&hb); err != nil {
-		_ = s.RecordHeartbeat(false, false)
+		if hbErr := s.RecordHeartbeat(false, false); hbErr != nil {
+			return false, fmt.Errorf("%w (heartbeat update: %v)", err, hbErr)
+		}
 		return false, err
 	}
 	if hb.Revoked {
@@ -540,10 +588,18 @@ func (s *Scope) PollGateHeartbeat(gateBaseURL string) (bool, error) {
 		if hb.Quarantined {
 			cause = CancelCause{Kind: CauseQuarantine, Detail: hb.EffectiveCause}
 		}
-		_ = s.RecordHeartbeat(false, true)
+		s.emitEvent(ChannelTelemetry, "I5", "scope.heartbeat", "remote-revoked", false)
 		s.Cancel(cause, CancelHard)
+		hbRec := s.CancelRecord()
+		detail := "gate heartbeat revoked scope"
+		if hbRec != nil {
+			detail = fmt.Sprintf("gate heartbeat revoked scope: effective_cause=%s", hbRec.EffectiveCause.CanonicalString())
+		}
+		s.emitEvent(ChannelDecision, "I5", "scope.heartbeat.revoked", detail, false)
 		return false, nil
 	}
-	_ = s.RecordHeartbeat(true, false)
+	if hbRec := s.RecordHeartbeat(true, false); hbRec != nil {
+		return false, nil
+	}
 	return true, nil
 }

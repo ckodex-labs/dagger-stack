@@ -12,14 +12,14 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use libdagger_adapters::MlDsa87Signer;
 use libdagger_domain::{
     AgentBudget, AgentSandboxPolicy, CachePartition, CacheTrustTier, CachedStateEntry,
-    CapabilityLease, CasAccessMode, CasAccessRequest, Coherence as DomCoherence,
+    CapabilityLease, CasAccessMode, CasAccessRequest, Coherence as DomCoherence, DomainError,
     EvidenceStatus as DomEvidence, LifecycleState as DomLifecycle, ModuleCapabilityManifest,
     Presence as DomPresence, StateReuseRequest, StateVector as DomStateVector,
     Valence as DomValence, sha384_hex, validate_immutable_digest_ref,
@@ -27,6 +27,7 @@ use libdagger_domain::{
 use serde::{Deserialize, Serialize};
 
 use crate::rego_engine::EmbeddedPolicyEngine;
+use crate::scope_registry::is_valid_lease_id;
 use crate::uds_bridge::{GateBridgeRequest, GateBridgeResponse, UnixGateBridgeClient};
 use crate::{
     AdmissionDecision, Coherence, EvidenceStatus, GATE_SCOPE_EVENT_CONTEXT, GateFlightRecorder,
@@ -39,6 +40,24 @@ use crate::{
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
+const MAX_CONSECUTIVE_ACCEPT_ERRORS: u32 = 50;
+
+#[derive(Debug)]
+enum HttpEvalError {
+    Client(String),
+    Internal(String),
+    Unavailable(String),
+}
+
+impl HttpEvalError {
+    fn into_status_and_msg(self) -> (&'static str, String) {
+        match self {
+            Self::Client(msg) => ("400 Bad Request", msg),
+            Self::Internal(msg) => ("500 Internal Server Error", msg),
+            Self::Unavailable(msg) => ("503 Service Unavailable", msg),
+        }
+    }
+}
 
 struct InflightGuard(Arc<AtomicUsize>);
 
@@ -188,7 +207,6 @@ pub struct AdmitModuleHttpRequest {
     pub manifest: ModuleManifestDto,
     pub lease: SignedCapabilityLease,
     pub bundle_json: String,
-    pub trusted_root_json: String,
     pub now_unix_s: u64,
 }
 
@@ -325,11 +343,80 @@ struct GateState {
     cmvp_certificate: String,
 }
 
+impl GateState {
+    fn lock_recorder(&self) -> Result<MutexGuard<'_, GateFlightRecorder>, &'static str> {
+        self.recorder
+            .lock()
+            .map_err(|_| "gate flight recorder mutex poisoned")
+    }
+
+    fn lock_scopes(&self) -> Result<MutexGuard<'_, ScopeRegistry>, &'static str> {
+        self.scopes
+            .lock()
+            .map_err(|_| "gate scope registry mutex poisoned")
+    }
+}
+
+fn is_transient_accept_error(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        ErrorKind::WouldBlock
+            | ErrorKind::Interrupted
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionReset
+            | ErrorKind::TimedOut
+            | ErrorKind::OutOfMemory
+    )
+}
+
+fn drain_finished_workers(workers: &Mutex<Vec<JoinHandle<()>>>) {
+    let finished: Vec<JoinHandle<()>> = match workers.lock() {
+        Ok(mut guard) => {
+            let mut keep = Vec::with_capacity(guard.len());
+            let mut done = Vec::new();
+            for h in guard.drain(..) {
+                if h.is_finished() {
+                    done.push(h);
+                } else {
+                    keep.push(h);
+                }
+            }
+            *guard = keep;
+            done
+        }
+        Err(_) => {
+            eprintln!("ckodex-gate: worker tracking mutex poisoned");
+            return;
+        }
+    };
+    for h in finished {
+        if h.join().is_err() {
+            eprintln!("ckodex-gate: client handler worker panicked");
+        }
+    }
+}
+
+fn join_all_workers(workers: &Mutex<Vec<JoinHandle<()>>>) {
+    let remaining: Vec<JoinHandle<()>> = match workers.lock() {
+        Ok(mut guard) => guard.drain(..).collect(),
+        Err(_) => {
+            eprintln!("ckodex-gate: worker tracking mutex poisoned during shutdown");
+            return;
+        }
+    };
+    for h in remaining {
+        if h.join().is_err() {
+            eprintln!("ckodex-gate: client handler worker panicked during shutdown");
+        }
+    }
+}
+
 /// Running loopback HTTP/1.1 sidecar admission server with bounded concurrency.
 pub struct CkodexGateServer {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl CkodexGateServer {
@@ -362,12 +449,20 @@ impl CkodexGateServer {
         gate_bridge_socket: Option<PathBuf>,
         pinned_trusted_root: Option<Vec<u8>>,
     ) -> std::io::Result<Self> {
+        if max_inflight == 0 {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "max_inflight must be >= 1",
+            ));
+        }
         let listener = TcpListener::bind(bind_addr)?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
         let inflight = Arc::new(AtomicUsize::new(0));
+        let workers: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
+        let workers_bg = Arc::clone(&workers);
         let mut scopes = ScopeRegistry::new();
         if let Some(root_bytes) = pinned_trusted_root.as_deref()
             && let Ok(root_str) = std::str::from_utf8(root_bytes)
@@ -399,12 +494,16 @@ impl CkodexGateServer {
         });
 
         let handle = thread::spawn(move || {
+            let mut consecutive_errs = 0u32;
             while !stop_bg.load(Ordering::SeqCst) {
+                drain_finished_workers(&workers_bg);
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        consecutive_errs = 0;
                         let Some(_guard) = InflightGuard::try_acquire(&inflight, max_inflight)
                         else {
                             let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
                             let _ = write_json_response(
                                 &mut stream,
                                 "503 Service Unavailable",
@@ -413,18 +512,61 @@ impl CkodexGateServer {
                             continue;
                         };
                         let st = Arc::clone(&state);
-                        thread::spawn(move || {
+                        let worker = thread::spawn(move || {
                             let _g = _guard;
-                            let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                            let _ = handle_client(&mut stream, &st);
+                            if let Err(e) = stream.set_nonblocking(false) {
+                                eprintln!("ckodex-gate: failed to clear nonblocking mode: {e}");
+                                return;
+                            }
+                            if let Err(e) = stream.set_read_timeout(Some(Duration::from_secs(5))) {
+                                eprintln!("ckodex-gate: failed to set read timeout: {e}");
+                                return;
+                            }
+                            if let Err(e) = stream.set_write_timeout(Some(Duration::from_secs(5))) {
+                                eprintln!("ckodex-gate: failed to set write timeout: {e}");
+                                return;
+                            }
+                            let res =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    handle_client(&mut stream, &st)
+                                }));
+                            match res {
+                                Ok(Ok(())) => {}
+                                Ok(Err(e)) => {
+                                    eprintln!("ckodex-gate: client connection error: {e}");
+                                }
+                                Err(_) => {
+                                    eprintln!("ckodex-gate: client handler panicked");
+                                }
+                            }
                         });
+                        match workers_bg.lock() {
+                            Ok(mut guard) => guard.push(worker),
+                            Err(_) => {
+                                eprintln!("ckodex-gate: worker tracking mutex poisoned");
+                                let _ = worker.join();
+                            }
+                        }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        consecutive_errs = 0;
                         thread::sleep(Duration::from_millis(5));
                     }
-                    Err(_) => break,
+                    Err(e) if is_transient_accept_error(&e) => {
+                        consecutive_errs = 0;
+                        eprintln!("ckodex-gate: transient accept error: {e}");
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => {
+                        consecutive_errs = consecutive_errs.saturating_add(1);
+                        eprintln!(
+                            "ckodex-gate: accept error ({consecutive_errs}/{MAX_CONSECUTIVE_ACCEPT_ERRORS}): {e}"
+                        );
+                        if consecutive_errs >= MAX_CONSECUTIVE_ACCEPT_ERRORS {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(25));
+                    }
                 }
             }
         });
@@ -433,6 +575,7 @@ impl CkodexGateServer {
             addr,
             stop,
             handle: Some(handle),
+            workers,
         })
     }
 
@@ -443,18 +586,24 @@ impl CkodexGateServer {
 
     pub fn shutdown(mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if let Some(h) = self.handle.take()
+            && h.join().is_err()
+        {
+            eprintln!("ckodex-gate: accept loop panicked during shutdown");
         }
+        join_all_workers(&self.workers);
     }
 }
 
 impl Drop for CkodexGateServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if let Some(h) = self.handle.take()
+            && h.join().is_err()
+        {
+            eprintln!("ckodex-gate: accept loop panicked during drop");
         }
+        join_all_workers(&self.workers);
     }
 }
 
@@ -490,21 +639,26 @@ fn read_http_request<R: Read>(
     let req_line = lines
         .next()
         .ok_or(("400 Bad Request", "missing HTTP request line"))?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts
-        .next()
-        .ok_or(("400 Bad Request", "missing HTTP method"))?
-        .to_string();
-    let path = parts
-        .next()
-        .ok_or(("400 Bad Request", "missing HTTP path"))?
-        .to_string();
-
-    if method.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0))
-        || path.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0))
+    if !req_line.is_ascii()
+        || req_line.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || req_line.split(' ').count() != 3
     {
-        return Err(("400 Bad Request", "CRLF or NUL injection rejected"));
+        return Err(("400 Bad Request", "malformed HTTP request line"));
     }
+    let mut parts = req_line.split(' ');
+    let (Some(method_raw), Some(path_raw), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(("400 Bad Request", "malformed HTTP request line"));
+    };
+    if method_raw.is_empty() || path_raw.is_empty() || !path_raw.starts_with('/') {
+        return Err(("400 Bad Request", "invalid HTTP method or target"));
+    }
+    if version != "HTTP/1.1" && version != "HTTP/1.0" {
+        return Err(("400 Bad Request", "unsupported HTTP version"));
+    }
+    let method = method_raw.to_string();
+    let path = path_raw.to_string();
 
     let mut content_len: Option<usize> = None;
     let mut has_te = false;
@@ -518,8 +672,8 @@ fn read_http_request<R: Read>(
         let key = k.trim();
         let val = v.trim();
         if key.is_empty()
-            || key.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0))
-            || val.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0))
+            || key.bytes().any(|b| b <= 0x20 || b == 0x7f || b >= 0x7f)
+            || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
         {
             return Err(("400 Bad Request", "invalid HTTP header"));
         }
@@ -607,19 +761,45 @@ fn parse_trust_tier(raw: &str) -> Option<CacheTrustTier> {
     }
 }
 
-fn ledger_snapshot(state: &GateState) -> LedgerRootResponse {
-    let rec = state
-        .recorder
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    LedgerRootResponse {
+fn ledger_snapshot(state: &GateState) -> Result<LedgerRootResponse, &'static str> {
+    let rec = state.lock_recorder()?;
+    Ok(LedgerRootResponse {
         status: "ok".to_string(),
         fips_module: state.fips_module.clone(),
         cmvp_certificate: state.cmvp_certificate.clone(),
         receipt_count: rec.len(),
         merkle_root_sha384: rec.root_hex(),
         verifying_key_hex: state.signer.verifying_key_hex(),
-    }
+    })
+}
+
+fn record_and_write_bridge_failure<W: Write>(
+    stream: &mut W,
+    state: &GateState,
+    op: &str,
+    http_status: &'static str,
+    err_msg: String,
+) -> std::io::Result<()> {
+    let mut rec = match state.lock_recorder() {
+        Ok(guard) => guard,
+        Err(msg) => return write_error_json(stream, "503 Service Unavailable", msg),
+    };
+    let leaf = serde_json::json!({
+        "error": err_msg,
+        "event": "scope.bridge.error",
+        "op": op,
+        "status": http_status,
+    })
+    .to_string();
+    let (leaf_idx, root_hex) = rec.record_raw_leaf(leaf.as_bytes());
+    drop(rec);
+    let body = serde_json::json!({
+        "error": err_msg,
+        "local_state_committed": true,
+        "merkle_leaf_index": leaf_idx,
+        "merkle_root_sha384": root_hex,
+    });
+    write_serialized_json(stream, http_status, &body)
 }
 
 fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io::Result<()> {
@@ -631,9 +811,10 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
     };
 
     match (method.as_str(), path.as_str()) {
-        ("GET", "/healthz") | ("GET", "/v1/ledger/root") => {
-            write_serialized_json(stream, "200 OK", &ledger_snapshot(state))
-        }
+        ("GET", "/healthz") | ("GET", "/v1/ledger/root") => match ledger_snapshot(state) {
+            Ok(snap) => write_serialized_json(stream, "200 OK", &snap),
+            Err(msg) => write_error_json(stream, "503 Service Unavailable", msg),
+        },
         ("POST", "/v1/authorize-route") => {
             let req: RouteAuthzRequest = match serde_json::from_slice(&body) {
                 Ok(r) => r,
@@ -645,8 +826,13 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
                     );
                 }
             };
-            let (status, resp) = evaluate_route_request(&req, state);
-            write_serialized_json(stream, status, &resp)
+            match evaluate_route_request(&req, state) {
+                Ok((status, resp)) => write_serialized_json(stream, status, &resp),
+                Err(err) => {
+                    let (status, msg) = err.into_status_and_msg();
+                    write_error_json(stream, status, msg)
+                }
+            }
         }
         ("POST", "/v1/cache-reuse") => {
             let req: CacheReuseHttpRequest = match serde_json::from_slice(&body) {
@@ -661,7 +847,10 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
             };
             match evaluate_cache_reuse_http(&req, state) {
                 Ok((status, resp)) => write_serialized_json(stream, status, &resp),
-                Err(msg) => write_error_json(stream, "400 Bad Request", msg),
+                Err(err) => {
+                    let (status, msg) = err.into_status_and_msg();
+                    write_error_json(stream, status, msg)
+                }
             }
         }
         ("POST", "/v1/evaluate-policy") => {
@@ -677,7 +866,10 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
             };
             match evaluate_rego_policy_http(&req, state) {
                 Ok((status, resp)) => write_serialized_json(stream, status, &resp),
-                Err(msg) => write_error_json(stream, "400 Bad Request", msg),
+                Err(err) => {
+                    let (status, msg) = err.into_status_and_msg();
+                    write_error_json(stream, status, msg)
+                }
             }
         }
         ("POST", "/v1/lease/attenuate") => {
@@ -691,8 +883,13 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
                     );
                 }
             };
-            let (status, resp) = evaluate_lease_attenuate_http(&req, state);
-            write_serialized_json(stream, status, &resp)
+            match evaluate_lease_attenuate_http(&req, state) {
+                Ok((status, resp)) => write_serialized_json(stream, status, &resp),
+                Err(err) => {
+                    let (status, msg) = err.into_status_and_msg();
+                    write_error_json(stream, status, msg)
+                }
+            }
         }
         ("POST", "/v1/module/admit") => {
             let req: AdmitModuleHttpRequest = match serde_json::from_slice(&body) {
@@ -705,8 +902,13 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
                     );
                 }
             };
-            let (status, resp) = evaluate_module_admit_http(&req, state);
-            write_serialized_json(stream, status, &resp)
+            match evaluate_module_admit_http(&req, state) {
+                Ok((status, resp)) => write_serialized_json(stream, status, &resp),
+                Err(err) => {
+                    let (status, msg) = err.into_status_and_msg();
+                    write_error_json(stream, status, msg)
+                }
+            }
         }
         ("POST", "/v1/cas/authorize") => {
             let req: CasAccessHttpRequest = match serde_json::from_slice(&body) {
@@ -721,7 +923,10 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
             };
             match evaluate_cas_access_http(&req, state) {
                 Ok((status, resp)) => write_serialized_json(stream, status, &resp),
-                Err(msg) => write_error_json(stream, "400 Bad Request", msg),
+                Err(err) => {
+                    let (status, msg) = err.into_status_and_msg();
+                    write_error_json(stream, status, msg)
+                }
             }
         }
         ("POST", "/v1/sandbox/authorize-step") => {
@@ -737,7 +942,10 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
             };
             match evaluate_sandbox_step_http(&req, state) {
                 Ok((status, resp)) => write_serialized_json(stream, status, &resp),
-                Err(msg) => write_error_json(stream, "400 Bad Request", msg),
+                Err(err) => {
+                    let (status, msg) = err.into_status_and_msg();
+                    write_error_json(stream, status, msg)
+                }
             }
         }
         ("POST", "/v1/scope/register") => {
@@ -751,25 +959,53 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
                     );
                 }
             };
-            let mut scopes = state
-                .scopes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut rec = state
-                .recorder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (status, resp) = scopes.register(&req, &state.signer, &mut rec);
+            let mut scopes = match state.lock_scopes() {
+                Ok(g) => g,
+                Err(msg) => return write_error_json(stream, "503 Service Unavailable", msg),
+            };
+            let mut rec = match state.lock_recorder() {
+                Ok(g) => g,
+                Err(msg) => return write_error_json(stream, "503 Service Unavailable", msg),
+            };
+            let (status, resp) = match scopes.register(&req, &state.signer, &mut rec) {
+                Ok(r) => r,
+                Err(msg) => return write_error_json(stream, "500 Internal Server Error", msg),
+            };
             drop(rec);
             drop(scopes);
             if resp.admitted
                 && let Some(ref sock) = state.gate_bridge_socket
             {
                 let bridge_req = GateBridgeRequest::RegisterScope(Box::new(req));
-                if let Err(err) =
-                    UnixGateBridgeClient::connect(sock).and_then(|c| c.call(&bridge_req))
-                {
-                    eprintln!("ckodex-gate: GateScopeBridge register forward error: {err}");
+                match UnixGateBridgeClient::connect(sock).and_then(|c| c.call(&bridge_req)) {
+                    Ok(GateBridgeResponse::Registered { .. }) => {}
+                    Ok(GateBridgeResponse::Error { reason }) => {
+                        return record_and_write_bridge_failure(
+                            stream,
+                            state,
+                            "register_scope",
+                            "502 Bad Gateway",
+                            format!("GateScopeBridge register error: {reason}"),
+                        );
+                    }
+                    Ok(_) => {
+                        return record_and_write_bridge_failure(
+                            stream,
+                            state,
+                            "register_scope",
+                            "502 Bad Gateway",
+                            "GateScopeBridge returned unexpected register reply".to_string(),
+                        );
+                    }
+                    Err(err) => {
+                        return record_and_write_bridge_failure(
+                            stream,
+                            state,
+                            "register_scope",
+                            "503 Service Unavailable",
+                            format!("GateScopeBridge register forward error: {err}"),
+                        );
+                    }
                 }
             }
             write_serialized_json(stream, status, &resp)
@@ -785,15 +1021,18 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
                     );
                 }
             };
-            let mut scopes = state
-                .scopes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let rec = state
-                .recorder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (status, resp) = scopes.heartbeat(&req, &state.signer, &rec);
+            let mut scopes = match state.lock_scopes() {
+                Ok(g) => g,
+                Err(msg) => return write_error_json(stream, "503 Service Unavailable", msg),
+            };
+            let rec = match state.lock_recorder() {
+                Ok(g) => g,
+                Err(msg) => return write_error_json(stream, "503 Service Unavailable", msg),
+            };
+            let (status, resp) = match scopes.heartbeat(&req, &state.signer, &rec) {
+                Ok(r) => r,
+                Err(msg) => return write_error_json(stream, "500 Internal Server Error", msg),
+            };
             drop(rec);
             drop(scopes);
             write_serialized_json(stream, status, &resp)
@@ -809,15 +1048,18 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
                     );
                 }
             };
-            let mut scopes = state
-                .scopes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut rec = state
-                .recorder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (status, mut resp) = scopes.revoke(&req, &state.signer, &mut rec);
+            let mut scopes = match state.lock_scopes() {
+                Ok(g) => g,
+                Err(msg) => return write_error_json(stream, "503 Service Unavailable", msg),
+            };
+            let mut rec = match state.lock_recorder() {
+                Ok(g) => g,
+                Err(msg) => return write_error_json(stream, "503 Service Unavailable", msg),
+            };
+            let (status, mut resp) = match scopes.revoke(&req, &state.signer, &mut rec) {
+                Ok(r) => r,
+                Err(msg) => return write_error_json(stream, "500 Internal Server Error", msg),
+            };
             drop(rec);
             drop(scopes);
             if resp.revoked
@@ -831,13 +1073,31 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
                         resp.bridge_notified_cell_ids = notified_cell_ids;
                     }
                     Ok(GateBridgeResponse::Error { reason }) => {
-                        eprintln!("ckodex-gate: GateScopeBridge revoke error: {reason}");
+                        return record_and_write_bridge_failure(
+                            stream,
+                            state,
+                            "revoke_scope",
+                            "502 Bad Gateway",
+                            format!("GateScopeBridge revoke error: {reason}"),
+                        );
                     }
                     Ok(_) => {
-                        eprintln!("ckodex-gate: GateScopeBridge returned unexpected revoke reply");
+                        return record_and_write_bridge_failure(
+                            stream,
+                            state,
+                            "revoke_scope",
+                            "502 Bad Gateway",
+                            "GateScopeBridge returned unexpected revoke reply".to_string(),
+                        );
                     }
                     Err(err) => {
-                        eprintln!("ckodex-gate: GateScopeBridge revoke forward error: {err}");
+                        return record_and_write_bridge_failure(
+                            stream,
+                            state,
+                            "revoke_scope",
+                            "503 Service Unavailable",
+                            format!("GateScopeBridge revoke forward error: {err}"),
+                        );
                     }
                 }
             }
@@ -854,49 +1114,79 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
                     );
                 }
             };
-            let mut scopes = state
-                .scopes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut rec = state
-                .recorder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (status, resp) = scopes.reset(&req, &state.signer, &mut rec);
+            let mut scopes = match state.lock_scopes() {
+                Ok(g) => g,
+                Err(msg) => return write_error_json(stream, "503 Service Unavailable", msg),
+            };
+            let mut rec = match state.lock_recorder() {
+                Ok(g) => g,
+                Err(msg) => return write_error_json(stream, "503 Service Unavailable", msg),
+            };
+            let (status, resp) = match scopes.reset(&req, &mut rec) {
+                Ok(r) => r,
+                Err(msg) => return write_error_json(stream, "500 Internal Server Error", msg),
+            };
             drop(rec);
             drop(scopes);
             if resp.cleared
                 && let Some(ref sock) = state.gate_bridge_socket
             {
                 let bridge_req = GateBridgeRequest::ResetScope(req);
-                if let Err(err) =
-                    UnixGateBridgeClient::connect(sock).and_then(|c| c.call(&bridge_req))
-                {
-                    eprintln!("ckodex-gate: GateScopeBridge reset forward error: {err}");
+                match UnixGateBridgeClient::connect(sock).and_then(|c| c.call(&bridge_req)) {
+                    Ok(GateBridgeResponse::Reset { .. }) => {}
+                    Ok(GateBridgeResponse::Error { reason }) => {
+                        return record_and_write_bridge_failure(
+                            stream,
+                            state,
+                            "reset_scope",
+                            "502 Bad Gateway",
+                            format!("GateScopeBridge reset error: {reason}"),
+                        );
+                    }
+                    Ok(_) => {
+                        return record_and_write_bridge_failure(
+                            stream,
+                            state,
+                            "reset_scope",
+                            "502 Bad Gateway",
+                            "GateScopeBridge returned unexpected reset reply".to_string(),
+                        );
+                    }
+                    Err(err) => {
+                        return record_and_write_bridge_failure(
+                            stream,
+                            state,
+                            "reset_scope",
+                            "503 Service Unavailable",
+                            format!("GateScopeBridge reset forward error: {err}"),
+                        );
+                    }
                 }
             }
             write_serialized_json(stream, status, &resp)
         }
         ("GET", "/v1/scope/status") => {
-            let root_hex = state
-                .recorder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .root_hex();
-            let list = state
-                .scopes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .list_status(root_hex);
+            let root_hex = match state.lock_recorder() {
+                Ok(g) => g.root_hex(),
+                Err(msg) => return write_error_json(stream, "503 Service Unavailable", msg),
+            };
+            let list = match state.lock_scopes() {
+                Ok(g) => g.list_status(root_hex),
+                Err(msg) => return write_error_json(stream, "503 Service Unavailable", msg),
+            };
             write_serialized_json(stream, "200 OK", &list)
         }
         ("GET", p) if p.starts_with("/v1/scope/status/") => {
-            let lease_id = p.trim_start_matches("/v1/scope/status/");
-            let found = state
-                .scopes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get_status(lease_id);
+            let Some(lease_id) = p.strip_prefix("/v1/scope/status/") else {
+                return write_error_json(stream, "400 Bad Request", "invalid scope lease_id");
+            };
+            if !is_valid_lease_id(lease_id) {
+                return write_error_json(stream, "400 Bad Request", "invalid scope lease_id");
+            }
+            let found = match state.lock_scopes() {
+                Ok(g) => g.get_status(lease_id),
+                Err(msg) => return write_error_json(stream, "503 Service Unavailable", msg),
+            };
             match found {
                 Some(summary) => write_serialized_json(stream, "200 OK", &summary),
                 None => {
@@ -911,18 +1201,21 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
 fn evaluate_route_request(
     req: &RouteAuthzRequest,
     state: &GateState,
-) -> (&'static str, RouteAuthzResponse) {
+) -> Result<(&'static str, RouteAuthzResponse), HttpEvalError> {
     let epoch = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
 
-    let scope_denial: Option<(bool, String)> = if let Some(ref sid) = req.scope_lease_id
-        && !sid.trim().is_empty()
-    {
-        state
-            .scopes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .check_scope_active(sid.trim())
-            .err()
+    let mut invalid_scope_id = false;
+    let scope_denial: Option<(bool, String)> = if let Some(ref sid) = req.scope_lease_id {
+        if !is_valid_lease_id(sid) {
+            invalid_scope_id = true;
+            None
+        } else {
+            state
+                .lock_scopes()
+                .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
+                .check_scope_active(sid)
+                .err()
+        }
     } else {
         None
     };
@@ -944,6 +1237,8 @@ fn evaluate_route_request(
         && validate_immutable_digest_ref(artifact).is_err()
     {
         Some("mutable or malformed artifact digest rejected")
+    } else if invalid_scope_id {
+        Some("invalid scope_lease_id")
     } else if scope_quarantined {
         Some("leased scope quarantined")
     } else if scope_denial.is_some() {
@@ -1028,28 +1323,15 @@ fn evaluate_route_request(
         Ok(r) => r,
         Err(e) => {
             eprintln!("ckodex-gate: ML-DSA-87 signing failed: {e}");
-            return (
-                "500 Internal Server Error",
-                RouteAuthzResponse {
-                    allowed: false,
-                    decision: "DENY".to_string(),
-                    mode: "SAFE_HOLD".to_string(),
-                    coherence: "DECOHERENT".to_string(),
-                    cache_partition,
-                    state_vector: vec_state.canonical_str(),
-                    merkle_leaf_index: 0,
-                    merkle_root_sha384: String::new(),
-                    receipt_signature_hex: String::new(),
-                    verifying_key_hex: state.signer.verifying_key_hex(),
-                },
-            );
+            return Err(HttpEvalError::Internal(format!(
+                "ML-DSA-87 signing failed: {e}"
+            )));
         }
     };
 
     let (leaf_idx, root_hex) = state
-        .recorder
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .lock_recorder()
+        .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
         .record_admission(&receipt);
 
     let status = if allowed { "200 OK" } else { "403 Forbidden" };
@@ -1070,15 +1352,17 @@ fn evaluate_route_request(
         receipt_signature_hex: receipt.signature_hex,
         verifying_key_hex: receipt.verifying_key_hex,
     };
-    (status, resp)
+    Ok((status, resp))
 }
 
 fn evaluate_cache_reuse_http(
     req: &CacheReuseHttpRequest,
     state: &GateState,
-) -> Result<(&'static str, CacheReuseHttpResponse), &'static str> {
-    let entry_tier = parse_trust_tier(&req.entry_trust_tier).ok_or("invalid entry_trust_tier")?;
-    let target_tier = parse_trust_tier(&req.target_tier).ok_or("invalid target_tier")?;
+) -> Result<(&'static str, CacheReuseHttpResponse), HttpEvalError> {
+    let entry_tier = parse_trust_tier(&req.entry_trust_tier)
+        .ok_or_else(|| HttpEvalError::Client("invalid entry_trust_tier".to_string()))?;
+    let target_tier = parse_trust_tier(&req.target_tier)
+        .ok_or_else(|| HttpEvalError::Client("invalid target_tier".to_string()))?;
     let epoch = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
 
     let entry = CachedStateEntry {
@@ -1126,11 +1410,10 @@ fn evaluate_cache_reuse_http(
     };
 
     let permit = evaluate_cache_reuse(&entry, &reuse_req, &state.signer)
-        .map_err(|_| "failed to sign cache reuse permit")?;
+        .map_err(|e| HttpEvalError::Internal(format!("failed to sign cache reuse permit: {e}")))?;
     let (leaf_idx, root_hex) = state
-        .recorder
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .lock_recorder()
+        .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
         .record_cache_reuse(&permit);
 
     let status = if permit.allow_reuse {
@@ -1156,17 +1439,23 @@ fn evaluate_cache_reuse_http(
 fn evaluate_rego_policy_http(
     req: &PolicyEvalHttpRequest,
     state: &GateState,
-) -> Result<(&'static str, PolicyEvalHttpResponse), String> {
+) -> Result<(&'static str, PolicyEvalHttpResponse), HttpEvalError> {
     let eng = EmbeddedPolicyEngine::new();
-    let input_str = serde_json::to_string(&req.input).map_err(|e| e.to_string())?;
-    let denies = match req.policy.as_str() {
+    let input_str = serde_json::to_string(&req.input)
+        .map_err(|e| HttpEvalError::Client(format!("invalid policy input JSON: {e}")))?;
+    let eval_res = match req.policy.as_str() {
         "fips_crypto" => eng.evaluate_fips_crypto(&input_str),
         "zone_boundaries" => eng.evaluate_zone_boundaries(&input_str),
         "supply_chain" => eng.evaluate_supply_chain(&input_str),
         "leased_scope" => eng.evaluate_leased_scope(&input_str),
-        other => return Err(format!("unknown policy '{other}'")),
-    }
-    .map_err(|e| e.to_string())?;
+        other => {
+            return Err(HttpEvalError::Client(format!("unknown policy '{other}'")));
+        }
+    };
+    let denies = eval_res.map_err(|e| match e {
+        DomainError::InvalidArgument(msg) => HttpEvalError::Client(msg),
+        other => HttpEvalError::Internal(other.to_string()),
+    })?;
 
     let allowed = denies.is_empty();
     let epoch = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1205,11 +1494,10 @@ fn evaluate_rego_policy_http(
         vec_state,
         &state.signer,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| HttpEvalError::Internal(e.to_string()))?;
     let (leaf_idx, root_hex) = state
-        .recorder
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .lock_recorder()
+        .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
         .record_admission(&receipt);
 
     let status = if allowed { "200 OK" } else { "403 Forbidden" };
@@ -1227,51 +1515,66 @@ fn evaluate_rego_policy_http(
     ))
 }
 
+fn build_cas_entry(dto: &CasAccessEntryDto, epoch: u64) -> Result<CachedStateEntry, HttpEvalError> {
+    let entry_tier = parse_trust_tier(&dto.trust_tier)
+        .ok_or_else(|| HttpEvalError::Client("invalid entry trust_tier".to_string()))?;
+    let state_vector = DomStateVector {
+        presence: DomPresence::Present,
+        valence: if dto.state_coherent {
+            DomValence::Positive
+        } else {
+            DomValence::Negative
+        },
+        coherence: if dto.state_coherent {
+            DomCoherence::Coherent
+        } else {
+            DomCoherence::Decoherent
+        },
+        evidence_status: DomEvidence::Verified,
+        lifecycle: if dto.state_coherent {
+            DomLifecycle::VerifiedHermetic
+        } else {
+            DomLifecycle::Quarantined
+        },
+        epoch,
+        anti_relations: Vec::new(),
+    };
+    Ok(CachedStateEntry {
+        key: dto.key.clone(),
+        capsule_sha384: dto.capsule_sha384.clone(),
+        input_commitments_sha384: dto.input_commitments_sha384.clone(),
+        runtime_sha384: dto.runtime_sha384.clone(),
+        policy_epoch: dto.policy_epoch.clone(),
+        trust_epoch: dto.trust_epoch.clone(),
+        trust_tier: entry_tier,
+        state_vector,
+        created_at_unix_s: dto.created_at_unix_s,
+        expires_at_unix_s: dto.expires_at_unix_s,
+        invalidated: dto.invalidated,
+        invalidation_reason: dto.invalidation_reason.clone(),
+    })
+}
+
 fn evaluate_cas_access_http(
     req: &CasAccessHttpRequest,
     state: &GateState,
-) -> Result<(&'static str, CasAccessHttpResponse), &'static str> {
-    let caller_tier = parse_trust_tier(&req.caller_tier).ok_or("invalid caller_tier")?;
+) -> Result<(&'static str, CasAccessHttpResponse), HttpEvalError> {
+    let caller_tier = parse_trust_tier(&req.caller_tier)
+        .ok_or_else(|| HttpEvalError::Client("invalid caller_tier".to_string()))?;
     let mode = match req.mode.as_str() {
         "read-only" => CasAccessMode::ReadOnly,
         "read-write" => CasAccessMode::ReadWrite,
-        _ => return Err("invalid CAS access mode (expected read-only or read-write)"),
+        _ => {
+            return Err(HttpEvalError::Client(
+                "invalid CAS access mode (expected read-only or read-write)".to_string(),
+            ));
+        }
     };
     let entry_opt = match &req.entry {
-        Some(dto) => {
-            let entry_tier = parse_trust_tier(&dto.trust_tier).ok_or("invalid entry trust_tier")?;
-            let state_vector = DomStateVector {
-                presence: DomPresence::Present,
-                valence: if dto.state_coherent {
-                    DomValence::Positive
-                } else {
-                    DomValence::Negative
-                },
-                coherence: if dto.state_coherent {
-                    DomCoherence::Coherent
-                } else {
-                    DomCoherence::Decoherent
-                },
-                evidence_status: DomEvidence::Verified,
-                lifecycle: DomLifecycle::VerifiedHermetic,
-                epoch: state.epoch.fetch_add(1, Ordering::SeqCst) + 1,
-                anti_relations: Vec::new(),
-            };
-            Some(CachedStateEntry {
-                key: dto.key.clone(),
-                capsule_sha384: dto.capsule_sha384.clone(),
-                input_commitments_sha384: dto.input_commitments_sha384.clone(),
-                runtime_sha384: dto.runtime_sha384.clone(),
-                policy_epoch: dto.policy_epoch.clone(),
-                trust_epoch: dto.trust_epoch.clone(),
-                trust_tier: entry_tier,
-                state_vector,
-                created_at_unix_s: dto.created_at_unix_s,
-                expires_at_unix_s: dto.expires_at_unix_s,
-                invalidated: dto.invalidated,
-                invalidation_reason: dto.invalidation_reason.clone(),
-            })
-        }
+        Some(dto) => Some(build_cas_entry(
+            dto,
+            state.epoch.fetch_add(1, Ordering::SeqCst) + 1,
+        )?),
         None => None,
     };
 
@@ -1288,11 +1591,10 @@ fn evaluate_cas_access_http(
         now_unix_s: req.now_unix_s,
     };
     let permit = evaluate_cas_authorization(entry_opt.as_ref(), &cas_req, &state.signer)
-        .map_err(|_| "failed to sign CAS access permit")?;
+        .map_err(|e| HttpEvalError::Internal(format!("failed to sign CAS access permit: {e}")))?;
     let (leaf_idx, root_hex) = state
-        .recorder
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .lock_recorder()
+        .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
         .record_raw_leaf(&permit.merkle_leaf_bytes());
     let status = if permit.allowed {
         "200 OK"
@@ -1319,27 +1621,35 @@ fn evaluate_cas_access_http(
 fn evaluate_sandbox_step_http(
     req: &SandboxStepHttpRequest,
     state: &GateState,
-) -> Result<(&'static str, SandboxStepHttpResponse), &'static str> {
+) -> Result<(&'static str, SandboxStepHttpResponse), HttpEvalError> {
     if let Some(ref sid) = req.scope_lease_id {
-        let check = state
-            .scopes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .check_scope_active(sid);
+        let check = if !is_valid_lease_id(sid) {
+            Err((false, "invalid scope_lease_id".to_string()))
+        } else {
+            state
+                .lock_scopes()
+                .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
+                .check_scope_active(sid)
+        };
         if let Err((is_q, reason)) = check {
-            let payload = format!(
-                "sandbox-scope-deny|{}|{sid}|{is_q}|{reason}",
-                req.session_id
-            );
+            let payload = serde_json::json!({
+                "event": "sandbox-scope-deny",
+                "quarantined": is_q,
+                "reason": reason,
+                "scope_lease_id": sid,
+                "session_id": req.session_id,
+            })
+            .to_string();
             let sig = state
                 .signer
                 .sign_with_context(payload.as_bytes(), GATE_SCOPE_EVENT_CONTEXT)
                 .map(hex::encode)
-                .unwrap_or_default();
+                .map_err(|e| {
+                    HttpEvalError::Internal(format!("ML-DSA-87 scope deny signing failed: {e}"))
+                })?;
             let (leaf_idx, root_hex) = state
-                .recorder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lock_recorder()
+                .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
                 .record_raw_leaf(payload.as_bytes());
             let mode = if is_q { "QUARANTINED" } else { "DENIED" };
             return Ok((
@@ -1391,11 +1701,10 @@ fn evaluate_sandbox_step_http(
         now_unix_s: req.now_unix_s,
     };
     let permit = evaluate_sandbox_step_authorization(&authz_req, &state.signer)
-        .map_err(|_| "failed to sign sandbox step permit")?;
+        .map_err(|e| HttpEvalError::Internal(format!("failed to sign sandbox step permit: {e}")))?;
     let (leaf_idx, root_hex) = state
-        .recorder
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .lock_recorder()
+        .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
         .record_raw_leaf(&permit.merkle_leaf_bytes());
     let status = if permit.allowed {
         "200 OK"
@@ -1422,15 +1731,14 @@ fn evaluate_sandbox_step_http(
 fn evaluate_lease_attenuate_http(
     req: &AttenuateLeaseHttpRequest,
     state: &GateState,
-) -> (&'static str, AttenuateLeaseHttpResponse) {
+) -> Result<(&'static str, AttenuateLeaseHttpResponse), HttpEvalError> {
     let Some(pool) = parse_trust_tier(&req.requested.allowed_pool) else {
         let leaf = format!("lease-deny|{}|invalid_pool", req.requested.lease_id);
         let (idx, root) = state
-            .recorder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_recorder()
+            .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
             .record_raw_leaf(leaf.as_bytes());
-        return (
+        return Ok((
             "403 Forbidden",
             AttenuateLeaseHttpResponse {
                 allowed: false,
@@ -1439,7 +1747,7 @@ fn evaluate_lease_attenuate_http(
                 merkle_leaf_index: idx,
                 merkle_root_sha384: root,
             },
-        );
+        ));
     };
     let requested_dom = CapabilityLease {
         lease_id: req.requested.lease_id.clone(),
@@ -1461,11 +1769,10 @@ fn evaluate_lease_attenuate_http(
     ) {
         Ok(signed) => {
             let (idx, root) = state
-                .recorder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lock_recorder()
+                .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
                 .record_raw_leaf(&signed.merkle_leaf_bytes());
-            (
+            Ok((
                 "200 OK",
                 AttenuateLeaseHttpResponse {
                     allowed: true,
@@ -1474,16 +1781,15 @@ fn evaluate_lease_attenuate_http(
                     merkle_leaf_index: idx,
                     merkle_root_sha384: root,
                 },
-            )
+            ))
         }
         Err(e) => {
             let leaf = format!("lease-deny|{}|{}", req.requested.lease_id, e);
             let (idx, root) = state
-                .recorder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lock_recorder()
+                .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
                 .record_raw_leaf(leaf.as_bytes());
-            (
+            Ok((
                 "403 Forbidden",
                 AttenuateLeaseHttpResponse {
                     allowed: false,
@@ -1492,7 +1798,7 @@ fn evaluate_lease_attenuate_http(
                     merkle_leaf_index: idx,
                     merkle_root_sha384: root,
                 },
-            )
+            ))
         }
     }
 }
@@ -1500,15 +1806,14 @@ fn evaluate_lease_attenuate_http(
 fn evaluate_module_admit_http(
     req: &AdmitModuleHttpRequest,
     state: &GateState,
-) -> (&'static str, AdmitModuleHttpResponse) {
+) -> Result<(&'static str, AdmitModuleHttpResponse), HttpEvalError> {
     let Some(req_pool) = parse_trust_tier(&req.manifest.required_pool) else {
         let leaf = format!("module-deny|{}|invalid_pool", req.manifest.module_ref);
         let (idx, root) = state
-            .recorder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_recorder()
+            .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
             .record_raw_leaf(leaf.as_bytes());
-        return (
+        return Ok((
             "403 Forbidden",
             AdmitModuleHttpResponse {
                 allowed: false,
@@ -1519,7 +1824,7 @@ fn evaluate_module_admit_http(
                 merkle_leaf_index: idx,
                 merkle_root_sha384: root,
             },
-        );
+        ));
     };
     let manifest_dom = ModuleCapabilityManifest {
         module_ref: req.manifest.module_ref.clone(),
@@ -1531,10 +1836,24 @@ fn evaluate_module_admit_http(
         required_mounts: req.manifest.required_mounts.clone(),
         sbom_formats: req.manifest.sbom_formats.clone(),
     };
-    let effective_root_bytes: &[u8] = state
-        .pinned_trusted_root
-        .as_deref()
-        .unwrap_or(req.trusted_root_json.as_bytes());
+    let Some(effective_root_bytes) = state.pinned_trusted_root.as_deref() else {
+        let (idx, root) = state
+            .lock_recorder()
+            .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
+            .record_raw_leaf(b"module_admit_deny|unpinned_trusted_root");
+        return Ok((
+            "403 Forbidden",
+            AdmitModuleHttpResponse {
+                allowed: false,
+                module_ref: req.manifest.module_ref.clone(),
+                error: Some("pinned trusted root is not configured".to_string()),
+                receipt_signature_hex: String::new(),
+                verifying_key_hex: state.signer.verifying_key_hex(),
+                merkle_leaf_index: idx,
+                merkle_root_sha384: root,
+            },
+        ));
+    };
     match admit_signed_module(
         &manifest_dom,
         &req.lease,
@@ -1544,13 +1863,12 @@ fn evaluate_module_admit_http(
         &state.signer,
     ) {
         Ok((payload, sig_hex)) => {
-            let leaf = format!("{}|{}", payload, sig_hex);
+            let leaf = format!("{payload}|{sig_hex}");
             let (idx, root) = state
-                .recorder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lock_recorder()
+                .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
                 .record_raw_leaf(leaf.as_bytes());
-            (
+            Ok((
                 "200 OK",
                 AdmitModuleHttpResponse {
                     allowed: true,
@@ -1561,16 +1879,15 @@ fn evaluate_module_admit_http(
                     merkle_leaf_index: idx,
                     merkle_root_sha384: root,
                 },
-            )
+            ))
         }
         Err(e) => {
             let leaf = format!("module-deny|{}|{}", req.manifest.module_ref, e);
             let (idx, root) = state
-                .recorder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lock_recorder()
+                .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
                 .record_raw_leaf(leaf.as_bytes());
-            (
+            Ok((
                 "403 Forbidden",
                 AdmitModuleHttpResponse {
                     allowed: false,
@@ -1581,7 +1898,7 @@ fn evaluate_module_admit_http(
                     merkle_leaf_index: idx,
                     merkle_root_sha384: root,
                 },
-            )
+            ))
         }
     }
 }
@@ -1785,7 +2102,8 @@ mod tests {
                     "child_budget_steps": 4,
                     "parent_budget_wall_ms_remaining": 10000,
                     "child_budget_wall_ms": 5000,
-                    "parent_phase": "serving"
+                    "parent_phase": "serving",
+                    "parent_cancelled": false
                 }
             }
         });
@@ -1888,7 +2206,18 @@ mod tests {
 
         let signer = Arc::new(MlDsa87Signer::generate_random().unwrap());
         let mod_signer = MlDsa87Signer::generate_random().unwrap();
-        let srv = CkodexGateServer::start("127.0.0.1:0", signer, 64).unwrap();
+        let mod_vk_sha384 = sha384_hex(&hex::decode(mod_signer.verifying_key_hex()).unwrap());
+        let trusted_root = format!(
+            r#"{{"offlineOnly":true,"tufRequired":false,"tlogs":[{{"hashAlgorithm":"SHA2_384"}}],"trustedSigners":[{{"id":"spiffe://ckodex.internal/ci/signer/modules","algorithm":"ML-DSA-87","verifyingKeySha384":"{mod_vk_sha384}"}}]}}"#
+        );
+        let srv = CkodexGateServer::start_with_config(
+            "127.0.0.1:0",
+            signer,
+            64,
+            None,
+            Some(trusted_root.as_bytes().to_vec()),
+        )
+        .unwrap();
         let addr = srv.local_addr();
 
         // 1. Mint root protected-rw lease
@@ -1975,11 +2304,6 @@ mod tests {
             signature_hex: hex::encode(sig),
         })
         .unwrap();
-        let mod_vk_sha384 = sha384_hex(&hex::decode(mod_signer.verifying_key_hex()).unwrap());
-        let trusted_root = format!(
-            r#"{{"offlineOnly":true,"tufRequired":false,"tlogs":[{{"hashAlgorithm":"SHA2_384"}}],"trustedSigners":[{{"id":"spiffe://ckodex.internal/ci/signer/modules","algorithm":"ML-DSA-87","verifyingKeySha384":"{mod_vk_sha384}"}}]}}"#
-        );
-
         let admit_ok = serde_json::to_string(&AdmitModuleHttpRequest {
             manifest: ModuleManifestDto {
                 module_ref: mod_ref.to_string(),
@@ -1989,16 +2313,15 @@ mod tests {
                 required_secret_schemes: vec!["vault://".to_string()],
                 requires_network: false,
                 required_mounts: vec!["/workspace/mod".to_string()],
-                sbom_formats: vec!["cyclonedx-1.7".to_string()],
+                sbom_formats: vec!["cyclonedx-1.7".to_string(), "spdx-2.3".to_string()],
             },
             lease: child_lease.clone(),
             bundle_json: bundle_json.clone(),
-            trusted_root_json: trusted_root.to_string(),
             now_unix_s: 200,
         })
         .unwrap();
         let (st, admit_body) = http_call(addr, "POST", "/v1/module/admit", &admit_ok);
-        assert!(st.contains("200 OK"));
+        assert!(st.contains("200 OK"), "status={st} body={admit_body}");
         let admit_resp: AdmitModuleHttpResponse = serde_json::from_str(&admit_body).unwrap();
         assert!(admit_resp.allowed);
 
@@ -2012,11 +2335,10 @@ mod tests {
                 required_secret_schemes: vec!["aws+sm://".to_string()],
                 requires_network: false,
                 required_mounts: vec!["/workspace/mod".to_string()],
-                sbom_formats: vec!["cyclonedx-1.7".to_string()],
+                sbom_formats: vec!["cyclonedx-1.7".to_string(), "spdx-2.3".to_string()],
             },
             lease: child_lease,
             bundle_json,
-            trusted_root_json: trusted_root.to_string(),
             now_unix_s: 200,
         })
         .unwrap();
@@ -2288,8 +2610,23 @@ mod tests {
 
     #[test]
     fn scope_registry_cascade_heartbeat_reset_and_sandbox_gate() {
+        use libdagger_adapters::SignedResetEvidence;
+        use libdagger_domain::ResetEvidence;
+
+        let reset_signer = MlDsa87Signer::generate_random().unwrap();
+        let reset_vk_sha384 = sha384_hex(&hex::decode(reset_signer.verifying_key_hex()).unwrap());
+        let trusted_root = format!(
+            r#"{{"offlineOnly":true,"tufRequired":false,"tlogs":[{{"hashAlgorithm":"SHA2_384"}}],"trustedSigners":[{{"id":"spiffe://ckodex.internal/ci/signer/modules","algorithm":"ML-DSA-87","verifyingKeySha384":"{reset_vk_sha384}"}}],"resetAuthorities":[{{"actor":"human:secops","algorithm":"ML-DSA-87","verifyingKeySha384":"{reset_vk_sha384}"}}]}}"#
+        );
         let signer = Arc::new(MlDsa87Signer::generate_random().unwrap());
-        let srv = CkodexGateServer::start("127.0.0.1:0", signer, 16).unwrap();
+        let srv = CkodexGateServer::start_with_config(
+            "127.0.0.1:0",
+            signer,
+            16,
+            None,
+            Some(trusted_root.into_bytes()),
+        )
+        .unwrap();
         let addr = srv.local_addr();
 
         // Register parent + child
@@ -2450,22 +2787,43 @@ mod tests {
         assert!(st.contains("403 Forbidden"));
 
         // Agent self-reset is denied
+        let rogue_signer = MlDsa87Signer::generate_random().unwrap();
+        let rogue_ev = ResetEvidence::new(
+            "urn:ckx:scope:p1",
+            &q_sha,
+            "spiffe://ckodex.internal/agents/coder",
+            "self-clear",
+            1_765_000_000_000,
+        )
+        .unwrap();
+        let rogue_signed = SignedResetEvidence::sign(&rogue_signer, rogue_ev).unwrap();
         let bad_reset = serde_json::json!({
             "scope_urn": "urn:ckx:scope:p1",
             "quarantined_receipt_sha384": q_sha,
             "approved_by_actor": "spiffe://ckodex.internal/agents/coder",
-            "reason": "self-clear"
+            "reason": "self-clear",
+            "reset_evidence": crate::SignedResetEvidenceDto::from_signed(&rogue_signed)
         })
         .to_string();
         let (st, _) = http_call(addr, "POST", "/v1/scope/reset", &bad_reset);
         assert!(st.contains("403 Forbidden"));
 
-        // Human secops reset succeeds and returns signed ResetEvidence allowing re-register
+        // Pinned human secops signed reset succeeds and returns verified ResetEvidence
+        let good_ev = ResetEvidence::new(
+            "urn:ckx:scope:p1",
+            &q_sha,
+            "human:secops",
+            "incident remediated",
+            1_765_000_000_000,
+        )
+        .unwrap();
+        let good_signed = SignedResetEvidence::sign(&reset_signer, good_ev).unwrap();
         let good_reset = serde_json::json!({
             "scope_urn": "urn:ckx:scope:p1",
             "quarantined_receipt_sha384": q_sha,
             "approved_by_actor": "human:secops",
-            "reason": "incident remediated"
+            "reason": "incident remediated",
+            "reset_evidence": crate::SignedResetEvidenceDto::from_signed(&good_signed)
         })
         .to_string();
         let (st, reset_body) = http_call(addr, "POST", "/v1/scope/reset", &good_reset);
@@ -2473,8 +2831,22 @@ mod tests {
         let reset_v: serde_json::Value = serde_json::from_str(&reset_body).unwrap();
         assert_eq!(reset_v["cleared"], true);
 
-        let reg_p_after = serde_json::json!({
+        // Re-using the revoked/quarantined lease_id "p1" is still rejected
+        let reg_p_dup = serde_json::json!({
             "lease_id": "p1",
+            "scope_urn": "urn:ckx:scope:p1",
+            "subject_spiffe_id": "spiffe://ckodex.internal/ci/protected/runner",
+            "reset_evidence": reset_v["reset_evidence"],
+            "heartbeat_interval_ms": 200,
+            "deadline_remaining_ms": 60000
+        })
+        .to_string();
+        let (st, body) = http_call(addr, "POST", "/v1/scope/register", &reg_p_dup);
+        assert!(st.contains("403 Forbidden"), "status={st} body={body}");
+
+        // Registering with a fresh lease_id "p2" after reset succeeds
+        let reg_p_after = serde_json::json!({
+            "lease_id": "p2",
             "scope_urn": "urn:ckx:scope:p1",
             "subject_spiffe_id": "spiffe://ckodex.internal/ci/protected/runner",
             "reset_evidence": reset_v["reset_evidence"],
@@ -2747,5 +3119,27 @@ mod tests {
         assert!(parsed["error"].as_str().unwrap().contains("invalid JSON"));
 
         srv.shutdown();
+    }
+
+    #[test]
+    fn cas_entry_builder_sets_quarantined_lifecycle_when_incoherent() {
+        let dto = CasAccessEntryDto {
+            key: "/v2/x".to_string(),
+            capsule_sha384: "a".repeat(96),
+            input_commitments_sha384: "b".repeat(96),
+            runtime_sha384: "c".repeat(96),
+            policy_epoch: "ep".to_string(),
+            trust_epoch: "tr".to_string(),
+            trust_tier: "protected-rw".to_string(),
+            state_coherent: false,
+            created_at_unix_s: 1,
+            expires_at_unix_s: 100,
+            invalidated: false,
+            invalidation_reason: None,
+        };
+        let entry = build_cas_entry(&dto, 1).unwrap();
+        assert_eq!(entry.state_vector.lifecycle, DomLifecycle::Quarantined);
+        assert_eq!(entry.state_vector.coherence, DomCoherence::Decoherent);
+        assert_eq!(entry.state_vector.valence, DomValence::Negative);
     }
 }

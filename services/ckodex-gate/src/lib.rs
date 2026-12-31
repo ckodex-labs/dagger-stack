@@ -11,7 +11,7 @@
 
 use libdagger_adapters::{
     Cnsa2TimestampVerifier, DeterministicAirgapAdapter, MlDsa87Signer, SignedTimestampEnvelope,
-    TrustStoreGuard, from_authenticated_snapshot, sign_timestamp_envelope,
+    TrustStoreGuard, decode_base64, from_authenticated_snapshot, sign_timestamp_envelope,
     to_authenticated_snapshot, verify_offline_bundle_and_root,
 };
 use libdagger_domain::{
@@ -29,10 +29,10 @@ pub mod server;
 pub mod uds_bridge;
 pub use rego_engine::EmbeddedPolicyEngine;
 pub use scope_registry::{
-    MAX_REGISTERED_SCOPES, ScopeHeartbeatRequest, ScopeHeartbeatResponse, ScopeRegisterRequest,
-    ScopeRegisterResponse, ScopeRegistry, ScopeResetRequest, ScopeResetResponse,
-    ScopeRevokeRequest, ScopeRevokeResponse, ScopeStatusListResponse, ScopeStatusSummary,
-    SignedResetEvidenceDto,
+    MAX_QUARANTINED_URNS, MAX_REGISTERED_SCOPES, ScopeHeartbeatRequest, ScopeHeartbeatResponse,
+    ScopeRegisterRequest, ScopeRegisterResponse, ScopeRegistry, ScopeResetRequest,
+    ScopeResetResponse, ScopeRevokeRequest, ScopeRevokeResponse, ScopeStatusListResponse,
+    ScopeStatusSummary, SignedResetEvidenceDto,
 };
 pub use server::{
     AdmitModuleHttpRequest, AdmitModuleHttpResponse, AttenuateLeaseHttpRequest,
@@ -65,6 +65,34 @@ pub const GATE_SANDBOX_STEP_CONTEXT: &[u8] = b"ckodex.gate.sandbox-step.v1";
 
 /// Domain-separation context for FIPS 204 `ML-DSA-87` cross-process Leased Scope events.
 pub const GATE_SCOPE_EVENT_CONTEXT: &[u8] = b"ckodex.gate.scope-event.v1";
+
+/// Length-prefixed binary encoding eliminating delimiter-injection ambiguity in signed payloads.
+pub(crate) fn encode_signed_fields(domain: &str, fields: &[&str]) -> Vec<u8> {
+    let total = 8 + domain.len() + 8 + fields.iter().map(|f| 8 + f.len()).sum::<usize>();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&(domain.len() as u64).to_be_bytes());
+    out.extend_from_slice(domain.as_bytes());
+    out.extend_from_slice(&(fields.len() as u64).to_be_bytes());
+    for f in fields {
+        out.extend_from_slice(&(f.len() as u64).to_be_bytes());
+        out.extend_from_slice(f.as_bytes());
+    }
+    out
+}
+
+pub(crate) fn encode_signed_fields_with_list(
+    domain: &str,
+    fields: &[&str],
+    list: &[String],
+) -> Vec<u8> {
+    let mut out = encode_signed_fields(domain, fields);
+    out.extend_from_slice(&(list.len() as u64).to_be_bytes());
+    for item in list {
+        out.extend_from_slice(&(item.len() as u64).to_be_bytes());
+        out.extend_from_slice(item.as_bytes());
+    }
+    out
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmissionDecision {
@@ -366,17 +394,25 @@ pub struct AdmissionReceipt {
 }
 
 impl AdmissionReceipt {
-    fn payload_string(
+    fn payload_bytes(
         artifact_ref: &str,
         target_zone: &str,
         caller_spiffe_id: &str,
         evidence_sha384: &str,
         decision: &str,
         state: &StateVector,
-    ) -> String {
-        format!(
-            "{artifact_ref}|{target_zone}|{caller_spiffe_id}|{evidence_sha384}|{decision}|{}",
-            state.canonical_str()
+    ) -> Vec<u8> {
+        let state_str = state.canonical_str();
+        encode_signed_fields(
+            "ckodex.gate.admission.v2",
+            &[
+                artifact_ref,
+                target_zone,
+                caller_spiffe_id,
+                evidence_sha384,
+                decision,
+                &state_str,
+            ],
         )
     }
 
@@ -387,7 +423,7 @@ impl AdmissionReceipt {
                 self.algorithm
             )));
         }
-        let payload = Self::payload_string(
+        let payload = Self::payload_bytes(
             &self.artifact_ref,
             &self.target_zone,
             &self.caller_spiffe_id,
@@ -399,7 +435,7 @@ impl AdmissionReceipt {
             .map_err(|e| DomainError::SlsaUnverified(format!("bad gate receipt pk hex: {e}")))?;
         let sig = hex::decode(&self.signature_hex)
             .map_err(|e| DomainError::SlsaUnverified(format!("bad gate receipt sig hex: {e}")))?;
-        MlDsa87Signer::verify_with_context(&pk, payload.as_bytes(), GATE_ADMISSION_CONTEXT, &sig)
+        MlDsa87Signer::verify_with_context(&pk, &payload, GATE_ADMISSION_CONTEXT, &sig)
     }
 }
 
@@ -435,7 +471,7 @@ pub(crate) fn build_and_sign_receipt(
     signer: &MlDsa87Signer,
 ) -> Result<AdmissionReceipt, DomainError> {
     let decision_str = decision.tag_string();
-    let payload = AdmissionReceipt::payload_string(
+    let payload = AdmissionReceipt::payload_bytes(
         artifact_ref,
         target_zone,
         caller_spiffe_id,
@@ -443,7 +479,7 @@ pub(crate) fn build_and_sign_receipt(
         &decision_str,
         &state,
     );
-    let sig = signer.sign_with_context(payload.as_bytes(), GATE_ADMISSION_CONTEXT)?;
+    let sig = signer.sign_with_context(&payload, GATE_ADMISSION_CONTEXT)?;
     Ok(AdmissionReceipt {
         algorithm: "ML-DSA-87".to_string(),
         artifact_ref: artifact_ref.to_string(),
@@ -694,25 +730,37 @@ pub struct SignedStateReusePermit {
 }
 
 impl SignedStateReusePermit {
-    fn payload_string(
+    fn payload_bytes(
         entry_key: &str,
         allow_reuse: bool,
-        denials_joined: &str,
+        denial_reasons: &[String],
         policy_epoch: &str,
         trust_epoch: &str,
         state_summary: &str,
-    ) -> String {
-        format!(
-            "{entry_key}|{allow_reuse}|{denials_joined}|{policy_epoch}|{trust_epoch}|{state_summary}"
+    ) -> Vec<u8> {
+        let allow_str = if allow_reuse { "true" } else { "false" };
+        encode_signed_fields_with_list(
+            "ckodex.gate.cache-reuse.v2",
+            &[
+                entry_key,
+                allow_str,
+                policy_epoch,
+                trust_epoch,
+                state_summary,
+            ],
+            denial_reasons,
         )
     }
 
     #[must_use]
     pub fn merkle_leaf_bytes(&self) -> Vec<u8> {
-        format!(
-            "reuse|{}|{}|{}",
-            self.entry_key, self.allow_reuse, self.signature_hex
-        )
+        serde_json::json!({
+            "kind": "reuse",
+            "entry_key": self.entry_key,
+            "allow_reuse": self.allow_reuse,
+            "signature_hex": self.signature_hex,
+        })
+        .to_string()
         .into_bytes()
     }
 
@@ -723,10 +771,10 @@ impl SignedStateReusePermit {
                 self.algorithm
             )));
         }
-        let payload = Self::payload_string(
+        let payload = Self::payload_bytes(
             &self.entry_key,
             self.allow_reuse,
-            &self.denial_reasons.join(";"),
+            &self.denial_reasons,
             &self.policy_epoch,
             &self.trust_epoch,
             &self.state_summary,
@@ -735,7 +783,7 @@ impl SignedStateReusePermit {
             .map_err(|e| DomainError::SlsaUnverified(format!("bad reuse permit pk hex: {e}")))?;
         let sig = hex::decode(&self.signature_hex)
             .map_err(|e| DomainError::SlsaUnverified(format!("bad reuse permit sig hex: {e}")))?;
-        MlDsa87Signer::verify_with_context(&pk, payload.as_bytes(), GATE_CACHE_REUSE_CONTEXT, &sig)
+        MlDsa87Signer::verify_with_context(&pk, &payload, GATE_CACHE_REUSE_CONTEXT, &sig)
     }
 }
 
@@ -751,16 +799,15 @@ pub fn evaluate_cache_reuse(
         "{:?}|{:?}|{}",
         dec.resulting_state.valence, dec.resulting_state.coherence, dec.resulting_state.epoch
     );
-    let denials_joined = dec.denial_reasons.join(";");
-    let payload = SignedStateReusePermit::payload_string(
+    let payload = SignedStateReusePermit::payload_bytes(
         &entry.key,
         dec.allow_reuse,
-        &denials_joined,
+        &dec.denial_reasons,
         &req.current_policy_epoch,
         &req.current_trust_epoch,
         &state_summary,
     );
-    let sig = signer.sign_with_context(payload.as_bytes(), GATE_CACHE_REUSE_CONTEXT)?;
+    let sig = signer.sign_with_context(&payload, GATE_CACHE_REUSE_CONTEXT)?;
     Ok(SignedStateReusePermit {
         entry_key: entry.key.clone(),
         allow_reuse: dec.allow_reuse,
@@ -915,6 +962,42 @@ pub fn mint_or_attenuate_lease(
     SignedCapabilityLease::from_domain_signed(&effective, signer)
 }
 
+fn extract_bundle_sbom_components(bundle_bytes: &[u8]) -> Vec<serde_json::Value> {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(bundle_bytes) else {
+        return Vec::new();
+    };
+    if let Some(arr) = v
+        .get("sbom")
+        .and_then(|s| s.get("components"))
+        .and_then(|c| c.as_array())
+    {
+        return arr.clone();
+    }
+    if let Some(arr) = v.get("components").and_then(|c| c.as_array()) {
+        return arr.clone();
+    }
+    if let Some(payload_b64) = v
+        .get("dsseEnvelope")
+        .and_then(|e| e.get("payload"))
+        .and_then(|p| p.as_str())
+        && let Ok(payload_bytes) = decode_base64(payload_b64)
+        && let Ok(payload_val) = serde_json::from_slice::<serde_json::Value>(&payload_bytes)
+        && let Some(pred) = payload_val.get("predicate")
+    {
+        if let Some(arr) = pred
+            .get("sbom")
+            .and_then(|s| s.get("components"))
+            .and_then(|c| c.as_array())
+        {
+            return arr.clone();
+        }
+        if let Some(arr) = pred.get("components").and_then(|c| c.as_array()) {
+            return arr.clone();
+        }
+    }
+    Vec::new()
+}
+
 /// Evaluates module admission against an attenuated lease, offline `ML-DSA-87` bundle, and Rego.
 pub fn admit_signed_module(
     manifest: &ModuleCapabilityManifest,
@@ -927,10 +1010,42 @@ pub fn admit_signed_module(
     let lease_dom = lease.verify_with_authority(&signer.verifying_key_hex())?;
     authorize_module_capabilities(manifest, &lease_dom, now_unix_s)?;
     verify_offline_bundle_and_root(&manifest.module_ref, bundle_bytes, trusted_root_json)?;
-    let receipt_payload = format!(
-        "module-admit|{}|{}|{}|{}",
-        manifest.module_ref, lease.lease_sha384, now_unix_s, "ADMIT"
-    );
+    let digest_part = manifest
+        .module_ref
+        .split_once('@')
+        .map(|(_, d)| d)
+        .unwrap_or("");
+    let sbom_components = extract_bundle_sbom_components(bundle_bytes);
+    let sc_input = serde_json::json!({
+        "build": { "offline": true },
+        "sbom": {
+            "formats": manifest.sbom_formats,
+            "components": sbom_components
+        },
+        "dagger_lock": {
+            "references": [{
+                "name": manifest.module_name,
+                "digest": digest_part
+            }]
+        },
+        "anti_violations": []
+    })
+    .to_string();
+    let sc_denies = EmbeddedPolicyEngine::new().evaluate_supply_chain(&sc_input)?;
+    if !sc_denies.is_empty() {
+        return Err(DomainError::SlsaUnverified(format!(
+            "supply_chain policy denied module: {}",
+            sc_denies.join("; ")
+        )));
+    }
+    let receipt_payload = serde_json::json!({
+        "decision": "ADMIT",
+        "kind": "module-admit",
+        "lease_sha384": lease.lease_sha384,
+        "module_ref": manifest.module_ref,
+        "now_unix_s": now_unix_s,
+    })
+    .to_string();
     let sig = signer.sign_with_context(receipt_payload.as_bytes(), GATE_MODULE_ADMIT_CONTEXT)?;
     Ok((receipt_payload, hex::encode(sig)))
 }
@@ -954,30 +1069,45 @@ pub struct SignedCasAccessPermit {
 }
 
 impl SignedCasAccessPermit {
-    fn payload_string(
+    fn payload_bytes(
         fields: (&str, &str, &str, bool, bool, &str),
-        denials_joined: &str,
+        denial_reasons: &[String],
         epochs: (&str, &str),
         state_summary: &str,
-    ) -> String {
+    ) -> Vec<u8> {
         let (object_key, caller_spiffe_id, mode, allowed, poisoning_attempt, operational_mode) =
             fields;
         let (policy_epoch, trust_epoch) = epochs;
-        format!(
-            "{object_key}|{caller_spiffe_id}|{mode}|{allowed}|{poisoning_attempt}|{operational_mode}|{denials_joined}|{policy_epoch}|{trust_epoch}|{state_summary}"
+        let allowed_s = if allowed { "true" } else { "false" };
+        let poison_s = if poisoning_attempt { "true" } else { "false" };
+        encode_signed_fields_with_list(
+            "ckodex.gate.cas-access.v2",
+            &[
+                object_key,
+                caller_spiffe_id,
+                mode,
+                allowed_s,
+                poison_s,
+                operational_mode,
+                policy_epoch,
+                trust_epoch,
+                state_summary,
+            ],
+            denial_reasons,
         )
     }
 
     #[must_use]
     pub fn merkle_leaf_bytes(&self) -> Vec<u8> {
-        format!(
-            "cas|{}|{}|{}|{}|{}",
-            self.object_key,
-            self.caller_spiffe_id,
-            self.allowed,
-            self.operational_mode,
-            self.signature_hex
-        )
+        serde_json::json!({
+            "kind": "cas",
+            "object_key": self.object_key,
+            "caller_spiffe_id": self.caller_spiffe_id,
+            "allowed": self.allowed,
+            "operational_mode": self.operational_mode,
+            "signature_hex": self.signature_hex,
+        })
+        .to_string()
         .into_bytes()
     }
 
@@ -988,7 +1118,7 @@ impl SignedCasAccessPermit {
                 self.algorithm
             )));
         }
-        let payload = Self::payload_string(
+        let payload = Self::payload_bytes(
             (
                 &self.object_key,
                 &self.caller_spiffe_id,
@@ -997,7 +1127,7 @@ impl SignedCasAccessPermit {
                 self.poisoning_attempt,
                 &self.operational_mode,
             ),
-            &self.denial_reasons.join(";"),
+            &self.denial_reasons,
             (&self.policy_epoch, &self.trust_epoch),
             &self.state_summary,
         );
@@ -1005,7 +1135,7 @@ impl SignedCasAccessPermit {
             .map_err(|e| DomainError::SlsaUnverified(format!("bad cas permit pk hex: {e}")))?;
         let sig = hex::decode(&self.signature_hex)
             .map_err(|e| DomainError::SlsaUnverified(format!("bad cas permit sig hex: {e}")))?;
-        MlDsa87Signer::verify_with_context(&pk, payload.as_bytes(), GATE_CAS_ACCESS_CONTEXT, &sig)
+        MlDsa87Signer::verify_with_context(&pk, &payload, GATE_CAS_ACCESS_CONTEXT, &sig)
     }
 }
 
@@ -1030,8 +1160,7 @@ pub fn evaluate_cas_authorization(
         dec.resulting_state.lifecycle,
         dec.resulting_state.epoch
     );
-    let denials_joined = dec.denial_reasons.join(";");
-    let payload = SignedCasAccessPermit::payload_string(
+    let payload = SignedCasAccessPermit::payload_bytes(
         (
             &req.object_key,
             &req.caller_spiffe_id,
@@ -1040,11 +1169,11 @@ pub fn evaluate_cas_authorization(
             dec.poisoning_attempt,
             operational_mode,
         ),
-        &denials_joined,
+        &dec.denial_reasons,
         (&req.current_policy_epoch, &req.current_trust_epoch),
         &state_summary,
     );
-    let sig = signer.sign_with_context(payload.as_bytes(), GATE_CAS_ACCESS_CONTEXT)?;
+    let sig = signer.sign_with_context(&payload, GATE_CAS_ACCESS_CONTEXT)?;
     Ok(SignedCasAccessPermit {
         object_key: req.object_key.clone(),
         caller_spiffe_id: req.caller_spiffe_id.clone(),
@@ -1096,29 +1225,44 @@ pub struct SignedSandboxStepPermit {
 }
 
 impl SignedSandboxStepPermit {
-    fn payload_string(
+    fn payload_bytes(
         meta: (&str, &str, &str, u32, &str),
         flags: (bool, bool, &str),
-        denials_joined: &str,
-    ) -> String {
+        denial_reasons: &[String],
+    ) -> Vec<u8> {
         let (session_id, agent_spiffe_id, branch_name, step_index, command_sha384) = meta;
         let (allowed, quarantined, operational_mode) = flags;
-        format!(
-            "{session_id}|{agent_spiffe_id}|{branch_name}|{step_index}|{command_sha384}|{allowed}|{quarantined}|{operational_mode}|{denials_joined}"
+        let step_s = step_index.to_string();
+        let allowed_s = if allowed { "true" } else { "false" };
+        let q_s = if quarantined { "true" } else { "false" };
+        encode_signed_fields_with_list(
+            "ckodex.gate.sandbox-step.v2",
+            &[
+                session_id,
+                agent_spiffe_id,
+                branch_name,
+                &step_s,
+                command_sha384,
+                allowed_s,
+                q_s,
+                operational_mode,
+            ],
+            denial_reasons,
         )
     }
 
     #[must_use]
     pub fn merkle_leaf_bytes(&self) -> Vec<u8> {
-        format!(
-            "sandbox|{}|{}|{}|{}|{}|{}",
-            self.session_id,
-            self.agent_spiffe_id,
-            self.step_index,
-            self.allowed,
-            self.operational_mode,
-            self.signature_hex
-        )
+        serde_json::json!({
+            "kind": "sandbox",
+            "session_id": self.session_id,
+            "agent_spiffe_id": self.agent_spiffe_id,
+            "step_index": self.step_index,
+            "allowed": self.allowed,
+            "operational_mode": self.operational_mode,
+            "signature_hex": self.signature_hex,
+        })
+        .to_string()
         .into_bytes()
     }
 
@@ -1129,7 +1273,7 @@ impl SignedSandboxStepPermit {
                 self.algorithm
             )));
         }
-        let payload = Self::payload_string(
+        let payload = Self::payload_bytes(
             (
                 &self.session_id,
                 &self.agent_spiffe_id,
@@ -1138,13 +1282,13 @@ impl SignedSandboxStepPermit {
                 &self.command_sha384,
             ),
             (self.allowed, self.quarantined, &self.operational_mode),
-            &self.denial_reasons.join(";"),
+            &self.denial_reasons,
         );
         let pk = hex::decode(&self.verifying_key_hex)
             .map_err(|e| DomainError::SlsaUnverified(format!("bad sandbox permit pk hex: {e}")))?;
         let sig = hex::decode(&self.signature_hex)
             .map_err(|e| DomainError::SlsaUnverified(format!("bad sandbox permit sig hex: {e}")))?;
-        MlDsa87Signer::verify_with_context(&pk, payload.as_bytes(), GATE_SANDBOX_STEP_CONTEXT, &sig)
+        MlDsa87Signer::verify_with_context(&pk, &payload, GATE_SANDBOX_STEP_CONTEXT, &sig)
     }
 }
 
@@ -1188,8 +1332,7 @@ pub fn evaluate_sandbox_step_authorization(
         };
 
     let step_index = req.total_steps.saturating_add(1);
-    let denials_joined = denial_reasons.join(";");
-    let payload = SignedSandboxStepPermit::payload_string(
+    let payload = SignedSandboxStepPermit::payload_bytes(
         (
             req.session_id,
             req.agent_spiffe_id,
@@ -1198,9 +1341,9 @@ pub fn evaluate_sandbox_step_authorization(
             &command_sha384,
         ),
         (allowed, quarantined, operational_mode),
-        &denials_joined,
+        &denial_reasons,
     );
-    let sig = signer.sign_with_context(payload.as_bytes(), GATE_SANDBOX_STEP_CONTEXT)?;
+    let sig = signer.sign_with_context(&payload, GATE_SANDBOX_STEP_CONTEXT)?;
     Ok(SignedSandboxStepPermit {
         session_id: req.session_id.to_string(),
         agent_spiffe_id: req.agent_spiffe_id.to_string(),
@@ -1638,6 +1781,87 @@ mod tests {
         assert!(
             mint_or_attenuate_lease(Some(&rogue_signed), &lease, 1_735_689_610, &authority)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn admit_signed_module_denies_copyleft_sbom_in_dsse_bundle() {
+        let bundle_signer = MlDsa87Signer::from_seed([0x51; 32]);
+        let gate_signer = MlDsa87Signer::from_seed([0x52; 32]);
+        let module_ref = format!(
+            "registry.internal.corp/dagger/mod@sha256:{}",
+            "a".repeat(64)
+        );
+        let manifest = ModuleCapabilityManifest {
+            module_name: "mod".to_string(),
+            version: "1.0.0".to_string(),
+            module_ref: module_ref.clone(),
+            required_pool: libdagger_domain::CacheTrustTier::IsolatedPrRo,
+            required_secret_schemes: vec![],
+            requires_network: false,
+            required_mounts: vec!["/workspace".to_string()],
+            sbom_formats: vec!["spdx-2.3".to_string(), "cyclonedx-1.7".to_string()],
+        };
+        let lease = CapabilityLease {
+            lease_id: "lease-mod-copyleft".to_string(),
+            issuer_spiffe_id: "spiffe://ckodex.internal/ci/signer/platform".to_string(),
+            subject_spiffe_id: "spiffe://ckodex.internal/agents/coder".to_string(),
+            allowed_pool: libdagger_domain::CacheTrustTier::IsolatedPrRo,
+            allowed_secret_schemes: vec![],
+            allow_network: false,
+            allowed_mounts: vec!["/workspace".to_string()],
+            issued_at_unix_s: 1_735_689_600,
+            expires_at_unix_s: 1_735_693_200,
+            parent_lease_sha384: None,
+        };
+        let signed_lease = SignedCapabilityLease::from_domain_signed(&lease, &gate_signer).unwrap();
+
+        let statement = serde_json::json!({
+            "predicate": {
+                "sbom": {
+                    "components": [{
+                        "purl": "pkg:cargo/evil-gpl@1.0.0",
+                        "licenses": [{ "id": "GPL-3.0-only" }]
+                    }]
+                }
+            }
+        });
+        let statement_bytes = serde_json::to_vec(&statement).unwrap();
+        let payload_b64 = libdagger_adapters::encode_base64(&statement_bytes);
+        let payload_sha384 = sha384_hex(&statement_bytes);
+        let sig_msg = format!("{module_ref}|{payload_sha384}");
+        let sig = bundle_signer
+            .sign_with_context(
+                sig_msg.as_bytes(),
+                libdagger_adapters::OFFLINE_BUNDLE_CONTEXT,
+            )
+            .unwrap();
+        let bundle_json = serde_json::json!({
+            "artifact_digest_ref": module_ref,
+            "algorithm": "ML-DSA-87",
+            "payload_sha384": payload_sha384,
+            "verifying_key_hex": bundle_signer.verifying_key_hex(),
+            "signature_hex": hex::encode(sig),
+            "dsseEnvelope": {
+                "payload": payload_b64
+            }
+        });
+        let bundle_bytes = serde_json::to_vec(&bundle_json).unwrap();
+        let trusted_root_json = valid_trusted_root(&bundle_signer);
+
+        let err = admit_signed_module(
+            &manifest,
+            &signed_lease,
+            &bundle_bytes,
+            &trusted_root_json,
+            1_735_689_610,
+            &gate_signer,
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("PROHIBITED_LICENSE") && msg.contains("GPL-3.0-only"),
+            "expected PROHIBITED_LICENSE denial, got: {msg}"
         );
     }
 }

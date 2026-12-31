@@ -16,6 +16,44 @@ on:
 permissions: {}
 
 jobs:
+  public-parity-lockstep-check:
+    name: Public Offline Parity Lockstep & Compliance Gate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      DO_NOT_TRACK: "1"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+      CGO_ENABLED: "0"
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup pinned Go 1.27 toolchain
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          cache: false
+      - name: Verify offline Go CI modules
+        run: |
+          for mod in rust-ci zig-ci build-fips verify-parity release-bundle parity-watch; do
+            (cd "ci/modules/$mod" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go vet ./... && GOPROXY=off CGO_ENABLED=0 GOWORK=off go build ./...)
+          done
+      - name: Run offline-safe parity lockstep and compliance gates
+        run: |
+          cargo build --locked --manifest-path ci/ckx-verify/Cargo.toml
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- parity-sync --check-only --strict-up-to-date
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- schema-diff-test
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sdk-coverage
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- audit-cnsa2
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- fips-audit
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- slsa-verify
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- oscal-check
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- validate-manifests --strict-enclave-release
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- dmz-stage --check --strict-enclave-release
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- json-check
+
   enclave-offline-formal-gate:
     name: Offline Formal, DMZ Lockstep & 3-Way ABI Gate
     if: vars.CKX_TOOLCHAIN_REGISTRY != '' || vars.CKX_ENCLAVE_RUNNER == 'true'

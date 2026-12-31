@@ -61,6 +61,7 @@ impl MockEngine {
                     Ok((mut sock, _)) => {
                         let _ = sock.set_nonblocking(false);
                         let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
                         let raw = read_full_http_request(&mut sock);
                         let cache_mode = raw
                             .lines()
@@ -111,9 +112,12 @@ fn send_http(
     path: &str,
     headers: &[(&str, &str)],
 ) -> (u16, String) {
-    let mut stream = TcpStream::connect(addr).unwrap();
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
     for (k, v) in headers {
@@ -311,6 +315,8 @@ fn e2e_upstream_immediate_close_returns_502_and_denies_audit() {
     let drop_addr = listener.local_addr().unwrap();
     let drop_thread = thread::spawn(move || {
         if let Ok((sock, _)) = listener.accept() {
+            let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
             drop(sock);
         }
     });

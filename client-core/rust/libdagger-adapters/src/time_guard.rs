@@ -12,7 +12,7 @@ use libdagger_domain::{
 };
 use zeroize::Zeroizing;
 
-use crate::receipt::{MlDsa87Signer, validate_trusted_root_structured};
+use crate::receipt::{MLDSA87_SIG_LEN, MlDsa87Signer, validate_trusted_root_structured};
 
 /// Domain separation context for `ML-DSA-87` signed timestamps.
 pub const TIMESTAMP_MLDSA87_CONTEXT: &[u8] = b"ckodex.libdagger.timestamp.v1";
@@ -142,9 +142,9 @@ impl Cnsa2TimestampVerifier<'_> {
             .map_err(|_| TimeRejectReason::BadSignature)?;
         let pk = hex::decode(&env.verifying_key_hex).map_err(|_| TimeRejectReason::Malformed)?;
         let pk_sha384 = sha384_hex(&pk);
-        let pinned = signers
-            .iter()
-            .any(|s| s.algorithm == "ML-DSA-87" && s.verifying_key_sha384 == pk_sha384);
+        let pinned = signers.iter().any(|s| {
+            s.algorithm == "ML-DSA-87" && s.verifying_key_sha384.eq_ignore_ascii_case(&pk_sha384)
+        });
         let msg = canonical_timestamp_bytes(
             TIME_GUARD_DOMAIN,
             &env.issuer,
@@ -153,7 +153,7 @@ impl Cnsa2TimestampVerifier<'_> {
             &env.nonce,
         )?;
         let sig_ok = pinned
-            && env.mldsa87_sig.len() == 4627
+            && env.mldsa87_sig.len() == MLDSA87_SIG_LEN
             && MlDsa87Signer::verify_with_context(
                 &pk,
                 &msg,

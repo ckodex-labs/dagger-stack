@@ -1,7 +1,7 @@
 {
-  "abi_version": "1.1.0",
+  "abi_version": "1.2.0",
   "soname": "libdagger.so.1",
-  "symbol_version_node": "LIBDAGGER_1.1",
+  "symbol_version_node": "LIBDAGGER_1.2",
   "secret_max_bytes": 128000,
   "crypto_profiles": [
     "DAGGER_CRYPTO_CNSA2_STRICT",
@@ -48,6 +48,8 @@
     "dagger_scope_export_observability",
     "dagger_execute_graphql_scoped",
     "dagger_scope_shutdown",
-    "dagger_scope_free"
+    "dagger_scope_free",
+    "dagger_client_wait_handle",
+    "dagger_eval_submit"
   ]
 }

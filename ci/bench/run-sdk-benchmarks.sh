@@ -1,12 +1,53 @@
 #!/bin/sh
 set -eu
 
-export CARGO_NET_OFFLINE=true
+NON_FIPS_DEV=0
+FIPS="${FIPS:-0}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --non-fips-dev)
+      NON_FIPS_DEV=1
+      shift
+      ;;
+    *)
+      echo "usage: run-sdk-benchmarks.sh [--non-fips-dev] (or set FIPS=1)" >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "${FIPS}" in
+  0|1) ;;
+  *)
+    echo "error: FIPS must be 0 or 1, got '${FIPS}'" >&2
+    exit 2
+    ;;
+esac
+
+if [ "${FIPS}" != "1" ] && [ "${NON_FIPS_DEV}" != "1" ]; then
+  echo "error: refusing non-FIPS benchmark without explicit --non-fips-dev (or FIPS=1)" >&2
+  exit 2
+fi
+
+if [ -z "${AIRGAP_OFFLINE:-}" ]; then
+  if [ "${CARGO_NET_OFFLINE:-}" = "true" ] || [ "${CARGO_NET_OFFLINE:-}" = "1" ]; then
+    AIRGAP_OFFLINE=1
+  else
+    AIRGAP_OFFLINE=0
+  fi
+fi
+if [ "${AIRGAP_OFFLINE}" = "1" ]; then
+  export CARGO_NET_OFFLINE=true
+  CARGO_OFFLINE_FLAG="--offline"
+  export GOPROXY=off
+else
+  CARGO_OFFLINE_FLAG=""
+fi
 export CARGO_NET_GIT_FETCH_WITH_CLI=false
 export DO_NOT_TRACK=1
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
-export GOPROXY=off
 export GOWORK=off
 
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -15,6 +56,21 @@ OUT_JSON="${OUT_DIR}/sdk-benchmarks.json"
 WARMUP="${WARMUP:-100}"
 SAMPLES="${SAMPLES:-1000}"
 BUILD_PROFILE="${BUILD_PROFILE:-debug}"
+
+case "${BUILD_PROFILE}" in
+  debug)
+    CARGO_PROFILE_FLAG=""
+    DOTNET_CONFIG="Debug"
+    ;;
+  release)
+    CARGO_PROFILE_FLAG="--release"
+    DOTNET_CONFIG="Release"
+    ;;
+  *)
+    echo "error: BUILD_PROFILE must be debug or release, got '${BUILD_PROFILE}'" >&2
+    exit 2
+    ;;
+esac
 
 mkdir -p "${OUT_DIR}"
 
@@ -29,7 +85,12 @@ else
 fi
 
 GIT_SHA="$(git -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null || echo unknown)"
-RUST_LIB="${REPO_ROOT}/client-core/rust/target-cabi/${BUILD_PROFILE}/liblibdagger_ffi.${LIB_EXT}"
+if [ "${FIPS}" = "1" ]; then
+  RUST_TARGET_SUBDIR="target-cabi-fips"
+else
+  RUST_TARGET_SUBDIR="target-cabi"
+fi
+RUST_LIB="${REPO_ROOT}/client-core/rust/${RUST_TARGET_SUBDIR}/${BUILD_PROFILE}/liblibdagger_ffi.${LIB_EXT}"
 ZIG_LIB="${REPO_ROOT}/client-core/zig/libdagger-zig/zig-out/lib/libdagger_zig.${LIB_EXT}"
 WASM_BIN="${REPO_ROOT}/sdks/wasm-browser/kernel/target-wasm/wasm32-unknown-unknown/release/dagger_browser_kernel.wasm"
 
@@ -80,18 +141,50 @@ echo "[]" > "${PY_RUST_JSON}"
 echo "[]" > "${PY_ZIG_JSON}"
 echo '{"status":"skipped","reason":"not executed","results":[]}' > "${WASM_JSON}"
 
+if [ "${FIPS}" = "1" ]; then
+  CABI_FIPS_FLAG="-DCKX_BENCH_FIPS=1"
+  CABI_RUN_MODE_FLAG=""
+else
+  echo "WARNING: running non-FIPS dev benchmark (not production eligible)" >&2
+  CABI_FIPS_FLAG=""
+  CABI_RUN_MODE_FLAG="--non-fips-dev"
+fi
+
 if command -v cc >/dev/null 2>&1; then
-  cc -std=c11 -O2 -Wall -Wextra "${REPO_ROOT}/ci/bench/cabi_bench.c" -ldl -o "${CABI_BIN}"
+  if [ -n "${CABI_FIPS_FLAG}" ]; then
+    cc -std=c11 -O2 -Wall -Wextra -Werror -Wpedantic -Wshadow "${CABI_FIPS_FLAG}" "${REPO_ROOT}/ci/bench/cabi_bench.c" -ldl -o "${CABI_BIN}"
+  else
+    cc -std=c11 -O2 -Wall -Wextra -Werror -Wpedantic -Wshadow "${REPO_ROOT}/ci/bench/cabi_bench.c" -ldl -o "${CABI_BIN}"
+  fi
   if [ -f "${RUST_LIB}" ]; then
-    "${CABI_BIN}" --lib "${RUST_LIB}" --backend rust-ffi --warmup "${WARMUP}" --samples "${SAMPLES}" > "${CABI_RUST_JSON}"
+    if [ -n "${CABI_RUN_MODE_FLAG}" ]; then
+      "${CABI_BIN}" --lib "${RUST_LIB}" --backend rust-ffi --warmup "${WARMUP}" --samples "${SAMPLES}" "${CABI_RUN_MODE_FLAG}" > "${CABI_RUST_JSON}"
+    else
+      "${CABI_BIN}" --lib "${RUST_LIB}" --backend rust-ffi --warmup "${WARMUP}" --samples "${SAMPLES}" > "${CABI_RUST_JSON}"
+    fi
   fi
   if [ -f "${ZIG_LIB}" ]; then
-    "${CABI_BIN}" --lib "${ZIG_LIB}" --backend zig-cabi --warmup "${WARMUP}" --samples "${SAMPLES}" > "${CABI_ZIG_JSON}"
+    if [ -n "${CABI_RUN_MODE_FLAG}" ]; then
+      "${CABI_BIN}" --lib "${ZIG_LIB}" --backend zig-cabi --warmup "${WARMUP}" --samples "${SAMPLES}" "${CABI_RUN_MODE_FLAG}" > "${CABI_ZIG_JSON}"
+    else
+      "${CABI_BIN}" --lib "${ZIG_LIB}" --backend zig-cabi --warmup "${WARMUP}" --samples "${SAMPLES}" > "${CABI_ZIG_JSON}"
+    fi
   fi
 fi
 
 if command -v cargo >/dev/null 2>&1; then
-  (cd "${REPO_ROOT}/sdks/rust/dagger-client" && cargo run --offline --locked --quiet --example bench -- --warmup "${WARMUP}" --samples "${SAMPLES}") > "${RUST_SDK_JSON}" || echo "[]" > "${RUST_SDK_JSON}"
+  set -- cargo run --locked --quiet
+  if [ -n "${CARGO_OFFLINE_FLAG}" ]; then
+    set -- "$@" "${CARGO_OFFLINE_FLAG}"
+  fi
+  if [ -n "${CARGO_PROFILE_FLAG}" ]; then
+    set -- "$@" "${CARGO_PROFILE_FLAG}"
+  fi
+  if [ "${FIPS}" = "1" ]; then
+    set -- "$@" --features fips
+  fi
+  set -- "$@" --example bench -- --warmup "${WARMUP}" --samples "${SAMPLES}"
+  (cd "${REPO_ROOT}/sdks/rust/dagger-client" && "$@") > "${RUST_SDK_JSON}"
 fi
 
 if command -v go >/dev/null 2>&1 && [ -f "${REPO_ROOT}/sdks/go-purego/go.mod" ]; then
@@ -101,28 +194,44 @@ if command -v go >/dev/null 2>&1 && [ -f "${REPO_ROOT}/sdks/go-purego/go.mod" ];
   cat > "${GO_STAGE}/go.mod" <<EOF
 module ckx-bench-runner
 
-go 1.25.0
+go 1.27.0
 
 require github.com/ckodex-labs/dagger-stack/sdks/go-purego v0.0.0
 
+require github.com/ebitengine/purego v0.11.2 // indirect
+
 replace github.com/ckodex-labs/dagger-stack/sdks/go-purego => ${REPO_ROOT}/sdks/go-purego
 EOF
-  cp "${REPO_ROOT}/sdks/go-purego/go.sum" "${GO_STAGE}/go.sum"
+  if [ -f "${REPO_ROOT}/sdks/go-purego/go.sum" ]; then
+    cp "${REPO_ROOT}/sdks/go-purego/go.sum" "${GO_STAGE}/go.sum"
+  fi
   if [ -f "${RUST_LIB}" ]; then
-    (cd "${GO_STAGE}" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go run main.go --lib "${RUST_LIB}" --backend rust-ffi --warmup "${WARMUP}" --samples "${SAMPLES}") > "${GO_RUST_JSON}" || echo "[]" > "${GO_RUST_JSON}"
+    (cd "${GO_STAGE}" && CKX_BENCH_FIPS="${FIPS}" CGO_ENABLED=0 GOWORK=off go run main.go --lib "${RUST_LIB}" --backend rust-ffi --warmup "${WARMUP}" --samples "${SAMPLES}") > "${GO_RUST_JSON}"
   fi
   if [ -f "${ZIG_LIB}" ]; then
-    (cd "${GO_STAGE}" && GOPROXY=off CGO_ENABLED=0 GOWORK=off go run main.go --lib "${ZIG_LIB}" --backend zig-cabi --warmup "${WARMUP}" --samples "${SAMPLES}") > "${GO_ZIG_JSON}" || echo "[]" > "${GO_ZIG_JSON}"
+    (cd "${GO_STAGE}" && CKX_BENCH_FIPS="${FIPS}" CGO_ENABLED=0 GOWORK=off go run main.go --lib "${ZIG_LIB}" --backend zig-cabi --warmup "${WARMUP}" --samples "${SAMPLES}") > "${GO_ZIG_JSON}"
   fi
 fi
 
 if command -v dotnet >/dev/null 2>&1 && [ -f "${REPO_ROOT}/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" ]; then
-  dotnet build "${REPO_ROOT}/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c Release --verbosity quiet >/dev/null || true
+  dotnet build "${REPO_ROOT}/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c "${DOTNET_CONFIG}" --verbosity quiet >/dev/null
+  CS_FIPS_FLAG=""
+  if [ "${FIPS}" = "1" ]; then
+    CS_FIPS_FLAG="--require-live-fips"
+  fi
   if [ -f "${RUST_LIB}" ]; then
-    dotnet run --no-build --project "${REPO_ROOT}/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c Release -- --bench --backend rust-ffi --rust-lib "${RUST_LIB}" --warmup "${WARMUP}" --samples "${SAMPLES}" > "${CS_RUST_JSON}" || echo "[]" > "${CS_RUST_JSON}"
+    if [ -n "${CS_FIPS_FLAG}" ]; then
+      dotnet run --no-build --project "${REPO_ROOT}/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c "${DOTNET_CONFIG}" -- --bench --backend rust-ffi --rust-lib "${RUST_LIB}" --warmup "${WARMUP}" --samples "${SAMPLES}" "${CS_FIPS_FLAG}" > "${CS_RUST_JSON}"
+    else
+      dotnet run --no-build --project "${REPO_ROOT}/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c "${DOTNET_CONFIG}" -- --bench --backend rust-ffi --rust-lib "${RUST_LIB}" --warmup "${WARMUP}" --samples "${SAMPLES}" > "${CS_RUST_JSON}"
+    fi
   fi
   if [ -f "${ZIG_LIB}" ]; then
-    dotnet run --no-build --project "${REPO_ROOT}/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c Release -- --bench --backend zig-cabi --warmup "${WARMUP}" --samples "${SAMPLES}" > "${CS_ZIG_JSON}" || echo "[]" > "${CS_ZIG_JSON}"
+    if [ -n "${CS_FIPS_FLAG}" ]; then
+      dotnet run --no-build --project "${REPO_ROOT}/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c "${DOTNET_CONFIG}" -- --bench --backend zig-cabi --warmup "${WARMUP}" --samples "${SAMPLES}" "${CS_FIPS_FLAG}" > "${CS_ZIG_JSON}"
+    else
+      dotnet run --no-build --project "${REPO_ROOT}/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c "${DOTNET_CONFIG}" -- --bench --backend zig-cabi --warmup "${WARMUP}" --samples "${SAMPLES}" > "${CS_ZIG_JSON}"
+    fi
   fi
 fi
 
@@ -133,9 +242,11 @@ if command -v python3 >/dev/null 2>&1 && [ -f "${REPO_ROOT}/sdks/python-cffi/lib
     PYTHONPATH="${REPO_ROOT}/sdks/python-cffi" python3 -c '
 import json, sys, time
 import libdagger_client as ld
-lib_p, backend, warmup, samples = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+lib_p, backend, warmup, samples, require_fips = (
+    sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5] == "1"
+)
 api = ld.LibDagger(lib_p)
-api.init(ld.DAGGER_CRYPTO_CNSA2_STRICT, require_fips_post=False)
+api.init(ld.DAGGER_CRYPTO_CNSA2_STRICT, require_fips_post=require_fips)
 def measure(op, fn):
     for _ in range(warmup): fn()
     ts = []
@@ -154,7 +265,8 @@ def measure(op, fn):
 def op_qb():
     qb = api.query_builder()
     try:
-        qb.select("version")
+        qb.select("container")
+        qb.arg_str("platform", "linux/arm64")
         _ = qb.build()
     finally:
         qb.close()
@@ -164,40 +276,71 @@ def op_ct():
         tok.cancel()
     finally:
         tok.close()
+def op_scope():
+    sc, _ = api.boot_scope_handle(
+        "bench-lease-001",
+        "urn:ckodex:bench:root",
+        60000,
+        65000,
+        100,
+        60000,
+        1048576,
+        ld.DAGGER_POOL_ISOLATED_PR_RO,
+        ld.DAGGER_CANCEL_CAUSE_NONE,
+        None,
+        False,
+    )
+    try:
+        _ = sc.status()
+        _ = sc.shutdown()
+    finally:
+        sc.close()
 rows = [
     measure("abi_version", api.abi_version),
     measure("fips_status", api.fips_status),
     measure("query_builder_roundtrip", op_qb),
     measure("cancel_token_lifecycle", op_ct),
+    measure("scope_boot_status_shutdown", op_scope),
 ]
+client = api.client_handle("tls://bench.internal:1234")
+try:
+    secret_payload = b"benchmark-secret-payload-32bytes"
+    def op_secret():
+        h = client.set_secret("vault://secret/bench", secret_payload, "bench-sec-1")
+        h.close()
+    rows.append(measure("secret_set_release", op_secret))
+finally:
+    client.close()
 print(json.dumps(rows))
-' "$lib_p" "$backend" "${WARMUP}" "${SAMPLES}"
+' "$lib_p" "$backend" "${WARMUP}" "${SAMPLES}" "${FIPS}"
   }
   if [ -f "${RUST_LIB}" ]; then
-    py_bench "${RUST_LIB}" "rust-ffi" > "${PY_RUST_JSON}" || echo "[]" > "${PY_RUST_JSON}"
+    py_bench "${RUST_LIB}" "rust-ffi" > "${PY_RUST_JSON}"
   fi
   if [ -f "${ZIG_LIB}" ]; then
-    py_bench "${ZIG_LIB}" "zig-cabi" > "${PY_ZIG_JSON}" || echo "[]" > "${PY_ZIG_JSON}"
+    py_bench "${ZIG_LIB}" "zig-cabi" > "${PY_ZIG_JSON}"
   fi
 fi
 
 if command -v node >/dev/null 2>&1; then
-  node "${REPO_ROOT}/ci/bench/bench_wasm.mjs" --wasm "${WASM_BIN}" --warmup "${WARMUP}" --samples "${SAMPLES}" > "${WASM_JSON}" || echo '{"status":"error","results":[]}' > "${WASM_JSON}"
+  node "${REPO_ROOT}/ci/bench/bench_wasm.mjs" --wasm "${WASM_BIN}" --warmup "${WARMUP}" --samples "${SAMPLES}" > "${WASM_JSON}"
 fi
 
 # Assemble consolidated JSON using Node.js (zero internal Python).
 if command -v node >/dev/null 2>&1; then
-  export GIT_SHA BUILD_PROFILE WARMUP SAMPLES OS_NAME ARCH_NAME CPU_NAME
+  export GIT_SHA BUILD_PROFILE FIPS NON_FIPS_DEV WARMUP SAMPLES OS_NAME ARCH_NAME CPU_NAME
   export CC_VER RUSTC_VER ZIG_VER GO_VER SWIFT_VER DOTNET_VER NODE_VER PY_VER
   export RUST_LIB_SIZE ZIG_LIB_SIZE WASM_SIZE
   export CABI_RUST_JSON CABI_ZIG_JSON RUST_SDK_JSON GO_RUST_JSON GO_ZIG_JSON CS_RUST_JSON CS_ZIG_JSON PY_RUST_JSON PY_ZIG_JSON WASM_JSON OUT_JSON
   node -e '
 const fs = require("node:fs");
-const readJson = (p, fb) => { try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return fb; } };
+const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
 const doc = {
   schema: "ckodex.dagger.sdk-benchmarks.v1",
   git_sha: process.env.GIT_SHA,
   build_profile: process.env.BUILD_PROFILE,
+  fips_mode: process.env.FIPS === "1",
+  non_fips_dev: process.env.NON_FIPS_DEV === "1",
   methodology: { warmup: Number(process.env.WARMUP), samples: Number(process.env.SAMPLES), order: ["cabi-rust","cabi-zig","rust-sdk","go-purego-rust","go-purego-zig","csharp-rust","csharp-zig","python-rust","python-zig","wasm-browser"] },
   host: { os: process.env.OS_NAME, arch: process.env.ARCH_NAME, cpu: process.env.CPU_NAME },
   compilers: {
@@ -216,23 +359,26 @@ const doc = {
     wasm_browser_kernel: Number(process.env.WASM_SIZE)
   },
   benchmarks: {
-    cabi_rust: readJson(process.env.CABI_RUST_JSON, []),
-    cabi_zig: readJson(process.env.CABI_ZIG_JSON, []),
-    rust_sdk: readJson(process.env.RUST_SDK_JSON, []),
-    go_purego_rust: readJson(process.env.GO_RUST_JSON, []),
-    go_purego_zig: readJson(process.env.GO_ZIG_JSON, []),
-    csharp_rust: readJson(process.env.CS_RUST_JSON, []),
-    csharp_zig: readJson(process.env.CS_ZIG_JSON, []),
-    python_rust: readJson(process.env.PY_RUST_JSON, []),
-    python_zig: readJson(process.env.PY_ZIG_JSON, []),
-    wasm_browser: readJson(process.env.WASM_JSON, { status: "skipped", results: [] })
+    cabi_rust: readJson(process.env.CABI_RUST_JSON),
+    cabi_zig: readJson(process.env.CABI_ZIG_JSON),
+    rust_sdk: readJson(process.env.RUST_SDK_JSON),
+    go_purego_rust: readJson(process.env.GO_RUST_JSON),
+    go_purego_zig: readJson(process.env.GO_ZIG_JSON),
+    csharp_rust: readJson(process.env.CS_RUST_JSON),
+    csharp_zig: readJson(process.env.CS_ZIG_JSON),
+    python_rust: readJson(process.env.PY_RUST_JSON),
+    python_zig: readJson(process.env.PY_ZIG_JSON),
+    wasm_browser: readJson(process.env.WASM_JSON)
   }
 };
 fs.writeFileSync(process.env.OUT_JSON, JSON.stringify(doc, null, 2) + "\n");
 '
 else
-  printf '{\n  "schema": "ckodex.dagger.sdk-benchmarks.v1",\n  "git_sha": "%s",\n  "build_profile": "%s",\n  "methodology": {"warmup": %s, "samples": %s}\n}\n' \
-    "${GIT_SHA}" "${BUILD_PROFILE}" "${WARMUP}" "${SAMPLES}" > "${OUT_JSON}"
+  printf '{\n  "schema": "ckodex.dagger.sdk-benchmarks.v1",\n  "git_sha": "%s",\n  "build_profile": "%s",\n  "fips_mode": %s,\n  "non_fips_dev": %s,\n  "methodology": {"warmup": %s, "samples": %s}\n}\n' \
+    "${GIT_SHA}" "${BUILD_PROFILE}" \
+    "$( [ "${FIPS}" = "1" ] && echo true || echo false )" \
+    "$( [ "${NON_FIPS_DEV}" = "1" ] && echo true || echo false )" \
+    "${WARMUP}" "${SAMPLES}" > "${OUT_JSON}"
 fi
 
 echo "SDK BENCHMARKS WRITTEN -> ${OUT_JSON}"

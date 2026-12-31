@@ -1,0 +1,59 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: dagger-engine-protected-rw
+  namespace: dagger-system
+  labels:
+    app.kubernetes.io/name: dagger-engine
+    ckodex.io/pool: protected-rw
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector:
+    app.kubernetes.io/name: dagger-engine
+    ckodex.io/pool: protected-rw
+  ports:
+    - name: tls-grpc
+      port: 1234
+      targetPort: tls-grpc
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dagger-engine-isolated-pr-ro
+  namespace: dagger-system
+  labels:
+    app.kubernetes.io/name: dagger-engine
+    ckodex.io/pool: isolated-pr-ro
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector:
+    app.kubernetes.io/name: dagger-engine
+    ckodex.io/pool: isolated-pr-ro
+  ports:
+    - name: tls-grpc
+      port: 1234
+      targetPort: tls-grpc
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dagger-engine-untrusted-sandbox
+  namespace: dagger-system
+  labels:
+    app.kubernetes.io/name: dagger-engine
+    ckodex.io/pool: untrusted-sandbox
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector:
+    app.kubernetes.io/name: dagger-engine
+    ckodex.io/pool: untrusted-sandbox
+  ports:
+    - name: tls-grpc
+      port: 1234
+      targetPort: tls-grpc
+      protocol: TCP

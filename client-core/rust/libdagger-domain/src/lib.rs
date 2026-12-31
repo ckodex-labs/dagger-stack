@@ -177,6 +177,78 @@ pub fn derive_secret_cache_key(explicit_cache_key: Option<&str>, plaintext: &[u8
     }
 }
 
+/// Formats a Unix epoch timestamp (seconds since `1970-01-01T00:00:00Z`) as RFC-3339 UTC
+/// (`YYYY-MM-DDTHH:MM:SSZ`) using checked integer arithmetic (Howard Hinnant `civil_from_days`).
+#[must_use]
+pub fn format_rfc3339_utc(epoch_s: u64) -> String {
+    let days = epoch_s / 86_400;
+    let secs_of_day = epoch_s % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    let days_i64 = i64::try_from(days).unwrap_or(i64::MAX);
+    let z = days_i64.saturating_add(719_468);
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe.saturating_add(era.saturating_mul(400));
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y.saturating_add(i64::from(month <= 2));
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+/// Validates a prefixed immutable SHA-256 digest (`sha256:<64-lowercase-hex>`).
+#[must_use]
+pub fn is_valid_sha256_digest(digest: &str) -> bool {
+    let Some(hex_part) = digest.strip_prefix("sha256:") else {
+        return false;
+    };
+    hex_part.len() == 64
+        && hex_part
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Returns `true` when `digest` is synthetic or invalid: empty, bad prefix, wrong length,
+/// non-hex characters, all-zero, or a single repeated hex digit.
+#[must_use]
+pub fn is_synthetic_digest(digest: &str) -> bool {
+    let trimmed = digest.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let hex_part = if let Some(h) = trimmed.strip_prefix("sha256:") {
+        if h.len() != 64 {
+            return true;
+        }
+        h
+    } else if let Some(h) = trimmed.strip_prefix("sha384:") {
+        if h.len() != 96 {
+            return true;
+        }
+        h
+    } else if trimmed.contains(':') {
+        return true;
+    } else if trimmed.len() == 64 || trimmed.len() == 96 {
+        trimmed
+    } else {
+        return true;
+    };
+    if !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return true;
+    }
+    let low = hex_part.to_ascii_lowercase();
+    let Some(&first) = low.as_bytes().first() else {
+        return true;
+    };
+    low.bytes().all(|b| b == first)
+}
+
 /// Validates an immutable OCI image/artifact digest reference of the form
 /// `<repo>@sha256:<64-lowercase-hex>`, returning `(repo, digest_hex)`.
 pub fn validate_immutable_digest_ref(digest_ref: &str) -> Result<(&str, &str), DomainError> {
@@ -4174,5 +4246,37 @@ mod tests {
             );
             assert!(dec.allowed, "expected '{good_cmd}' to be allowed");
         }
+    }
+
+    #[test]
+    fn canonical_rfc3339_and_digest_helpers() {
+        assert_eq!(format_rfc3339_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_rfc3339_utc(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(format_rfc3339_utc(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(format_rfc3339_utc(1_709_164_800), "2024-02-29T00:00:00Z");
+        assert!(format_rfc3339_utc(u64::MAX).ends_with('Z'));
+
+        let good64 = "64e8673bad6ae20eea413f1ad5a19f4c048c2e99942afbe87fa27591b227deb6";
+        let good96 = sha384_hex(b"domain-digest-test");
+        assert!(is_valid_sha256_digest(&format!("sha256:{good64}")));
+        assert!(!is_valid_sha256_digest(good64));
+        assert!(!is_valid_sha256_digest(&format!("sha384:{good96}")));
+        assert!(!is_valid_sha256_digest(&format!(
+            "sha256:{}",
+            good64.to_ascii_uppercase()
+        )));
+
+        assert!(!is_synthetic_digest(&format!("sha256:{good64}")));
+        assert!(!is_synthetic_digest(&format!("sha384:{good96}")));
+        assert!(!is_synthetic_digest(good64));
+        assert!(!is_synthetic_digest(&good96));
+        assert!(is_synthetic_digest(""));
+        assert!(is_synthetic_digest("md5:0123456789abcdef"));
+        assert!(is_synthetic_digest(&format!("bad:{good64}")));
+        assert!(is_synthetic_digest(&format!("sha256:{}", "0".repeat(64))));
+        assert!(is_synthetic_digest(&format!("sha256:{}", "a".repeat(64))));
+        assert!(is_synthetic_digest(&format!("sha384:{}", "F".repeat(96))));
+        assert!(is_synthetic_digest(&format!("sha256:{}", "g".repeat(64))));
+        assert!(is_synthetic_digest("sha256:1234"));
     }
 }

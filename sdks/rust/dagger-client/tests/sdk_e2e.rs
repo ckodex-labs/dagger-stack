@@ -12,9 +12,45 @@ use dagger_client::schema::{
 };
 use dagger_client::{CancelToken, CryptoProfile, DaggerClient, DaggerRuntime, QueryBuilder};
 
+fn read_http_request(stream: &mut impl Read) -> Result<String, String> {
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut chunk).map_err(|e| format!("read: {e}"))?;
+        if n == 0 {
+            return Err("unexpected EOF reading headers".to_string());
+        }
+        data.extend_from_slice(&chunk[..n]);
+        if let Some(idx) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            break idx + 4;
+        }
+    };
+    let headers = String::from_utf8_lossy(&data[..header_end]);
+    let content_len = headers
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while data.len().saturating_sub(header_end) < content_len {
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|e| format!("read body: {e}"))?;
+        if n == 0 {
+            return Err("unexpected EOF reading body".to_string());
+        }
+        data.extend_from_slice(&chunk[..n]);
+    }
+    Ok(String::from_utf8_lossy(&data).into_owned())
+}
+
 #[test]
 fn sdk_runtime_fips_status_and_rejects_tcp() {
-    assert_eq!(DaggerRuntime::abi_version(), (1 << 16) | (1 << 8));
+    assert_eq!(DaggerRuntime::abi_version(), (1 << 16) | (2 << 8));
     DaggerRuntime::init_with_fips(CryptoProfile::Cnsa2Strict, cfg!(feature = "fips")).unwrap();
     let fips = DaggerRuntime::fips_status().unwrap();
     if cfg!(feature = "fips") {
@@ -35,12 +71,13 @@ fn sdk_executes_loopback_chunked_graphql_and_secrets_and_cancel() {
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let srv = thread::spawn(move || {
-        let (mut sock, _) = listener.accept().unwrap();
-        let mut buf = [0u8; 2048];
-        let _ = sock.read(&mut buf).unwrap();
+    let srv = thread::spawn(move || -> Result<(), String> {
+        let (mut sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
+        let _ = read_http_request(&mut sock)?;
         let resp = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1f\r\n{\"data\":{\"sdk\":\"rust-thin-ok\"}}\r\n0\r\n\r\n";
-        sock.write_all(resp.as_bytes()).unwrap();
+        sock.write_all(resp.as_bytes())
+            .map_err(|e| format!("write: {e}"))?;
+        Ok(())
     });
 
     let client = DaggerClient::open(&format!("http://{addr}/query")).unwrap();
@@ -63,7 +100,7 @@ fn sdk_executes_loopback_chunked_graphql_and_secrets_and_cancel() {
     tok.cancel();
     assert!(client.execute_graphql("{version}", Some(&tok)).is_err());
 
-    srv.join().unwrap();
+    srv.join().unwrap().unwrap();
 }
 
 #[cfg(unix)]
@@ -74,31 +111,49 @@ fn sdk_executes_unix_socket_async_and_drains_events() {
     let sock_path = std::env::temp_dir().join(format!("sdk-rust-uds-{}.sock", std::process::id()));
     let _ = fs::remove_file(&sock_path);
     let listener = UnixListener::bind(&sock_path).unwrap();
-    let srv = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buf = [0u8; 2048];
-        let _ = stream.read(&mut buf).unwrap();
+    let srv = thread::spawn(move || -> Result<(), String> {
+        let (mut stream, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
+        let _ = read_http_request(&mut stream)?;
         let body = r#"{"data":{"sdk_uds":"unix-thin-ok"}}"#;
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.len(),
             body
         );
-        stream.write_all(resp.as_bytes()).unwrap();
+        stream
+            .write_all(resp.as_bytes())
+            .map_err(|e| format!("write: {e}"))?;
+        Ok(())
     });
 
     let client = DaggerClient::open(&format!("unix://{}", sock_path.display())).unwrap();
     assert!(client.poll_fd() >= 0);
-    let (status, logs) = client.eval_async("{sdk_uds}", None).unwrap();
-    assert_eq!(status, 0);
-    assert!(!logs.is_empty());
+    let detailed = client.eval_async_detailed("{sdk_uds}", None).unwrap();
+    assert_eq!(detailed.status, 0);
+    assert_eq!(
+        detailed.payload.as_deref(),
+        Some(r#"{"data":{"sdk_uds":"unix-thin-ok"}}"#)
+    );
+    assert!(!detailed.logs.is_empty());
 
     let events = client.drain_events(4).unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].payload, r#"{"data":{"sdk_uds":"unix-thin-ok"}}"#);
 
-    srv.join().unwrap();
+    // Negative: eval_async with pre-cancelled token fails closed with ErrCancelled.
+    let cancel = CancelToken::new().unwrap();
+    cancel.cancel();
+    let cancel_err = client.eval_async("{sdk_uds}", Some(&cancel)).unwrap_err();
+    assert_eq!(
+        cancel_err.code,
+        libdagger_ffi::DaggerStatus::ErrCancelled as i32
+    );
+
+    // Negative: eval_async against closed socket returns ErrIo (no leak or hang).
+    srv.join().unwrap().unwrap();
     let _ = fs::remove_file(&sock_path);
+    let closed_err = client.eval_async("{sdk_uds}", None).unwrap_err();
+    assert_eq!(closed_err.code, libdagger_ffi::DaggerStatus::ErrIo as i32);
 }
 
 #[test]
@@ -107,39 +162,47 @@ fn generated_full_schema_rust_sdk_builds_valid_graphql_across_container_cache_se
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let srv = thread::spawn(move || {
+    let srv = thread::spawn(move || -> Result<(), String> {
         for expected_idx in 0..4 {
-            let (mut sock, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = sock.read(&mut buf).unwrap();
-            let raw = String::from_utf8_lossy(&buf[..n]);
+            let (mut sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
+            let raw = read_http_request(&mut sock)?;
             let body = if expected_idx == 0 {
-                assert!(raw.contains("cacheVolume"));
+                if !raw.contains("cacheVolume") {
+                    return Err(format!("missing cacheVolume: {raw}"));
+                }
                 r#"{"data":{"cacheVolume":{"id":"cache-vol-1"}}}"#
             } else if expected_idx == 1 {
-                assert!(raw.contains("withExec"));
-                assert!(raw.contains("disableDaggerInDagger:true"));
-                assert!(raw.contains("withMountedCache"));
-                assert!(raw.contains("sharing:LOCKED"));
+                if !raw.contains("withExec")
+                    || !raw.contains("disableDaggerInDagger:true")
+                    || !raw.contains("withMountedCache")
+                    || !raw.contains("sharing:LOCKED")
+                {
+                    return Err(format!("missing expected container args: {raw}"));
+                }
                 r#"{"data":{"container":{"from":{"withMountedCache":{"withExec":{"stdout":"gen-sdk-ok"}}}}}}"#
             } else if expected_idx == 2 {
-                assert!(raw.contains("dockerBuild"));
-                assert!(
-                    raw.contains("buildArgs:[{name:\\\"ENV\\\",value:\\\"airgap\\\"}]")
-                        || raw.contains("buildArgs:[{name:\"ENV\",value:\"airgap\"}]")
-                );
+                if !raw.contains("dockerBuild")
+                    || !(raw.contains("buildArgs:[{name:\\\"ENV\\\",value:\\\"airgap\\\"}]")
+                        || raw.contains("buildArgs:[{name:\"ENV\",value:\"airgap\"}]"))
+                {
+                    return Err(format!("missing dockerBuild/buildArgs: {raw}"));
+                }
                 r#"{"data":{"directory":{"dockerBuild":{"id":"ctr-built-1"}}}}"#
             } else {
-                assert!(raw.contains("{version}"));
-                r#"{"data":{"version":"v1.0.0-beta.32"}}"#
+                if !raw.contains("{version}") {
+                    return Err(format!("missing version: {raw}"));
+                }
+                r#"{"data":{"version":"v1.0.0"}}"#
             };
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             );
-            sock.write_all(resp.as_bytes()).unwrap();
+            sock.write_all(resp.as_bytes())
+                .map_err(|e| format!("write: {e}"))?;
         }
+        Ok(())
     });
 
     let client = DaggerClient::open(&format!("http://{addr}/query")).unwrap();
@@ -182,9 +245,9 @@ fn generated_full_schema_rust_sdk_builds_valid_graphql_across_container_cache_se
         .id()
         .unwrap();
     assert_eq!(built_id, "ctr-built-1");
-    assert_eq!(q.version().unwrap(), "v1.0.0-beta.32");
+    assert_eq!(q.version().unwrap(), "v1.0.0");
 
-    srv.join().unwrap();
+    srv.join().unwrap().unwrap();
 }
 
 #[test]
@@ -203,17 +266,18 @@ fn scoped_dagger_client_derives_cancels_emits_receipt_and_enforces_quarantine_ga
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let srv = thread::spawn(move || {
-        let (mut sock, _) = listener.accept().unwrap();
-        let mut buf = [0u8; 2048];
-        let _ = sock.read(&mut buf).unwrap();
-        let body = r#"{"data":{"version":"v1.0.0-beta.32"}}"#;
+    let srv = thread::spawn(move || -> Result<(), String> {
+        let (mut sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
+        let _ = read_http_request(&mut sock)?;
+        let body = r#"{"data":{"version":"v1.0.0"}}"#;
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.len(),
             body
         );
-        sock.write_all(resp.as_bytes()).unwrap();
+        sock.write_all(resp.as_bytes())
+            .map_err(|e| format!("write: {e}"))?;
+        Ok(())
     });
 
     let now_s = SystemTime::now()
@@ -281,7 +345,7 @@ fn scoped_dagger_client_derives_cancels_emits_receipt_and_enforces_quarantine_ga
     let client = DaggerClient::open(&format!("http://{addr}/query")).unwrap();
     let scoped = client.scoped(root_scope.clone());
     let ok = scoped.execute_graphql("{version}").unwrap();
-    assert!(ok.response.contains("v1.0.0-beta.32"));
+    assert!(ok.response.contains("v1.0.0"));
 
     let child = scoped
         .derive_child(ScopeAttenuation {
@@ -439,5 +503,70 @@ fn scoped_dagger_client_derives_cancels_emits_receipt_and_enforces_quarantine_ga
     ready2.verify().unwrap();
     assert_eq!(rebooted.phase(), ScopePhase::Serving);
 
-    srv.join().unwrap();
+    srv.join().unwrap().unwrap();
+}
+
+#[test]
+fn sdk_eval_submit_and_wait_handle_deliver_event() {
+    DaggerRuntime::init_with_fips(CryptoProfile::Cnsa2Strict, cfg!(feature = "fips")).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = thread::spawn(move || -> Result<(), String> {
+        let (mut sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
+        let _ = read_http_request(&mut sock)?;
+        let body = r#"{"data":{"eval_submit":"ok"}}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        sock.write_all(resp.as_bytes())
+            .map_err(|e| format!("write: {e}"))?;
+        Ok(())
+    });
+
+    let client = DaggerClient::open(&format!("http://{addr}/query")).unwrap();
+    if cfg!(unix) {
+        assert_eq!(client.wait_handle(), 0);
+        assert!(client.poll_fd() >= 0);
+    }
+
+    let req_id = client.eval_submit("{eval_submit}", None).unwrap();
+    assert!(req_id > 0);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut events = Vec::new();
+    while events.is_empty() && std::time::Instant::now() < deadline {
+        events = client.drain_events(4).unwrap();
+        if events.is_empty() {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].request_id, req_id);
+    assert_eq!(events[0].status, 0);
+    assert_eq!(events[0].payload, r#"{"data":{"eval_submit":"ok"}}"#);
+
+    // Pre-cancelled eval_submit returns req_id and delivers ErrCancelled event.
+    let cancel = CancelToken::new().unwrap();
+    cancel.cancel();
+    let cancel_req_id = client.eval_submit("{eval_submit}", Some(&cancel)).unwrap();
+    assert!(cancel_req_id > req_id);
+    let mut cancel_events = Vec::new();
+    let cancel_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while cancel_events.is_empty() && std::time::Instant::now() < cancel_deadline {
+        cancel_events = client.drain_events(4).unwrap();
+        if cancel_events.is_empty() {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    assert_eq!(cancel_events.len(), 1);
+    assert_eq!(cancel_events[0].request_id, cancel_req_id);
+    assert_eq!(
+        cancel_events[0].status,
+        libdagger_ffi::DaggerStatus::ErrCancelled as i32
+    );
+
+    srv.join().unwrap().unwrap();
 }

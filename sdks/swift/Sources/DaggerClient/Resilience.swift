@@ -6,6 +6,9 @@ public func isRetryableStatus(_ code: Int32) -> Bool {
     code == DaggerStatusCode.io.rawValue
 }
 
+/// Maximum number of attempts permitted by `RetryPolicy`.
+public let daggerMaxRetryAttempts: Int = 32
+
 /// Bounded exponential backoff policy with deterministic hash jitter.
 public struct RetryPolicy: Sendable, Equatable {
     public let maxAttempts: Int
@@ -19,7 +22,7 @@ public struct RetryPolicy: Sendable, Equatable {
         maxDelayMs: UInt64 = 2000,
         jitterPercent: UInt8 = 20
     ) {
-        self.maxAttempts = max(1, maxAttempts)
+        self.maxAttempts = min(daggerMaxRetryAttempts, max(1, maxAttempts))
         self.baseDelayMs = baseDelayMs
         self.maxDelayMs = max(baseDelayMs, maxDelayMs)
         self.jitterPercent = min(100, jitterPercent)
@@ -30,7 +33,7 @@ public struct RetryPolicy: Sendable, Equatable {
         let idx = max(0, attempt)
         var delay = baseDelayMs
         for _ in 0..<idx {
-            if delay >= maxDelayMs / 2 {
+            if delay > maxDelayMs / 2 {
                 delay = maxDelayMs
                 break
             }
@@ -40,14 +43,16 @@ public struct RetryPolicy: Sendable, Equatable {
             delay = maxDelayMs
         }
         guard jitterPercent > 0 else { return delay }
-        var h = UInt64(idx + 1) &* 0x9e37_79b9_7f4a_7c15 &+ 0xbf58_476d_1ce4_e5b9
+        var h = (UInt64(idx) &+ 1) &* 0x9e37_79b9_7f4a_7c15 &+ 0xbf58_476d_1ce4_e5b9
         h = (h ^ (h >> 30)) &* 0xbf58_476d_1ce4_e5b9
         h = (h ^ (h >> 27)) &* 0x94d0_49bb_1331_11eb
         h = h ^ (h >> 31)
-        let span = (delay &* UInt64(jitterPercent)) / 100
+        let pct = UInt64(jitterPercent)
+        let span = (delay / 100) * pct + ((delay % 100) * pct) / 100
         if span == 0 { return delay }
-        let jitter = h % (span + 1)
-        return min(maxDelayMs, delay + jitter)
+        let jitter = span == UInt64.max ? h : (h % (span + 1))
+        let maxJitter = maxDelayMs - delay
+        return jitter > maxJitter ? maxDelayMs : delay + jitter
     }
 }
 
@@ -57,21 +62,21 @@ public enum CircuitState: Sendable, Equatable {
     case halfOpen
 }
 
-/// Lock-guarded Closed / Open / HalfOpen circuit breaker.
+/// Lock-guarded Closed / Open / HalfOpen circuit breaker using monotonic time.
 public final class CircuitBreaker: @unchecked Sendable {
     private let lock = NSLock()
     private var _state: CircuitState = .closed
     private let failureThreshold: Int
     private let openCooldown: TimeInterval
     private var consecutiveFailures: Int = 0
-    private var openedAt: Date?
+    private var openedAt: TimeInterval?
     private var halfOpenProbeInFlight = false
-    private let nowProvider: @Sendable () -> Date
+    private let nowProvider: @Sendable () -> TimeInterval
 
     public init(
         failureThreshold: Int = 3,
         openCooldownSeconds: TimeInterval = 5.0,
-        nowProvider: @escaping @Sendable () -> Date = { Date() }
+        nowProvider: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         self.failureThreshold = max(1, failureThreshold)
         self.openCooldown = max(0.001, openCooldownSeconds)
@@ -85,8 +90,8 @@ public final class CircuitBreaker: @unchecked Sendable {
         return _state
     }
 
-    private func refreshLocked(now: Date) {
-        if _state == .open, let opened = openedAt, now.timeIntervalSince(opened) >= openCooldown {
+    private func refreshLocked(now: TimeInterval) {
+        if _state == .open, let opened = openedAt, now >= opened, (now - opened) >= openCooldown {
             _state = .halfOpen
             halfOpenProbeInFlight = false
         }
@@ -147,7 +152,7 @@ public func executeResilient<T>(
     var lastError: Swift.Error?
     for attempt in 0..<policy.maxAttempts {
         if let breaker, !breaker.allow() {
-            throw DaggerError.ioError("circuit breaker open")
+            throw DaggerError.circuitOpen
         }
         do {
             let result = try operation()
