@@ -6,6 +6,8 @@ package gopurego
 import (
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -340,6 +342,59 @@ func Open(libPath string) (*LibDagger, error) {
 	}
 	l.handle.Store(h)
 	return l, nil
+}
+
+const defaultFeedURL = "https://ckodex-labs.github.io/dagger-stack/"
+
+// ResolveDefaultLibraryPath resolves the native libdagger library path by checking
+// DAGGER_LIB_PATH first, then ~/.local/lib/ckodex-dagger/<platform>/<lib>.
+func ResolveDefaultLibraryPath() (string, error) {
+	goos := runtime.GOOS
+	if goos == "windows" {
+		goos = "win"
+	}
+	goarch := runtime.GOARCH
+	if goarch == "amd64" {
+		goarch = "x64"
+	}
+	plat := goos + "-" + goarch
+	libName := "liblibdagger_ffi.so"
+	switch runtime.GOOS {
+	case "darwin":
+		libName = "liblibdagger_ffi.dylib"
+	case "windows":
+		libName = "libdagger_ffi.dll"
+	}
+
+	candidates := make([]string, 0, 2)
+	if envPath := strings.TrimSpace(os.Getenv("DAGGER_LIB_PATH")); envPath != "" {
+		candidates = append(candidates, envPath)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates, filepath.Join(home, ".local", "lib", "ckodex-dagger", plat, libName))
+	}
+
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, nil
+		}
+	}
+
+	return "", fmt.Errorf(
+		"native libdagger library (%s) not found; searched: %s. Install a signed native bundle from %s or set DAGGER_LIB_PATH",
+		libName,
+		strings.Join(candidates, ", "),
+		defaultFeedURL,
+	)
+}
+
+// OpenDefault resolves the default native library path and loads it via Open.
+func OpenDefault() (*LibDagger, error) {
+	p, err := ResolveDefaultLibraryPath()
+	if err != nil {
+		return nil, err
+	}
+	return Open(p)
 }
 
 // Close unloads the underlying shared library handle exactly once.

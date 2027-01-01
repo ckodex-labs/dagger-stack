@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <TargetFramework Condition="$(NETCoreSdkVersion.StartsWith('11.'))">net11.0</TargetFramework>
+    <TargetFramework Condition="'$(TargetFramework)' == '' And $(NETCoreSdkVersion.StartsWith('11.'))">net11.0</TargetFramework>
     <TargetFramework Condition="'$(TargetFramework)' == '' And $(NETCoreSdkVersion.StartsWith('10.'))">net10.0</TargetFramework>
     <TargetFramework Condition="'$(TargetFramework)' == '' And $(NETCoreSdkVersion.StartsWith('9.'))">net9.0</TargetFramework>
     <TargetFramework Condition="'$(TargetFramework)' == ''">net8.0</TargetFramework>

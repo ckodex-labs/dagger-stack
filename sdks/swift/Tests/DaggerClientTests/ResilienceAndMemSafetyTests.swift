@@ -323,4 +323,29 @@ final class ResilienceAndMemSafetyTests: XCTestCase {
         XCTAssertEqual(try CachePresets.swiftPm().sharing, .LOCKED)
         XCTAssertEqual(try CachePresets.pip().sharing, .LOCKED)
     }
+
+    func testResolveDefaultLibraryPath() throws {
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("ckx-swift-bundle-\(UUID().uuidString)")
+        try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+
+        let prevLib = getenv("DAGGER_LIB_PATH").map { String(cString: $0) }
+        let prevHome = getenv("HOME").map { String(cString: $0) }
+        defer {
+            if let prevLib { setenv("DAGGER_LIB_PATH", prevLib, 1) } else { unsetenv("DAGGER_LIB_PATH") }
+            if let prevHome { setenv("HOME", prevHome, 1) } else { unsetenv("HOME") }
+        }
+
+        let fakeLib = tmpDir.appendingPathComponent("liblibdagger_ffi.dylib")
+        try Data().write(to: fakeLib)
+        setenv("DAGGER_LIB_PATH", fakeLib.path, 1)
+        setenv("HOME", tmpDir.path, 1)
+        XCTAssertEqual(try LibDagger.resolveDefaultLibraryPath(), fakeLib.path)
+
+        unsetenv("DAGGER_LIB_PATH")
+        XCTAssertThrowsError(try LibDagger.resolveDefaultLibraryPath()) { error in
+            XCTAssertTrue(String(describing: error).contains("https://ckodex-labs.github.io/dagger-stack/"))
+        }
+    }
 }

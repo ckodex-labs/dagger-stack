@@ -592,7 +592,7 @@ async function runLive() {
   }
 }
 
-function runPureJsTests() {
+async function runPureJsTests() {
   // parseSessionPortUri: positive + negative
   assert.equal(parseSessionPortUri("8080"), "http://127.0.0.1:8080/query");
   assert.equal(parseSessionPortUri(" 65535 "), "http://127.0.0.1:65535/query");
@@ -682,17 +682,26 @@ function runPureJsTests() {
     assert.equal(validateCacheMountSpec(badSpec).ok, false);
   }
 
-  console.log("WASM BROWSER PURE JS SUITE PASSED (session-uri + graphql-errors + cache-presets)");
+  assert.equal(typeof DaggerWasmKernel.loadBundled, "function");
+  await assert.rejects(
+    DaggerWasmKernel.loadBundled("ftp://example.invalid/dagger_browser_kernel.wasm"),
+    /unsupported WASM URL protocol/
+  );
+  await assert.rejects(
+    DaggerWasmKernel.loadBundled(new URL("./nonexistent_kernel.wasm", import.meta.url))
+  );
+
+  console.log("WASM BROWSER PURE JS SUITE PASSED (session-uri + graphql-errors + cache-presets + loadBundled)");
 }
 
 const args = new Set(process.argv.slice(2));
 if (args.has("--js-only")) {
-  runPureJsTests();
+  await runPureJsTests();
 } else if (args.has("--verify-release")) {
   await runVerifyRelease();
 } else if (args.has("--live")) {
   await runLive();
 } else {
-  runPureJsTests();
+  await runPureJsTests();
   await runOfflineTests();
 }

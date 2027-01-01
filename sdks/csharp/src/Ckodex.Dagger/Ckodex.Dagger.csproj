@@ -5,5 +5,13 @@
     <AssemblyName>Ckodex.Dagger</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <PackageId>Ckodex.Dagger</PackageId>
+    <Version>1.0.1-rc.5</Version>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/ckodex-labs/dagger-stack</RepositoryUrl>
+    <Description>Zero-NuGet pure-BCL C# binding for the CKODEX libdagger C11 ABI (CNSA 2.0 / FIPS 140-3).</Description>
   </PropertyGroup>
+  <ItemGroup Condition="'$(NativeRuntimesDir)' != ''">
+    <None Include="$(NativeRuntimesDir)\**\*" Pack="true" PackagePath="runtimes\" />
+  </ItemGroup>
 </Project>

@@ -1,0 +1,25 @@
+{
+  "name": "@ckodex/dagger-wasm",
+  "version": "1.0.1-rc.5",
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Zero-dependency ES Module SDK for the CKODEX Dagger CNSA 2.0 WASM kernel",
+  "exports": {
+    ".": "./dagger-wasm.mjs"
+  },
+  "files": [
+    "dagger-wasm.mjs",
+    "cockpit.mjs",
+    "index.html",
+    "dagger_browser_kernel.wasm",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ckodex-labs/dagger-stack.git"
+  }
+}

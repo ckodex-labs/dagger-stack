@@ -254,6 +254,40 @@ namespace Ckodex.Dagger.Tests
             using var lib = new DaggerLibrary(libPath);
 
             // 1. ABI version & exact struct sizes matching specs/abi/dagger.h
+            RunTest(bname, "resolve_bundled_library_path_positive_and_negative", () =>
+            {
+                string? prevLib = Environment.GetEnvironmentVariable("DAGGER_LIB_PATH");
+                string? prevHome = Environment.GetEnvironmentVariable("HOME");
+                string tmpDir = Path.Combine(Path.GetTempPath(), $"ckx-cs-bundle-{Guid.NewGuid():N}");
+                SysDir.CreateDirectory(tmpDir);
+                try
+                {
+                    string fakeLib = Path.Combine(tmpDir, "liblibdagger_ffi.dylib");
+                    SysFile.WriteAllBytes(fakeLib, Array.Empty<byte>());
+                    Environment.SetEnvironmentVariable("DAGGER_LIB_PATH", fakeLib);
+                    Environment.SetEnvironmentVariable("HOME", tmpDir);
+                    AssertEqual(DaggerLibrary.ResolveBundledLibraryPath(DaggerBackendKind.RustFfi), fakeLib, "DAGGER_LIB_PATH override");
+
+                    Environment.SetEnvironmentVariable("DAGGER_LIB_PATH", null);
+                    bool threw = false;
+                    try
+                    {
+                        _ = DaggerLibrary.ResolveBundledLibraryPath(DaggerBackendKind.RustFfi);
+                    }
+                    catch (FileNotFoundException ex)
+                    {
+                        threw = ex.Message.Contains("https://ckodex-labs.github.io/dagger-stack/", StringComparison.Ordinal);
+                    }
+                    Assert(threw, "ResolveBundledLibraryPath must fail closed with feed URL hint when missing");
+                }
+                finally
+                {
+                    Environment.SetEnvironmentVariable("DAGGER_LIB_PATH", prevLib);
+                    Environment.SetEnvironmentVariable("HOME", prevHome);
+                    SysDir.Delete(tmpDir, recursive: true);
+                }
+            });
+
             RunTest(bname, "abi_version_and_struct_sizes", () =>
             {
                 AssertEqual(lib.AbiVersion(), DaggerConstants.ExpectedAbiVersion, "abi_version");

@@ -6,6 +6,7 @@ pub mod cabi_bundle;
 pub mod cnsa2_audit;
 pub mod dmz_stage;
 pub mod evidence_bundle;
+pub mod feed_builder;
 pub mod fips_audit;
 pub mod formal;
 pub mod json_check;

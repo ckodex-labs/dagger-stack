@@ -4,7 +4,7 @@
     "metadata": {
       "title": "ckodex-dagger-platform Security Assessment Results",
       "last-modified": "2026-12-31T06:41:29Z",
-      "version": "1.0.1-rc.4",
+      "version": "1.0.1-rc.5",
       "oscal-version": "1.2.3"
     },
     "import-ap": {
@@ -903,7 +903,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "030f2eeb301ecd3c68460a4664fd69208a04147645f6632c73f38bb351f089895fd75abcacec273ae56e91e983c6c5d5"
+                  "value": "1039f50693fdf83fdadf623dfcde124a25d9ffbf19fb636f9ad0bd47a0f9afbe333dec7872b06805dc8372292d709f78"
                 }
               ]
             }
@@ -918,7 +918,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "dd951cc23642fba0ee83d2a673504b9139c855b54954e3921ac21c7e4ebab9d3a8b2d8193e5464d1a55119e12613d9f8"
+                  "value": "feee3e4ddb8f90ad064b1bdcd442a07098f6576fd94f23bf06d3c4f074bc06e6c8df367f714c183003eecfc1be8561cb"
                 }
               ]
             }
@@ -978,7 +978,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "da5d5acf808b4bba01231b2b519354ac5c34bf35c663b93d4943fbfa5430acd1a0bad17ef6560f5ffa350d0264ffcb6d"
+                  "value": "34c34687151e5a2d1a002340847527d9aba76c99f1fa096729ce79cc4972af05b0841369611bf76df51c51b265b76886"
                 }
               ]
             }
@@ -993,7 +993,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "f43cdaeac53f1d83aa1b7234ebd23baba431e0c7de97315440654cbaa876285bb1957f4c9c5ae63591832a2c57afdc4b"
+                  "value": "02a99dad98c72b3208d53fe04685284218da4e244072e4489b8c46c61e2ce03ae6d74fa291c76a4760fca9795f8798a2"
                 }
               ]
             }
@@ -1008,7 +1008,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "442b8063c98306d596a5dc437ec7b2a0d8ed2e485a4a601b54180bcfc9219405ed7263e7530d20da8efef597272b586f"
+                  "value": "bf48ae2901e1f2a62af5397d148cb0537b1e5947c2f35fec5e9068fe0d41b53763ba047faf1e127aae44ab4d6ad6d2c4"
                 }
               ]
             }

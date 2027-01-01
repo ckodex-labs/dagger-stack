@@ -330,6 +330,50 @@ public final class LibDagger: @unchecked Sendable {
         }
     }
 
+    private static let defaultFeedURL = "https://ckodex-labs.github.io/dagger-stack/"
+
+    public static func resolveDefaultLibraryPath() throws -> String {
+        let env = ProcessInfo.processInfo.environment
+        var candidates: [String] = []
+        if let override = env["DAGGER_LIB_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines), !override.isEmpty {
+            candidates.append(override)
+        }
+        let home = env["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
+        #if os(macOS)
+        #if arch(arm64)
+        let platformDir = "darwin-arm64"
+        #else
+        let platformDir = "darwin-x64"
+        #endif
+        let libName = "liblibdagger_ffi.dylib"
+        #else
+        #if arch(arm64)
+        let platformDir = "linux-arm64"
+        #else
+        let platformDir = "linux-x64"
+        #endif
+        let libName = "liblibdagger_ffi.so"
+        #endif
+        if !home.isEmpty {
+            candidates.append("\(home)/.local/lib/ckodex-dagger/\(platformDir)/\(libName)")
+        }
+        let fm = FileManager.default
+        for candidate in candidates {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: candidate, isDirectory: &isDir), !isDir.boolValue {
+                return candidate
+            }
+        }
+        let searched = candidates.joined(separator: ", ")
+        throw DaggerError.libraryLoadFailed(
+            "native libdagger library (\(libName)) not found; searched: \(searched). Install a signed native bundle from \(defaultFeedURL) or set DAGGER_LIB_PATH."
+        )
+    }
+
+    public static func openDefault() throws -> LibDagger {
+        try LibDagger(libraryPath: resolveDefaultLibraryPath())
+    }
+
     public init(libraryPath: String) throws {
         guard let h = dlopen(libraryPath, RTLD_NOW | RTLD_LOCAL) else {
             let reason = dlerror().map { String(cString: $0) } ?? "unknown dlopen error"

@@ -162,6 +162,20 @@ pub fn Library.open_default(backend: BackendKind, repo_root: str) -> Library nee
     Library.open(default_library_path(backend, repo_root))?
 }
 
+/// Opens the native libdagger library from `DAGGER_LIB_PATH` via `std.sys.Env`.
+/// Fails closed if unset or empty; zero unsafe capabilities.
+pub fn Library.open_env() -> Library needs { Sys, std.sys.Env } fails { DaggerError } {
+    let raw = std.sys.Env.var("DAGGER_LIB_PATH") ?? ""
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        fail DaggerError.abi(
+            STATUS_INVALID_ARG,
+            "DAGGER_LIB_PATH is not set or empty; install a signed native bundle from https://ckodex-labs.github.io/dagger-stack/",
+        )
+    }
+    Library.open(trimmed)?
+}
+
 pub fn Library.close(move lib: Library) needs { Sys } {
     let Library { id } = move lib
     Sys.lib_close(id)

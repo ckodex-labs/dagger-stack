@@ -1,5 +1,7 @@
 # Polyglot SDKs (`sdks/`)
 
+For installation from `https://ckodex-labs.github.io/dagger-stack/`, cryptographic verification (`ML-DSA-87` and `SHA384SUMS.sig`), air-gap mirroring, and copy-paste usage examples, start with [USING-THE-SDKS.md](USING-THE-SDKS.md).
+
 Zone `Z3` ships eight thin, zero-cryptography Dagger 1.0 SDKs bound to the single Zone `Z2` C11 ABI (`LIBDAGGER_1.2`, `0x00010200`, 34 exports defined in [dagger.h](../../specs/abi/dagger.h) and [libdagger.map](../../specs/abi/libdagger.map), adding `dagger_eval_submit` and `dagger_client_wait_handle`) or, for the browser, the zero-network `wasm32-unknown-unknown` verification kernel.
 
 ## Zero-Crypto Zone Z3 Discipline
@@ -11,16 +13,24 @@ Zone `Z3` ships eight thin, zero-cryptography Dagger 1.0 SDKs bound to the singl
 
 ## 8-SDK Capability Matrix
 
-| SDK | Path | Backend Pairing | Leased Scope (I1–I12) | Resilience Primitives | Memory-Safety Model |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Rust** | [sdks/rust/dagger-client](../../sdks/rust/dagger-client) | Links `libdagger-ffi` (`rust-ffi`) | `scope.rs` (`LiveScope`, `ScopedDaggerClient`, full I1–I12) | `RetryPolicy`, `CircuitBreaker`, `ResilientExecutor` / `execute_graphql_resilient` (`src/resilience.rs`) | `safe_slice` + `is_aligned` + `catch_unwind` in `libdagger-ffi`; `OwnedBytes` RAII drop guard, `#[must_use]` handles |
-| **Zig** | [sdks/zig](../../sdks/zig) | `CabiSession` over `libdagger_zig` / `libdagger.so.1` | `CabiScope` (full I1–I12) | `RetryPolicy`, `CircuitBreaker`, `isRetryableStatus` (`src/resilience.zig`) | `errdefer` on every allocation, idempotent `deinit` nulling pointers, `std.crypto.secureZero` on secret buffers |
-| **Go (`purego`)** | [sdks/go-purego](../../sdks/go-purego) | Dynamic `dlopen` (`CGO_ENABLED=0`) over `rust-ffi` & `zig-cabi` | `CabiScope` + `Scope` (`context.WithCancelCause`, `WithoutCancel` confined to `newEvidenceContext`) | `RetryPolicy`, `CircuitBreaker`, `IsRetryableStatus`, `ExecuteGraphQLResilient` (`resilience.go`) | `runtime.KeepAlive` after every FFI call, atomic/mutex-guarded idempotent `Close()`, `defer` frees, `clear(buf)` for secrets |
-| **Swift 6** | [sdks/swift](../../sdks/swift) | `CDaggerABI` / dynamic `DaggerLibrary` over `rust-ffi` & `zig-cabi` | `DaggerScope` (full I1–I12) | `Sendable` `RetryPolicy`, lock-guarded `CircuitBreaker`, `isRetryableStatus`, `executeGraphQLResilient` (`Resilience.swift`) | Strong `DaggerLibrary` retention before `dlclose`, `NSLock`-guarded `OpaquePointer?`, idempotent `close()` + `deinit`, `defer` frees |
-| **C# (.NET)** | [sdks/csharp](../../sdks/csharp) | Pure-BCL `NativeLibrary` (`zero NuGet`) over `rust-ffi` & `zig-cabi` | `DaggerScope` (full I1–I12) | `RetryPolicy`, `CircuitBreaker`, `IsRetryableStatus`, `ExecuteGraphQlResilient` (`Resilience.cs`) | `SafeHandle` + `DangerousAddRef`/`DangerousRelease` in `try/finally`, `ObjectDisposedException.ThrowIf`, `CryptographicOperations.ZeroMemory` |
-| **Python (CFFI/ctypes)** | [sdks/python-cffi](../../sdks/python-cffi) | Dynamic `ctypes` loader over `rust-ffi` & `zig-cabi` (optional user SDK) | `DaggerScope` (full I1–I12) | `RetryPolicy`, `CircuitBreaker`, `is_retryable_status`, `execute_graphql_resilient` (`libdagger_client.py`) | `weakref.finalize` + `threading.Lock` + idempotent `close()`, strong library ref, `bytearray` scrubbing in `finally` |
-| **WASM (Browser/Node)** | [sdks/wasm-browser](../../sdks/wasm-browser) | Standalone `wasm32-unknown-unknown` kernel (`regorus 0.15.0` + `ml-dsa 0.1.3`) | `leased_scope.rego` embedded + `inspect_leased_scope_trace` | `RetryPolicy`, `CircuitBreaker`, `MAX_RESPONSE_BYTES`, `AbortSignal`, `executeWithResilience` (`dagger-wasm.mjs`) | `#![forbid(unsafe_code)]` kernel, `MAX_WASM_INPUT_BYTES` (2 MiB), `MAX_JSON_DEPTH` (64), explicit `wasm_alloc`/`wasm_dealloc` in `finally` |
-| **Blood (`0.0.27`)** | [sdks/blood](../../sdks/blood) | C11 shim (`csrc/cabi_shim.c`, 35 `blood_dagger_*` exports) over `rust-ffi` & `zig-cabi` | `linear struct Scope` (full I1–I12) | `RetryPolicy`, `CircuitBreaker`, `is_retryable`, `execute_graphql_resilient` (`src/resilience.blood`, `src/client.blood`) | Zero `std.Unsafe`, `linear struct` handles, deferred `dlclose`/`FreeLibrary`, `D-02` cross-library affinity, `std.mem.volatile_zero` + `dagger_secure_zero` |
+| SDK | Path | Backend Pairing | Bundled / Default Loader | Leased Scope (I1-I12) | Resilience Primitives | Memory-Safety Model |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Rust** | [sdks/rust/dagger-client](../../sdks/rust/dagger-client) | Links `libdagger-ffi` (`rust-ffi`) | Direct link | `scope.rs` (`LiveScope`, `ScopedDaggerClient`, full I1-I12) | `RetryPolicy`, `CircuitBreaker`, `ResilientExecutor` / `execute_graphql_resilient` (`src/resilience.rs`) | `safe_slice` + `is_aligned` + `catch_unwind` in `libdagger-ffi`; `OwnedBytes` RAII drop guard, `#[must_use]` handles |
+| **Zig** | [sdks/zig](../../sdks/zig) | `CabiSession` over `libdagger_zig` / `libdagger.so.1` | `vendor/libdagger-zig` | `CabiScope` (full I1-I12) | `RetryPolicy`, `CircuitBreaker`, `isRetryableStatus` (`src/resilience.zig`) | `errdefer` on every allocation, idempotent `deinit` nulling pointers, `std.crypto.secureZero` on secret buffers |
+| **Go (`purego`)** | [sdks/go-purego](../../sdks/go-purego) | Dynamic `dlopen` (`CGO_ENABLED=0`) over `rust-ffi` & `zig-cabi` | `OpenDefault()` / `DAGGER_LIB_PATH` | `CabiScope` + `Scope` (`context.WithCancelCause`, `WithoutCancel` confined to `newEvidenceContext`) | `RetryPolicy`, `CircuitBreaker`, `IsRetryableStatus`, `ExecuteGraphQLResilient` (`resilience.go`) | `runtime.KeepAlive` after every FFI call, atomic/mutex-guarded idempotent `Close()`, `defer` frees, `clear(buf)` for secrets |
+| **Swift 6** | [sdks/swift](../../sdks/swift) | `CDaggerABI` / dynamic `LibDagger` over `rust-ffi` & `zig-cabi` | `LibDagger.openDefault()` / `DAGGER_LIB_PATH` | `DaggerScope` (full I1-I12) | `Sendable` `RetryPolicy`, lock-guarded `CircuitBreaker`, `isRetryableStatus`, `executeGraphQLResilient` (`Resilience.swift`) | Strong `LibDagger` retention before `dlclose`, `NSLock`-guarded `OpaquePointer?`, idempotent `close()` + `deinit`, `defer` frees |
+| **C# (.NET)** | [sdks/csharp](../../sdks/csharp) | Pure-BCL `NativeLibrary` (`zero NuGet`) over `rust-ffi` & `zig-cabi` | `DaggerLibrary.OpenBundled()` | `DaggerScope` (full I1-I12) | `RetryPolicy`, `CircuitBreaker`, `IsRetryableStatus`, `ExecuteGraphQlResilient` (`Resilience.cs`) | `SafeHandle` + `DangerousAddRef`/`DangerousRelease` in `try/finally`, `ObjectDisposedException.ThrowIf`, `CryptographicOperations.ZeroMemory` |
+| **Python (CFFI/ctypes)** | [sdks/python-cffi](../../sdks/python-cffi) | Dynamic `ctypes` loader over `rust-ffi` & `zig-cabi` (optional user SDK) | `open_bundled()` | `DaggerScope` (full I1-I12) | `RetryPolicy`, `CircuitBreaker`, `is_retryable_status`, `execute_graphql_resilient` (`libdagger_client.py`) | `weakref.finalize` + `threading.Lock` + idempotent `close()`, strong library ref, `bytearray` scrubbing in `finally` |
+| **WASM (Browser/Node)** | [sdks/wasm-browser](../../sdks/wasm-browser) | Standalone `wasm32-unknown-unknown` kernel (`regorus 0.15.0` + `ml-dsa 0.1.3`) | `DaggerWasmKernel.loadBundled()` | `leased_scope.rego` embedded + `inspect_leased_scope_trace` | `RetryPolicy`, `CircuitBreaker`, `MAX_RESPONSE_BYTES`, `AbortSignal`, `executeWithResilience` (`dagger-wasm.mjs`) | `#![forbid(unsafe_code)]` kernel, `MAX_WASM_INPUT_BYTES` (2 MiB), `MAX_JSON_DEPTH` (64), explicit `wasm_alloc`/`wasm_dealloc` in `finally` |
+| **Blood (`0.0.27`)** | [sdks/blood](../../sdks/blood) | C11 shim (`csrc/cabi_shim.c`, 35 `blood_dagger_*` exports) over `rust-ffi` & `zig-cabi` | `Library.open_env()` / `DAGGER_LIB_PATH` | `linear struct Scope` (full I1-I12) | `RetryPolicy`, `CircuitBreaker`, `is_retryable`, `execute_graphql_resilient` (`src/resilience.blood`, `src/client.blood`) | Zero `std.Unsafe`, `linear struct` handles, deferred `dlclose`/`FreeLibrary`, `D-02` cross-library affinity, `std.mem.volatile_zero` + `dagger_secure_zero` |
+
+## Cross-SDK `v1.0.1` Features
+
+- **Cache helpers:** All 8 SDKs ship validated cache-key builders (`CacheKeyBuilder`, `[a-zA-Z0-9._:-]`, max `128` bytes), `CacheMountSpec` (absolute traversal-free POSIX paths), and 9 standard presets (`cargo_registry_cache`, `cargo_git_cache`, `cargo_target_cache`, `go_mod_cache`, `go_build_cache`, `zig_global_cache`, `dotnet_nuget_cache`, `swift_pm_cache`, `pip_cache`). Rust also exposes `mount_cache_spec` and `mount_rust_workspace_caches`.
+- **Structured `GraphQlExecError`:** Parses Dagger's `EXEC_ERROR` GraphQL extension into typed `cmd`, `exit_code`, `stdout`, and `stderr` fields across all 8 SDKs.
+- **Offline `SessionConfig`:** Strict `parseSessionPortUri` (`1..=65535` -> `http://127.0.0.1:<port>/query`) and mandatory non-empty `DAGGER_SESSION_TOKEN` validation across all 8 SDKs. Rust `DaggerSession::connect` injects session tokens in memory without mutating process environment variables.
+- **Non-blocking `eval_submit`:** `LIBDAGGER_1.2` submits GraphQL queries via `dagger_eval_submit`, waits on `dagger_client_poll_fd()` (POSIX) or `dagger_client_wait_handle()` (Windows), and drains results via `dagger_client_drain_events()`.
+- **Bundled & default loaders:** Python (`open_bundled()`), C# (`DaggerLibrary.OpenBundled()`), and WASM/Node (`DaggerWasmKernel.loadBundled()`) work zero-config from published packages; Go (`OpenDefault()`), Swift (`LibDagger.openDefault()`), and Blood (`Library.open_env()`) resolve `DAGGER_LIB_PATH` or standard install paths; Zig vendors `libdagger-zig`.
 
 ## Shared C11 Status Codes (`dagger_status_t`)
 
@@ -148,8 +158,10 @@ cd sdks/blood && blood check && blood lint && DAGGER_REPO_ROOT="$(git rev-parse 
 
 ## Further Reading
 
+- [Using the Dagger Stack SDKs](USING-THE-SDKS.md)
 - [Resilience & Memory Safety Contract](RESILIENCE-AND-MEMORY-SAFETY.md)
 - [Offline Deterministic Release Packaging](RELEASE-PACKAGING.md)
+- [`v1.0.1` GA Authorization Checklist](../security/GA-AUTHORIZATION-CHECKLIST.md)
 - [Cross-SDK Benchmarks](BENCHMARKS.md)
 - [CKODEX Production Use Cases](../usecases/CKODEX-USECASES.md)
 - [Rust 1.101.0 Qualification Guide (`CKX-TSC-001`)](../toolchains/CKX-TSC-001-RUST-1.101-QUALIFICATION.md)

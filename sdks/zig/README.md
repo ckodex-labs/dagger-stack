@@ -1,9 +1,47 @@
 # Zig Dagger v1.0.1 SDK (`sdks/zig`)
 
-- **Trust Zone:** Z3 (Thin SDK & Generated Typed Builders)
-- **Standalone Core (`src/sdk_core.zig`):** Re-exports the in-repo standalone `src/sdk_core.zig` module (zero sibling repository dependency) as `sdk` (`sdk.api`, `sdk.querybuilder`, `sdk.core.secrets`, `sdk.core.version` targeting Dagger `v1.0.1`).
+- **Trust Zone:** `Z3` (Thin SDK & Generated Typed Builders)
 - **Crypto Rule:** Zero cryptographic logic in `sdks/zig`; all TLS 1.3 (`TLS_AES_256_GCM_SHA384`, `MLKEM1024`/`SecP384r1MLKEM1024`), SPIFFE X.509-SVID rotation, RFC 8615 OIDC, and offline SLSA L3 verification run inside `client-core/zig/libdagger-zig` / `libdagger.so.1` via `CabiSession`.
-- **Resilience & Memory Safety:** `src/resilience.zig` provides `RetryPolicy` (`DAGGER_ERR_IO=12` only, deterministic splitmix64 jitter), `CircuitBreaker` (with single-probe gating via `half_open_probe_in_flight` and `releaseProbe`), and `isRetryableStatus`; `src/dagger.zig` enforces `errdefer`, idempotent `deinit` (nulling pointers), and `std.crypto.secureZero` on secret buffers.
-- **Offline Build & Test:** Standalone `zig build test` (local path dependency `../../client-core/zig/libdagger-zig` in `build.zig.zon`; zero network fetches). Standalone resilience tests: `zig test src/resilience.zig`.
 
-See [docs/sdks/README.md](../../docs/sdks/README.md) and [RESILIENCE-AND-MEMORY-SAFETY.md](../../docs/sdks/RESILIENCE-AND-MEMORY-SAFETY.md).
+## Install (`1.0.1-rc.5`)
+
+Fetch the self-contained release tarball (includes `vendor/libdagger-zig`):
+
+```sh
+zig fetch --save https://github.com/ckodex-labs/dagger-stack/releases/download/v1.0.1-rc.5/ckodex-dagger-sdk-zig-1.0.1-rc.5.tar.gz
+```
+
+## Key Modules
+
+- `src/sdk_core.zig` - Standalone in-repo Dagger `v1.0.1` core (`sdk.api`, `sdk.querybuilder`, `sdk.core.secrets`, `sdk.core.version`).
+- `src/dagger.zig` - `CabiSession`, `CabiScope` (`I1`-`I12`), `parseSessionPortUri`, `dagger_eval_submit`, `errdefer` cleanup, idempotent `deinit`, and `std.crypto.secureZero` scrubbing.
+- `src/cache.zig` - `CacheMountSpec`, `validateCacheMount`, 9 presets, `buildCacheVolume`, and cache mounting helpers.
+- `src/graphql_errors.zig` - Structured `GraphQlExecError` (`cmd`, `exit_code`, `stdout`, `stderr`) parser via `findExecError`.
+- `src/resilience.zig` - `RetryPolicy` (`DAGGER_ERR_IO=12` only, splitmix64 jitter), `CircuitBreaker`, and `isRetryableStatus`.
+- `src/gen.zig` - AOT-generated Dagger `v1.0.1` typed schema bindings.
+
+## Quick Usage
+
+```zig
+const std = @import("std");
+const cache = @import("cache.zig");
+const dagger = @import("dagger.zig");
+
+pub fn example(allocator: std.mem.Allocator) !void {
+    const uri = try dagger.parseSessionPortUri(allocator, "8080");
+    defer allocator.free(uri);
+    const spec = try cache.cargoRegistryCache("acme:rust-1.100:x86_64");
+    try cache.validateCacheMount(spec);
+}
+```
+
+## Build & Test
+
+Standalone offline tests (local path dependency `../../client-core/zig/libdagger-zig` in `build.zig.zon`, zero network fetches):
+
+```sh
+cd sdks/zig && zig build test
+zig test src/resilience.zig
+```
+
+See [USING-THE-SDKS.md](../../docs/sdks/USING-THE-SDKS.md), [docs/sdks/README.md](../../docs/sdks/README.md), and [RESILIENCE-AND-MEMORY-SAFETY.md](../../docs/sdks/RESILIENCE-AND-MEMORY-SAFETY.md).

@@ -5,36 +5,36 @@
     "ai_readiness_metrics": null,
     "auditability_metrics": {
       "components_with_advisories": 1,
-      "components_with_any_external_ref": 172,
-      "components_with_vcs": 172,
+      "components_with_any_external_ref": 175,
+      "components_with_vcs": 175,
       "components_with_website": 49,
       "has_security_contact": true,
       "has_vuln_disclosure_url": true
     },
     "completeness_metrics": {
-      "components_with_cpe": 99.4186019897461,
+      "components_with_cpe": 99.42857360839844,
       "components_with_description": 100.0,
-      "components_with_hashes": 97.6744155883789,
-      "components_with_licenses": 97.6744155883789,
+      "components_with_hashes": 96.0,
+      "components_with_licenses": 96.0,
       "components_with_purl": 100.0,
       "components_with_supplier": 100.0,
       "components_with_version": 100.0,
       "has_creator_info": true,
       "has_serial_number": true,
       "has_timestamp": true,
-      "missing_hashes": 4,
+      "missing_hashes": 7,
       "missing_supplier": 0,
       "missing_version": 0,
-      "package_components": 172,
-      "total_components": 172
+      "package_components": 175,
+      "total_components": 175
     },
-    "completeness_score": 99.19298553466797,
+    "completeness_score": 98.64392852783203,
     "compliance": {
       "applicability": {
         "status": "applicable"
       },
       "error_count": 0,
-      "excluded_components": 4,
+      "excluded_components": 7,
       "info_count": 0,
       "is_compliant": true,
       "level": "Standard",
@@ -71,11 +71,11 @@
     },
     "cryptography_score": null,
     "dependency_metrics": {
-      "avg_depth": 3.8720929622650146,
+      "avg_depth": 3.822857141494751,
       "complexity_factors": {
         "cycle_ratio": 0.0,
-        "dependency_volume": 0.39877626299858093,
-        "fanout_concentration": 0.302325576543808,
+        "dependency_volume": 0.39651188254356384,
+        "fanout_concentration": 0.36571428179740906,
         "fragmentation": 0.0,
         "normalized_depth": 0.5333333611488342
       },
@@ -85,13 +85,13 @@
       "graph_analysis_skipped": false,
       "island_count": 1,
       "max_depth": 8,
-      "max_out_degree": 13,
+      "max_out_degree": 16,
       "orphan_components": 0,
       "root_components": 1,
-      "software_complexity_index": 71.32353210449219,
-      "total_dependencies": 396
+      "software_complexity_index": 70.12368774414062,
+      "total_dependencies": 399
     },
-    "dependency_score": 63.15789031982422,
+    "dependency_score": 62.06896209716797,
     "grade": "A",
     "hash_quality_metrics": {
       "algorithm_distribution": {
@@ -102,12 +102,12 @@
       "components_with_strong_hash": 168,
       "components_with_weak_only": 0,
       "total_hashes": 168,
-      "vendor_components_total": 172,
+      "vendor_components_total": 175,
       "vendor_components_with_hash": 168,
       "vendor_components_with_strong_hash": 168
     },
     "identifier_metrics": {
-      "components_with_valid_id": 172,
+      "components_with_valid_id": 175,
       "ecosystems": [
         "cargo",
         "generic",
@@ -117,16 +117,16 @@
       "invalid_cpes": 0,
       "invalid_purls": 0,
       "missing_all_identifiers": 0,
-      "valid_cpes": 171,
-      "valid_purls": 172,
+      "valid_cpes": 174,
+      "valid_purls": 175,
       "with_swid": 0
     },
     "identifier_score": 100.0,
-    "integrity_score": 97.67442321777344,
+    "integrity_score": 96.0,
     "license_metrics": {
       "copyleft_license_ids": [],
       "deprecated_licenses": 0,
-      "noassertion_count": 4,
+      "noassertion_count": 7,
       "non_standard_licenses": 0,
       "restrictive_licenses": 0,
       "unique_licenses": [
@@ -154,7 +154,7 @@
       "with_concluded": 0,
       "with_declared": 168
     },
-    "license_score": 88.3720932006836,
+    "license_score": 87.19999694824219,
     "lifecycle_metrics": {
       "archived_components": 0,
       "deprecated_components": 0,
@@ -165,7 +165,7 @@
       "stale_components": 0
     },
     "lifecycle_score": null,
-    "overall_score": 93.18830108642578,
+    "overall_score": 92.57563781738281,
     "profile": "Standard",
     "provenance_metrics": {
       "citations_count": 0,
@@ -187,7 +187,7 @@
     "provenance_score": 96.77420043945312,
     "recommendations": [
       {
-        "affected_count": 4,
+        "affected_count": 7,
         "category": "Licenses",
         "impact": 5.0,
         "message": "Replace NOASSERTION with actual license information",

@@ -531,6 +531,23 @@ export class DaggerWasmKernel {
     return DaggerWasmKernel.loadFromBytes(buf);
   }
 
+  static async loadBundled(wasmUrl = new URL("./dagger_browser_kernel.wasm", import.meta.url)) {
+    const target =
+      wasmUrl instanceof URL ? wasmUrl : new URL(String(wasmUrl), import.meta.url);
+    if (target.protocol === "file:") {
+      const { readFile } = await import("node:fs/promises");
+      const bytes = await readFile(target);
+      return DaggerWasmKernel.loadFromBytes(bytes);
+    }
+    if (target.protocol === "http:" || target.protocol === "https:") {
+      return DaggerWasmKernel.loadFromUrl(target.href);
+    }
+    throw new Error(
+      `unsupported WASM URL protocol '${target.protocol}' for ${target.href}; expected file:, http:, or https:. ` +
+        `Provide a local or mirrored dagger_browser_kernel.wasm from the signed ckodex-dagger-platform release feed.`
+    );
+  }
+
   call(op, payload = {}) {
     if (typeof op !== "string") {
       return {
