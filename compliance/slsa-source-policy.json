@@ -24,7 +24,8 @@
   "history_retention_days": 2555,
   "codeowners_enforced": true,
   "required_status_checks": [
-    "Public Standalone Gate (Rust 1.100.1, Go 1.27, C11 ABI, C#, WASM, Sanity)"
+    "Public Standalone Gate (Rust 1.100.1, Go 1.27, C11 ABI, C#, WASM, FIPS, Sanity)",
+    "Public Offline Parity Lockstep & Compliance Gate"
   ],
   "enclave_required_status_checks": [
     "Enclave Supplemental Gate (Formal, DMZ Lockstep, Air-Gap Bundles)"

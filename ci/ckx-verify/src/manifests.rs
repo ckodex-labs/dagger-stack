@@ -268,6 +268,7 @@ pub fn validate_with_options(
                 "{rel} must not mount shared writable hostPath /run/ckx-custody (use per-pool subdirectory)"
             ));
         }
+        check_no_engine_systemenv_goproxy_leak(rel, &txt)?;
     }
 
     // Services Deployments
@@ -585,4 +586,40 @@ pub fn validate_with_options(
         RUST_CI_PIPELINES.len()
     );
     Ok(())
+}
+
+/// Blocks upstream Dagger v1.0.1 PR #15684 credential-leak vector: setting
+/// `_DAGGER_ENGINE_SYSTEMENV_GOPROXY*` propagates the value into every container on the engine.
+fn check_no_engine_systemenv_goproxy_leak(rel: &str, txt: &str) -> Result<(), String> {
+    const BANNED_ENV_VARS: &[&str] = &[
+        "_DAGGER_ENGINE_SYSTEMENV_GOPROXY",
+        "_DAGGER_ENGINE_SYSTEMENV_GOPRIVATE",
+        "_DAGGER_ENGINE_SYSTEMENV_GONOPROXY",
+        "_DAGGER_ENGINE_SYSTEMENV_GOSUMDB",
+        "_DAGGER_ENGINE_SYSTEMENV_GONOSUMDB",
+    ];
+    for var in BANNED_ENV_VARS {
+        if txt.contains(var) {
+            return Err(format!(
+                "{rel} must not set {var} (upstream Dagger v1.0.1 PR #15684 exposes engine proxy env vars to all containers)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_engine_systemenv_goproxy_leak_on_statefulset() {
+        let bad =
+            "env:\n  - name: _DAGGER_ENGINE_SYSTEMENV_GOPROXY\n    value: https://u:p@proxy\n";
+        let err =
+            check_no_engine_systemenv_goproxy_leak("statefulset-template.yaml", bad).unwrap_err();
+        assert!(err.contains("_DAGGER_ENGINE_SYSTEMENV_GOPROXY"), "{err}");
+        let ok = "env:\n  - name: GODEBUG\n    value: fips140=only\n";
+        assert!(check_no_engine_systemenv_goproxy_leak("statefulset-template.yaml", ok).is_ok());
+    }
 }

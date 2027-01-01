@@ -33,7 +33,7 @@ const PRESETS = {
     policy: "supply_chain",
     input: {
       build: { offline: true },
-      sbom: { formats: ["spdx-2.3", "cyclonedx-1.7"], components: [] },
+      sbom: { formats: ["cyclonedx-1.7"], components: [] },
       dagger_lock: { references: [] },
       anti_violations: [],
     },
@@ -42,7 +42,7 @@ const PRESETS = {
     policy: "supply_chain",
     input: {
       build: { offline: true },
-      sbom: { formats: ["spdx-2.3", "cyclonedx-1.5"], components: [] },
+      sbom: { formats: ["cyclonedx-1.5"], components: [] },
       dagger_lock: { references: [] },
       anti_violations: [],
     },

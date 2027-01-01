@@ -1168,6 +1168,11 @@ impl TlsSessionClient {
         })
     }
 
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout.clamp(Duration::from_secs(1), Duration::from_secs(86_400));
+        self
+    }
+
     /// Builds a strict CNSA 2.0 `rustls::ClientConfig` trusting ONLY the configured internal CA.
     pub fn build_client_config(&self) -> Result<Arc<ClientConfig>, DomainError> {
         self.build_client_config_with_alpn(&[])

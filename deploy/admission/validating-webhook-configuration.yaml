@@ -1,0 +1,38 @@
+# Kubernetes ValidatingAdmissionWebhook enforcing CM-14 / POAM-2026-04:
+# immutable @sha256: digests + allowlist + offline ML-DSA-87 signature bundle verification.
+# Replace caBundle with the operator enclave CA certificate during cluster rollout.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: ckodex-gate-oci-mldsa87-admission
+  labels:
+    app.kubernetes.io/part-of: ckodex-dagger-platform
+    ckodex.io/control: cm-14
+webhooks:
+  - name: oci-image-mldsa87.ckodex.io
+    admissionReviewVersions:
+      - v1
+    sideEffects: None
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    timeoutSeconds: 5
+    clientConfig:
+      service:
+        namespace: ckodex-system
+        name: ckodex-gate
+        path: /v1/admission/k8s-validate
+        port: 8443
+      caBundle: ""
+    rules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "statefulsets"]
+    namespaceSelector:
+      matchExpressions:
+        - key: ckodex.io/skip-admission
+          operator: DoesNotExist

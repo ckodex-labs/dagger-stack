@@ -146,7 +146,7 @@ opa test -v specs/policy
 
 ## Use Case 4: Offline Supply-Chain Release Attestation & Zero-Network Browser Cockpit
 
-**Problem:** Produce a self-hosting SLSA v1.0 release with dual SBOMs (`CycloneDX 1.7` + `SPDX 2.3`), `ML-DSA-87` signatures, and `RFC 9162` Merkle proofs — and allow security reviewers to independently verify the entire bundle inside an air-gapped browser with zero network calls.
+**Problem:** Produce a self-hosting SLSA v1.0 release with a `CycloneDX 1.7` SBOM + CBOM, `ML-DSA-87` signatures, and `RFC 9162` Merkle proofs — and allow security reviewers to independently verify the entire bundle inside an air-gapped browser with zero network calls.
 
 ### Architecture
 
@@ -161,7 +161,7 @@ flowchart LR
 
 ### Policy & Security Contract
 
-- **Dual SBOM + CBOM:** `CycloneDX 1.7` and `SPDX 2.3` emitted automatically alongside SLSA v1.0 DSSE attestations.
+- **SBOM + CBOM:** `CycloneDX 1.7` emitted automatically alongside SLSA v1.0 DSSE attestations.
 - **Zero-Network WASM Kernel:** `sdks/wasm-browser/kernel` (`#![forbid(unsafe_code)]`, compiled to `wasm32-unknown-unknown`) embeds `fips_crypto.rego`, `zone_boundaries.rego`, `supply_chain.rego`, and `leased_scope.rego` via Microsoft `regorus 0.15.0`, plus pure-Rust `ml-dsa 0.1.3` verification.
 - **Input Hardening:** `MAX_WASM_INPUT_BYTES` (2 MiB) and `MAX_JSON_DEPTH` (64) guard all exported JSON entrypoints against memory/stack exhaustion.
 - **Server-Side Token Custody:** `DAGGER_SESSION_TOKEN` stays strictly inside `ckx-dagger studio`; it is never exposed to browser JS.

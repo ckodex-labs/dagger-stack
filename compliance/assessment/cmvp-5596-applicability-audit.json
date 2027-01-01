@@ -1,0 +1,88 @@
+{
+  "schema": "ckodex.compliance.cmvp-applicability-audit.v1",
+  "audit_date_utc": "2026-12-31T23:55:00Z",
+  "certificate": {
+    "number": "5596",
+    "dynamic_sibling": "5595",
+    "module_name": "AWS-LC 4 Cryptographic Module (static)",
+    "standard": "FIPS 140-3",
+    "overall_level": 1,
+    "status": "Active",
+    "validation_date": "2026-11-19",
+    "sunset_date": "2031-11-18",
+    "lab": "atsec information security corporation",
+    "security_policy_pdf": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5596.pdf",
+    "validated_software_version": "AWS-LC FIPS 4.0.0",
+    "validated_source_ref": "aws-lc-fips-2025-09-12"
+  },
+  "tested_operational_environments": [
+    {
+      "os": "Amazon Linux 2023",
+      "platform": "Amazon EC2 c6i.metal (192 GiB RAM, 200 GiB EBS)",
+      "processor": "Intel(R) Xeon(R) Platinum 8375C",
+      "paa_pai": "Yes and No"
+    },
+    {
+      "os": "Amazon Linux 2023",
+      "platform": "Amazon EC2 r8g.metal-24xl (128 GiB RAM, 200 GiB EBS)",
+      "processor": "Graviton4",
+      "paa_pai": "Yes and No"
+    },
+    {
+      "os": "Amazon Linux 2023",
+      "platform": "Amazon EC2 c7a.metal (128 GiB RAM, 200 GiB EBS)",
+      "processor": "AMD EPYC 4th Generation",
+      "paa_pai": "Yes and No"
+    }
+  ],
+  "vendor_affirmed_operational_environments": "N/A for this module",
+  "section_11_1_build_procedure": {
+    "configure": "cmake3 -DFIPS=1 -DCMAKE_BUILD_TYPE=RelWithDebInfo",
+    "build": "make",
+    "verify_fips_cmd": "./tool/bssl isfips (expected output: 1)",
+    "verify_version_fn": "awslc_version_string() == \"AWS-LC FIPS 4.0.0\"",
+    "verify_static_link": "nm <binary> | grep awslc_version_string (expected symbol type: T)"
+  },
+  "approved_pqc_algorithms_correction": {
+    "prior_inaccurate_note": "aws-lc-fips-sys 0.14.6 legacy fips.c kApprovedAlgorithms[] did not list ML-KEM or ML-DSA, which previously led to the incorrect claim that CMVP #5596 omitted ML-KEM and ML-DSA.",
+    "primary_source_fact": "NIST CMVP #5596 DOES approve ML-DSA (ML-DSA-44, ML-DSA-65, ML-DSA-87 KeyGen/SigGen/SigVer; ACVP A7902, A7910, A7911, A7913, A7914, A7915, A7917, A7920; external and internal interfaces) and ML-KEM (KeyGen/EncapDecap), reported at runtime via CALL_SERVICE_AND_CHECK_APPROVED()."
+  },
+  "repository_build_comparison": {
+    "crate": "aws-lc-fips-sys 0.14.6",
+    "aws_lc_rs_crate": "aws-lc-rs 1.20.0",
+    "built_module_version": "AWS-LC FIPS 4.3.0",
+    "cmake_build_type_release_profile": "RELEASE",
+    "cmake_build_type_debug_profile": "RELWITHDEBINFO",
+    "target_operating_systems": [
+      "Ubuntu 24.04.5 LTS",
+      "Debian Trixie"
+    ]
+  },
+  "open_gaps": [
+    {
+      "poam_id": "POAM-2026-06",
+      "status": "open",
+      "runtime_label": "5596-UNVERIFIED-OE",
+      "reasons": [
+        "aws-lc-fips-sys 0.14.6 compiles AWS-LC FIPS 4.3.0, whereas CMVP #5596 validates AWS-LC FIPS 4.0.0 (aws-lc-fips-2025-09-12).",
+        "Release builds in aws-lc-fips-sys builder/cmake_builder.rs set CMAKE_BUILD_TYPE=RELEASE on opt-level 3 rather than Section 11.1 RelWithDebInfo.",
+        "Target hosts/images (Ubuntu 24.04.5 LTS, Debian Trixie) are not listed in CMVP #5596 Table 3 (Amazon Linux 2023 only), and Section 2.2 lists Vendor-Affirmed OEs as N/A."
+      ]
+    },
+    {
+      "poam_id": "POAM-2026-02",
+      "status": "open",
+      "reasons": [
+        "AWS-LC FIPS module v4 rejects non-empty FIPS 204 ML-DSA domain-separation context strings (ctx), which CNSA 2.0 receipt/DSSE policy mandates.",
+        "aws-lc-rs 1.20.0 PqdsaKeyPair::sign_with_context is gated behind #[cfg(feature = \"unstable\")] and only supports non-empty contexts starting with FIPS module v5.",
+        "AWS-LC 5 Cryptographic Module (static and dynamic) is in NIST CMVP Modules In Process (Comment Resolution - Lab as of 2026-12-22)."
+      ]
+    }
+  ],
+  "successor_module_mip": {
+    "module": "AWS-LC 5 Cryptographic Module (static and dynamic)",
+    "status": "Comment Resolution - Lab",
+    "as_of_date": "2026-12-22"
+  },
+  "verdict": "DO_NOT_CLAIM_CMVP_VALIDATION_KEEP_5596_UNVERIFIED_OE"
+}

@@ -403,6 +403,10 @@ pub fn run(root: &Path) -> Result<(), String> {
         "../../compliance/assessment/bare-metal-v1.0.0-qualification.json";
     const QUALIFICATION_V101_HREF: &str =
         "../../compliance/assessment/bare-metal-v1.0.1-qualification.json";
+    const CMVP_5596_AUDIT_HREF: &str =
+        "../../compliance/assessment/cmvp-5596-applicability-audit.json";
+    const ZIG_OSSL_FIPS_HREF: &str =
+        "../../compliance/assessment/zig-openssl-fips-qualification.json";
     let ar_dir = root
         .join("compliance/assessment/ckodex-assessment-results-oscal.json")
         .parent()
@@ -414,6 +418,8 @@ pub fn run(root: &Path) -> Result<(), String> {
     let mut ar_verified_resources = BTreeSet::new();
     let mut ar_has_pinned_qualification = false;
     let mut ar_has_pinned_qualification_v101 = false;
+    let mut ar_has_pinned_cmvp5596_audit = false;
+    let mut ar_has_pinned_zig_ossl_fips = false;
     for res_entry in ar["back-matter"]["resources"]
         .as_array()
         .into_iter()
@@ -492,6 +498,12 @@ pub fn run(root: &Path) -> Result<(), String> {
             if rel_href == QUALIFICATION_V101_HREF {
                 ar_has_pinned_qualification_v101 = true;
             }
+            if rel_href == CMVP_5596_AUDIT_HREF {
+                ar_has_pinned_cmvp5596_audit = true;
+            }
+            if rel_href == ZIG_OSSL_FIPS_HREF {
+                ar_has_pinned_zig_ossl_fips = true;
+            }
         }
     }
     if !ar_has_pinned_qualification {
@@ -502,6 +514,16 @@ pub fn run(root: &Path) -> Result<(), String> {
     if !ar_has_pinned_qualification_v101 {
         return Err(format!(
             "assessment-results back-matter missing SHA-384-pinned '{QUALIFICATION_V101_HREF}'"
+        ));
+    }
+    if !ar_has_pinned_cmvp5596_audit {
+        return Err(format!(
+            "assessment-results back-matter missing SHA-384-pinned '{CMVP_5596_AUDIT_HREF}'"
+        ));
+    }
+    if !ar_has_pinned_zig_ossl_fips {
+        return Err(format!(
+            "assessment-results back-matter missing SHA-384-pinned '{ZIG_OSSL_FIPS_HREF}'"
         ));
     }
 

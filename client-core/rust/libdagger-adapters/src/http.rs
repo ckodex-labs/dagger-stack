@@ -1062,6 +1062,11 @@ impl LoopbackSessionClient {
         })
     }
 
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout.clamp(Duration::from_secs(1), Duration::from_secs(86_400));
+        self
+    }
+
     pub fn execute_graphql(
         &self,
         graphql_query: &str,
@@ -1273,6 +1278,11 @@ impl UnixSessionClient {
             session_token: token,
             timeout: resolve_session_timeout(),
         })
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout.clamp(Duration::from_secs(1), Duration::from_secs(86_400));
+        self
     }
 
     /// Executes a GraphQL query on an already-connected Unix domain socket stream using

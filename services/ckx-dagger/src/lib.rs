@@ -852,7 +852,7 @@ fn cmd_init(args: &[String]) -> CliOutcome {
         "required_secret_schemes": [],
         "requires_network": false,
         "required_mounts": ["/workspace"],
-        "sbom_formats": ["cyclonedx-1.7", "spdx-2.3"]
+        "sbom_formats": ["cyclonedx-1.7"]
     })) {
         Ok(s) => s,
         Err(e) => return CliOutcome::err(format!("{e}\n")),

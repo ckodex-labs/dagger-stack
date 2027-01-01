@@ -494,7 +494,7 @@ fn module_admit_enforces_supply_chain_rego_policy() {
     })
     .unwrap();
 
-    // Missing spdx-2.3 fails supply_chain.rego
+    // Retired spdx-2.3 fails supply_chain.rego
     let admit_req = serde_json::to_string(&AdmitModuleHttpRequest {
         manifest: serde_json::from_value(serde_json::json!({
             "module_ref": mod_ref,
@@ -504,7 +504,7 @@ fn module_admit_enforces_supply_chain_rego_policy() {
             "required_secret_schemes": [],
             "requires_network": false,
             "required_mounts": ["/workspace"],
-            "sbom_formats": ["cyclonedx-1.7"]
+            "sbom_formats": ["spdx-2.3"]
         }))
         .unwrap(),
         lease,
@@ -514,7 +514,10 @@ fn module_admit_enforces_supply_chain_rego_policy() {
     .unwrap();
     let (st, body) = http_json(addr, "POST", "/v1/module/admit", &admit_req);
     assert!(st.contains("403 Forbidden"), "got {st}: {body}");
-    assert!(body.contains("spdx-2.3"), "body: {body}");
+    assert!(
+        body.contains("PROHIBITED_SBOM_FORMAT") || body.contains("cyclonedx-1.7"),
+        "body: {body}"
+    );
 
     srv.shutdown();
 }

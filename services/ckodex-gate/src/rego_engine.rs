@@ -200,7 +200,7 @@ mod tests {
         let good_sc = r#"{
             "build": {"offline": true},
             "sbom": {
-                "formats": ["spdx-2.3", "cyclonedx-1.7"],
+                "formats": ["cyclonedx-1.7"],
                 "components": [{"purl": "pkg:cargo/libdagger-domain@0.1.0", "licenses": [{"id": "Apache-2.0"}]}]
             },
             "dagger_lock": {"references": [{"name": "rust-hardened", "digest": "sha256:64e8673bad6ae20eea413f1ad5a19f4c048c2e99942afbe87fa27591b227deb6"}]},

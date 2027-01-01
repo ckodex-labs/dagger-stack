@@ -708,7 +708,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "8d73014e8a16e156407d3c41120d208c65b210bfaa1bb62160beda72e502d97b17dfd89e32f358b0d8085b3f35bc2099"
+                  "value": "5e2ada7be4216e7dc4572bde8ea17f170a1a0761ca6daedc809386e4548d919fa941504c48779044c305558f42639ad9"
                 }
               ]
             }
@@ -768,7 +768,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "2dcf3bcdf89f9ad9da16c5972b02a4513a5ec1db1fb2efd737ed9670f1ecf5f92214f64bca5042b65fe33f2de415f085"
+                  "value": "35d67fbbe3f9694617e463f7fefc63f170e09abff44831095811812b05a767de18ef24bb98d5cfa953af9f0e1b68f8a4"
                 }
               ]
             }
@@ -798,7 +798,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "428f1b7d5e1f179b07db1ad3d6786c30f71fd21517ad667541570c827f9f038391b6f92926b54c85d42d632cc1f94af4"
+                  "value": "c652e727ddbb55c1043eefc79f37926a98f431ffd2c1d3e5a906d5c6a82db0a1d35574c388e79005100e900c3f9d818d"
                 }
               ]
             }
@@ -918,7 +918,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "5a07a5a40ac19db947c736a1a52941e5b9b8b46e79ba3907189321815d7c2f774aecc62a5ba52f4516cfa6b2da75624e"
+                  "value": "816fc39c69e82c4fe6a75220f1b6cd59df0612001d678dfc207a925be638a5a87174737fa2aec5a49c71f831588a764b"
                 }
               ]
             }
@@ -1039,6 +1039,36 @@
                 {
                   "algorithm": "SHA-384",
                   "value": "b57c23b820b4cf386836975dc9a3bca6acc427c03a3096529dcb6706eed6aea9342c0159aa9a5a1329328d943dd45a74"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9025",
+          "title": "Primary-Source NIST CMVP #5596 Applicability Audit",
+          "rlinks": [
+            {
+              "href": "../../compliance/assessment/cmvp-5596-applicability-audit.json",
+              "hashes": [
+                {
+                  "algorithm": "SHA-384",
+                  "value": "b28c2cb6eb5668e21b9b2eb8bb9b3b105caf342f2aa96c611e7ac1245009f420b96ad1da80d09e7790011987f6add31d"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9026",
+          "title": "Live Linux OpenSSL 3.5.9 FIPS Provider Zig Qualification Evidence",
+          "rlinks": [
+            {
+              "href": "../../compliance/assessment/zig-openssl-fips-qualification.json",
+              "hashes": [
+                {
+                  "algorithm": "SHA-384",
+                  "value": "b0268365ed2fb39823267426755d9041cef2b43d96b37e865ccd57afd83417497f7471b01c3e4917d814a74233aff554"
                 }
               ]
             }

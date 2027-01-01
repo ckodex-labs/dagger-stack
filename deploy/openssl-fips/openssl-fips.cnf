@@ -1,0 +1,21 @@
+# Strict OpenSSL 3.5+ FIPS Provider Configuration for Zone Z2/Z3 Zig Targets
+# Enforces FIPS provider activation with default property query `fips=yes`.
+# Zero legacy provider. Render `__FIPSMODULE_CNF__` via `openssl fipsinstall` at build time.
+config_diagnostics = 1
+openssl_conf = openssl_init
+
+.include __FIPSMODULE_CNF__
+
+[openssl_init]
+providers = provider_sect
+alg_section = algorithm_sect
+
+[provider_sect]
+fips = fips_sect
+base = base_sect
+
+[base_sect]
+activate = 1
+
+[algorithm_sect]
+default_properties = fips=yes

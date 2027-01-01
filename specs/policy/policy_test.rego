@@ -305,7 +305,7 @@ test_p12_reject_zone_missing_and_type_confusion if {
 valid_supply_chain := {
 	"build": {"offline": true},
 	"sbom": {
-		"formats": ["spdx-2.3", "cyclonedx-1.7"],
+		"formats": ["cyclonedx-1.7"],
 		"components": [
 			{"purl": "pkg:cargo/libdagger-domain@0.1.0", "licenses": [{"id": "Apache-2.0"}]},
 		],
@@ -326,7 +326,7 @@ test_valid_supply_chain_passes if {
 test_reject_lgpl_unpinned_and_anti_invariants if {
 	bad_lic := object.union(valid_supply_chain, {
 		"sbom": {
-			"formats": ["spdx-2.3", "cyclonedx-1.7"],
+			"formats": ["cyclonedx-1.7"],
 			"components": [{"purl": "pkg:generic/libcrun@1.31", "licenses": [{"id": "LGPL-2.1-or-later"}]}],
 		},
 	})
@@ -357,14 +357,14 @@ test_p10_p11_reject_supply_chain_bypasses if {
 		object.union(valid_supply_chain, {"dagger_lock": {"references": [{"name": "img", "digest": "sha256:ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"}]}}),
 		object.union(valid_supply_chain, {"dagger_lock": {"references": [{"name": "", "digest": valid_non_zero_sha256}]}}),
 		object.union(valid_supply_chain, {"sbom": {"formats": "cyclonedx-1.7", "components": []}}),
-		object.union(valid_supply_chain, {"sbom": {"formats": ["spdx-2.3", "cyclonedx-1.7"], "components": "bad"}}),
-		object.union(valid_supply_chain, {"sbom": {"formats": ["spdx-2.3", "cyclonedx-1.7"], "components": [{"purl": "pkg:x/a", "licenses": [{"id": "AGPL-3.0-or-later"}]}]}}),
-		object.union(valid_supply_chain, {"sbom": {"formats": ["spdx-2.3", "cyclonedx-1.7"], "components": [{"purl": "pkg:x/b", "licenses": [{"expression": "MIT OR GPL-3.0-or-later"}]}]}}),
-		object.union(valid_supply_chain, {"sbom": {"formats": ["spdx-2.3", "cyclonedx-1.7"], "components": [{"purl": "pkg:x/c", "licenses": [{"expression": "(Apache-2.0 AND LGPL-2.1-only)"}]}]}}),
-		object.union(valid_supply_chain, {"sbom": {"formats": ["spdx-2.3", "cyclonedx-1.7"], "components": [{"purl": "pkg:x/d", "licenses": [{"id": "gpl-3.0-only"}]}]}}),
-		object.union(valid_supply_chain, {"sbom": {"formats": ["spdx-2.3", "cyclonedx-1.7"], "components": [{"purl": "pkg:x/e", "licenses": [{}]}]}}),
-		object.union(valid_supply_chain, {"sbom": {"formats": ["spdx-2.3", "cyclonedx-1.7"], "components": [{"purl": "pkg:x/f", "licenses": [{"expression": "MIT;GPLv3"}]}]}}),
-		object.union(valid_supply_chain, {"sbom": {"formats": ["spdx-2.3", "cyclonedx-1.7"], "components": [{"purl": "pkg:x/g", "licenses": [{"expression": "Apache-2.0|AGPLv3"}]}]}}),
+		object.union(valid_supply_chain, {"sbom": {"formats": ["cyclonedx-1.7"], "components": "bad"}}),
+		object.union(valid_supply_chain, {"sbom": {"formats": ["cyclonedx-1.7"], "components": [{"purl": "pkg:x/a", "licenses": [{"id": "AGPL-3.0-or-later"}]}]}}),
+		object.union(valid_supply_chain, {"sbom": {"formats": ["cyclonedx-1.7"], "components": [{"purl": "pkg:x/b", "licenses": [{"expression": "MIT OR GPL-3.0-or-later"}]}]}}),
+		object.union(valid_supply_chain, {"sbom": {"formats": ["cyclonedx-1.7"], "components": [{"purl": "pkg:x/c", "licenses": [{"expression": "(Apache-2.0 AND LGPL-2.1-only)"}]}]}}),
+		object.union(valid_supply_chain, {"sbom": {"formats": ["cyclonedx-1.7"], "components": [{"purl": "pkg:x/d", "licenses": [{"id": "gpl-3.0-only"}]}]}}),
+		object.union(valid_supply_chain, {"sbom": {"formats": ["cyclonedx-1.7"], "components": [{"purl": "pkg:x/e", "licenses": [{}]}]}}),
+		object.union(valid_supply_chain, {"sbom": {"formats": ["cyclonedx-1.7"], "components": [{"purl": "pkg:x/f", "licenses": [{"expression": "MIT;GPLv3"}]}]}}),
+		object.union(valid_supply_chain, {"sbom": {"formats": ["cyclonedx-1.7"], "components": [{"purl": "pkg:x/g", "licenses": [{"expression": "Apache-2.0|AGPLv3"}]}]}}),
 	]
 	every bad in cases {
 		count(supply_chain.deny) > 0 with input as bad
@@ -374,12 +374,32 @@ test_p10_p11_reject_supply_chain_bypasses if {
 test_reject_outdated_cyclonedx_1_5 if {
 	outdated_cdx := object.union(valid_supply_chain, {
 		"sbom": {
-			"formats": ["spdx-2.3", "cyclonedx-1.5"],
+			"formats": ["cyclonedx-1.5"],
 			"components": [{"purl": "pkg:cargo/libdagger-domain@0.1.0", "licenses": [{"id": "Apache-2.0"}]}],
 		},
 	})
 	some msg in supply_chain.deny with input as outdated_cdx
 	msg == "MISSING_SBOM_FORMAT: cyclonedx-1.7 is mandatory"
+}
+
+test_reject_retired_spdx_format if {
+	mixed := object.union(valid_supply_chain, {
+		"sbom": {
+			"formats": ["spdx-2.3", "cyclonedx-1.7"],
+			"components": [{"purl": "pkg:cargo/libdagger-domain@0.1.0", "licenses": [{"id": "Apache-2.0"}]}],
+		},
+	})
+	some msg1 in supply_chain.deny with input as mixed
+	startswith(msg1, "PROHIBITED_SBOM_FORMAT:")
+
+	only_spdx := object.union(valid_supply_chain, {
+		"sbom": {
+			"formats": ["spdx-2.3"],
+			"components": [{"purl": "pkg:cargo/libdagger-domain@0.1.0", "licenses": [{"id": "Apache-2.0"}]}],
+		},
+	})
+	some msg2 in supply_chain.deny with input as only_spdx
+	startswith(msg2, "PROHIBITED_SBOM_FORMAT:")
 }
 
 valid_leased_scope_input := {

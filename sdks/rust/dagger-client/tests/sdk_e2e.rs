@@ -570,3 +570,228 @@ fn sdk_eval_submit_and_wait_handle_deliver_event() {
 
     srv.join().unwrap().unwrap();
 }
+
+#[test]
+fn full_v1_0_1_schema_parity_covers_errors_convert_id_nullable_lists_into_id_and_interfaces() {
+    use dagger_client::schema::{
+        Container, Directory, Exportable, File, Node, Query, SelectionChain, SocketServer, Syncer,
+        query,
+    };
+    use dagger_client::{GraphQlExtension, GraphQlPathSegment};
+
+    DaggerRuntime::init_with_fips(CryptoProfile::Cnsa2Strict, cfg!(feature = "fips")).unwrap();
+
+    let replies = [
+        // 1. EXEC_ERROR structured parsing
+        r#"{"data":null,"errors":[{"message":"exit code 1","locations":[{"line":1,"column":12}],"path":["container","from","withExec","stdout"],"extensions":{"_type":"EXEC_ERROR","cmd":["sh","-c","echo test; exit 1"],"exitCode":1,"stdout":"test","stderr":""}}]}"#,
+        // 2. Container::sync() -> ConvertID returns Container
+        r#"{"data":{"container":{"from":{"sync":"ctr-synced-1"}}}}"#,
+        // 3. Chained stdout on synced Container (via node(id:) inline fragment)
+        r#"{"data":{"node":{"stdout":"synced-ok"}}}"#,
+        // 4. Container::stat() -> None (null)
+        r#"{"data":{"container":{"from":{"stat":null}}}}"#,
+        // 5. Container::stat() -> Some(Stat) -> size()
+        r#"{"data":{"container":{"from":{"stat":{"id":"stat-1"}}}}}"#,
+        r#"{"data":{"node":{"size":42}}}"#,
+        // 6. Query::node() -> Some(NodeClient)
+        r#"{"data":{"node":{"id":"ctr-9"}}}"#,
+        // 7. Container::env_variables() -> Vec<EnvVariable> -> name()
+        r#"{"data":{"container":{"from":{"envVariables":[{"id":"ev-1"},{"id":"ev-2"}]}}}}"#,
+        r#"{"data":{"node":{"name":"PATH"}}}"#,
+        r#"{"data":{"node":{"name":"FOO"}}}"#,
+        // 8. Directory::entries() -> Vec<String>
+        r#"{"data":{"directory":{"entries":["a.txt","b.txt"]}}}"#,
+        // 9. IntoId mounts Directory directly (resolves dir.id() then mounts)
+        r#"{"data":{"directory":{"withNewFile":{"id":"dir-42"}}}}"#,
+        r#"{"data":{"container":{"from":{"withMountedDirectory":{"stdout":"mounted-ok"}}}}}"#,
+        // 10. LLM::spawn() -> Agent
+        r#"{"data":{"llm":{"spawn":"agent-7"}}}"#,
+        // 11. Agent::send() -> AgentMessage
+        r#"{"data":{"node":{"send":"msg-9"}}}"#,
+        // 12. Query::socket_listener() -> SocketListener
+        r#"{"data":{"socketListener":"sock-3"}}"#,
+        // 13. IntoId error propagation (dir.id() fails with GraphQL error -> no panic)
+        r#"{"data":null,"errors":[{"message":"cannot resolve id"}]}"#,
+    ];
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = thread::spawn(move || -> Result<Vec<String>, String> {
+        let mut seen = Vec::new();
+        for reply in replies {
+            let (mut sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
+            let raw = read_http_request(&mut sock)?;
+            seen.push(raw);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply.len(),
+                reply
+            );
+            sock.write_all(resp.as_bytes())
+                .map_err(|e| format!("write: {e}"))?;
+        }
+        Ok(seen)
+    });
+
+    let client = DaggerClient::open(&format!("http://{addr}/query")).unwrap();
+    client.set_session_token("in-memory-token").unwrap();
+    client
+        .set_timeout(std::time::Duration::from_secs(15))
+        .unwrap();
+    let q = query(&client);
+
+    // 1. EXEC_ERROR
+    let err = q
+        .container()
+        .from("alpine")
+        .with_exec(["sh", "-c", "echo test; exit 1"])
+        .stdout()
+        .unwrap_err();
+    assert_eq!(err.message, "exit code 1");
+    let exec_err = err.exec_error().expect("expected GraphQlExecError");
+    assert_eq!(exec_err.exit_code, 1);
+    assert_eq!(exec_err.stdout, "test");
+    assert_eq!(exec_err.cmd, vec!["sh", "-c", "echo test; exit 1"]);
+    assert_eq!(err.graphql_errors()[0].locations[0].line, 1);
+    assert_eq!(
+        err.graphql_errors()[0].path[0],
+        GraphQlPathSegment::Field("container".to_string())
+    );
+    assert!(matches!(
+        err.graphql_errors()[0].extensions,
+        Some(GraphQlExtension::ExecError(_))
+    ));
+
+    // 2 & 3. ConvertID sync()
+    let synced: Container<'_> = q.container().from("alpine").sync().unwrap();
+    assert_eq!(synced.stdout().unwrap(), "synced-ok");
+
+    // 4 & 5. Nullable object stat()
+    assert!(
+        q.container()
+            .from("alpine")
+            .stat("/missing")
+            .unwrap()
+            .is_none()
+    );
+    let st = q
+        .container()
+        .from("alpine")
+        .stat("/exists")
+        .unwrap()
+        .expect("expected Some(Stat)");
+    assert_eq!(st.size().unwrap(), 42);
+
+    // 6. Query::node()
+    let node_opt = q.node("ctr-9").unwrap();
+    assert!(node_opt.is_some());
+
+    // 7. List-of-objects env_variables()
+    let envs = q.container().from("alpine").env_variables().unwrap();
+    assert_eq!(envs.len(), 2);
+    let names: Vec<String> = envs.iter().map(|e| e.name().unwrap()).collect();
+    assert_eq!(names, vec!["PATH", "FOO"]);
+
+    // 8. List-of-scalars entries()
+    let entries: Vec<String> = q.directory().entries().unwrap();
+    assert_eq!(entries, vec!["a.txt", "b.txt"]);
+
+    // 9. IntoId mounts Directory directly
+    let dir: Directory<'_> = q.directory().with_new_file("a.txt", "hello");
+    let out = q
+        .container()
+        .from("alpine")
+        .with_mounted_directory("/mnt", &dir)
+        .stdout()
+        .unwrap();
+    assert_eq!(out, "mounted-ok");
+
+    // 10, 11, 12. LLM::spawn, Agent::send, Query::socket_listener
+    let agent = q.llm().spawn().unwrap();
+    let _msg = agent.send("hi").unwrap();
+    let _listener = q.socket_listener().unwrap();
+
+    // 13. IntoId error propagates cleanly without panic
+    let bad_dir = q.directory().with_new_file("bad", "x");
+    let bad_err = q
+        .container()
+        .from("alpine")
+        .with_mounted_directory("/mnt", &bad_dir)
+        .stdout()
+        .unwrap_err();
+    assert_eq!(bad_err.message, "cannot resolve id");
+
+    // Compile-time interface trait conformance checks
+    fn assert_node<'a, T: Node<'a>>() {}
+    fn assert_syncer<'a, T: Syncer<'a>>() {}
+    fn assert_exportable<'a, T: Exportable<'a>>() {}
+    fn assert_socket_server<'a, T: SocketServer<'a>>() {}
+    assert_node::<Container<'_>>();
+    assert_node::<Directory<'_>>();
+    assert_node::<File<'_>>();
+    assert_syncer::<Container<'_>>();
+    assert_syncer::<Directory<'_>>();
+    assert_exportable::<Container<'_>>();
+    assert_exportable::<File<'_>>();
+    assert_socket_server::<dagger_client::schema::SocketServerClient<'_>>();
+    let _ = std::any::type_name::<Query<'_>>();
+
+    // SelectionChain alias helper
+    let aliased = SelectionChain::default().select_with_alias("foo", "file");
+    let _ = aliased;
+
+    let seen = srv.join().unwrap().unwrap();
+    assert!(
+        seen[2].contains(r#"node(id:\"ctr-synced-1\")"#)
+            || seen[2].contains(r#"node(id:"ctr-synced-1")"#)
+    );
+    assert!(seen[12].contains("dir-42"), "{}", seen[12]);
+}
+
+#[test]
+fn dagger_session_fails_closed_when_cli_missing_or_exits_early() {
+    use dagger_client::{DaggerSession, SessionConfig};
+    use std::path::PathBuf;
+
+    DaggerRuntime::init_with_fips(CryptoProfile::Cnsa2Strict, cfg!(feature = "fips")).unwrap();
+
+    // Missing explicit CLI fails closed with zero internet download
+    let missing = SessionConfig {
+        cli_path: Some(PathBuf::from("/tmp/definitely-missing-dagger-cli-bin")),
+        ..SessionConfig::default()
+    };
+    let err = match DaggerSession::connect(&missing) {
+        Ok(_) => panic!("expected missing CLI error"),
+        Err(e) => e,
+    };
+    assert!(err.message.contains("not found"), "{}", err.message);
+
+    // Exiting CLI stub does not hang
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script =
+            std::env::temp_dir().join(format!("dagger-exit-stub-{}.sh", std::process::id()));
+        fs::write(&script, "#!/bin/sh\nexit 1\n").unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o700);
+        fs::set_permissions(&script, perms).unwrap();
+
+        let cfg = SessionConfig {
+            cli_path: Some(script.clone()),
+            connect_timeout: std::time::Duration::from_secs(5),
+            ..SessionConfig::default()
+        };
+        let err = match DaggerSession::connect(&cfg) {
+            Ok(_) => panic!("expected early exit error"),
+            Err(e) => e,
+        };
+        let _ = fs::remove_file(&script);
+        assert!(
+            err.message
+                .contains("exited before emitting connection parameters"),
+            "{}",
+            err.message
+        );
+    }
+}

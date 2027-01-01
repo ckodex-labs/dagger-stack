@@ -12,8 +12,10 @@
 
 ## Build & Test
 
+HTTP loopback tests enforce fail-closed CNSA 2.0 session-token authentication, so pass a non-empty `DAGGER_SESSION_TOKEN` when running unit tests:
+
 ```sh
-cd sdks/rust/dagger-client && cargo test --offline --locked
+cd sdks/rust/dagger-client && DAGGER_SESSION_TOKEN=loopback-fixture cargo test --offline --locked
 ```
 
 See [docs/sdks/README.md](../../docs/sdks/README.md) and [RESILIENCE-AND-MEMORY-SAFETY.md](../../docs/sdks/RESILIENCE-AND-MEMORY-SAFETY.md).

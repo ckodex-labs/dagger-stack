@@ -7,10 +7,10 @@
     "specs/formal/smt/dagger_parity.smt2": "909141f47f90a395cec6764b6f3a53298dfe07a6c855bf502ec156b30a084029adcd54f94d96393db42c64295cef8a2d",
     "specs/policy/fips_crypto.rego": "3a70ab18f369b8a049a06da622f9f1b7ccde5c6c5177443724dd630f4b7af48aab293451b32b9e2d8dc444e9316ddc0e",
     "specs/policy/leased_scope.rego": "8698429d423570b7bf27482358ba30479d2696b7df9c6a889b37a95141cfbd2e748c168c3d0ff5ad21140abb47f91cdf",
-    "specs/policy/supply_chain.rego": "2dcf3bcdf89f9ad9da16c5972b02a4513a5ec1db1fb2efd737ed9670f1ecf5f92214f64bca5042b65fe33f2de415f085",
+    "specs/policy/supply_chain.rego": "35d67fbbe3f9694617e463f7fefc63f170e09abff44831095811812b05a767de18ef24bb98d5cfa953af9f0e1b68f8a4",
     "specs/policy/zone_boundaries.rego": "e4d8280706fd5be955650dbbc61d3d2ba9c8ea0fa064780fb719764c90639bc6823358a17c455f5a0575c6130cb7b3ca",
-    "specs/upstream/UPSTREAM_PROVENANCE.json": "0b31e9cd3579dc34eea1a28287ad3dbf4c730a283416a4e0aaffee224989711eeb088bdeff25d196c1f49f924f6364ac",
-    "specs/upstream/dagger-v1.0.1-introspection.json": "49481b40492bc8ae7784730e379e65fd58b323544cadada8506d340b9b9daef2d5ab87c1ebf3ac78e548655bb66897d6"
+    "specs/upstream/UPSTREAM_PROVENANCE.json": "b7f8e1d8a2ab1566589a943cc10b19f72b45d463e00c3f022c26d0510deabbbd9bed76af7a180b19c475dfeebb1c86ea",
+    "specs/upstream/dagger-v1.0.1-introspection.json": "5390a7f6416590ddd83933be8f6fd7da99d51e1e411cc942674d25517c8cfa3c5ae38fe7147e9c9032bc70d98b3b80ed"
   },
   "hash_algorithm": "SHA-384",
   "schema": "ckodex.formal.spec-manifest.v1"

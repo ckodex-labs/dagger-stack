@@ -57,6 +57,9 @@ pub const GATE_LEASE_CONTEXT: &[u8] = b"ckodex.gate.capability-lease.v1";
 /// Domain-separation context for FIPS 204 `ML-DSA-87` module admission receipts.
 pub const GATE_MODULE_ADMIT_CONTEXT: &[u8] = b"ckodex.gate.module-admit.v1";
 
+/// Domain-separation context for FIPS 204 `ML-DSA-87` OCI image admission receipts (CM-14).
+pub const GATE_IMAGE_ADMIT_CONTEXT: &[u8] = b"ckodex.gate.image-admit.v1";
+
 /// Domain-separation context for FIPS 204 `ML-DSA-87` Two-Tier Sovereign CAS access permits.
 pub const GATE_CAS_ACCESS_CONTEXT: &[u8] = b"ckodex.gate.cas-access.v1";
 
@@ -1050,6 +1053,53 @@ pub fn admit_signed_module(
     Ok((receipt_payload, hex::encode(sig)))
 }
 
+/// Evaluates OCI container image admission against an immutable `@sha256:` reference,
+/// an explicit digest allowlist, and an offline `ML-DSA-87` signature bundle (CM-14 / POAM-2026-04).
+pub fn admit_oci_image(
+    image_ref: &str,
+    allowed_digests: &[String],
+    bundle_bytes: &[u8],
+    trusted_root_json: &[u8],
+    signer: &MlDsa87Signer,
+) -> Result<(String, String), DomainError> {
+    validate_immutable_digest_ref(image_ref)?;
+    let Some((_, digest_part)) = image_ref.split_once('@') else {
+        return Err(DomainError::SlsaUnverified(
+            "image reference missing immutable @sha256: digest".to_string(),
+        ));
+    };
+    if allowed_digests.is_empty() {
+        return Err(DomainError::SlsaUnverified(
+            "image digest allowlist is empty (fail-closed)".to_string(),
+        ));
+    }
+    if !allowed_digests.iter().any(|d| d == digest_part) {
+        return Err(DomainError::SlsaUnverified(format!(
+            "image digest '{digest_part}' is not in the admitted allowlist"
+        )));
+    }
+    if bundle_bytes.is_empty() {
+        return Err(DomainError::SlsaUnverified(
+            "missing ML-DSA-87 signature bundle for image".to_string(),
+        ));
+    }
+    if trusted_root_json.is_empty() {
+        return Err(DomainError::SlsaUnverified(
+            "missing trusted root for image signature verification".to_string(),
+        ));
+    }
+    verify_offline_bundle_and_root(image_ref, bundle_bytes, trusted_root_json)?;
+    let receipt_payload = serde_json::json!({
+        "decision": "ADMIT",
+        "kind": "oci-image-admit",
+        "image_ref": image_ref,
+        "digest": digest_part,
+    })
+    .to_string();
+    let sig = signer.sign_with_context(receipt_payload.as_bytes(), GATE_IMAGE_ADMIT_CONTEXT)?;
+    Ok((receipt_payload, hex::encode(sig)))
+}
+
 /// Cryptographically signed Two-Tier Sovereign CAS access permit (`ML-DSA-87`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedCasAccessPermit {
@@ -1800,7 +1850,7 @@ mod tests {
             required_secret_schemes: vec![],
             requires_network: false,
             required_mounts: vec!["/workspace".to_string()],
-            sbom_formats: vec!["spdx-2.3".to_string(), "cyclonedx-1.7".to_string()],
+            sbom_formats: vec!["cyclonedx-1.7".to_string()],
         };
         let lease = CapabilityLease {
             lease_id: "lease-mod-copyleft".to_string(),

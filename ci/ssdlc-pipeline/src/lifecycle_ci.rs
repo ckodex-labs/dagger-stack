@@ -403,11 +403,9 @@ pub fn run_dogfood_lifecycle_ci(
                     } else {
                         format!("client-core/rust/{nm}/Cargo.toml")
                     };
-                    let bytes =
-                        fs::read(repo_c.join(&cargo_rel)).map_err(|e| dagger_client::SdkError {
-                            code: -1,
-                            message: format!("read '{cargo_rel}': {e}"),
-                        })?;
+                    let bytes = fs::read(repo_c.join(&cargo_rel)).map_err(|e| {
+                        dagger_client::SdkError::new(-1, format!("read '{cargo_rel}': {e}"))
+                    })?;
                     Ok(NodeExecutionOutput {
                         verdict: NodeVerdict::Passed,
                         evidence_sha384: sha384_hex(&bytes),
@@ -431,7 +429,7 @@ pub fn run_dogfood_lifecycle_ci(
             ),
             move |_| {
                 let (_, td) = crate::load_promoted_image_ref(&repo_for_pol, "rust-hardened")
-                    .map_err(|message| dagger_client::SdkError { code: -1, message })?;
+                    .map_err(|message| dagger_client::SdkError::new(-1, message))?;
                 let eng = EmbeddedPolicyEngine::new();
                 let pos = crate::evaluate_release_rego_gates(
                     &eng,

@@ -65,10 +65,7 @@ fn domain_err_to_sdk(err: DomainError) -> SdkError {
         DomainError::Cancelled => DaggerStatus::ErrCancelled as i32,
         _ => DaggerStatus::ErrInvalidArg as i32,
     };
-    SdkError {
-        code,
-        message: err.to_string(),
-    }
+    SdkError::new(code, err.to_string())
 }
 
 /// Composable, bounded, governed DAG workflow runner over [`DaggerClient`].
@@ -94,10 +91,10 @@ impl GovernedDagRunner {
             + 'static,
     {
         if self.nodes.len() >= self.policy.max_nodes {
-            return Err(SdkError {
-                code: DaggerStatus::ErrScopeBudgetExhausted as i32,
-                message: format!("workflow max_nodes ({}) reached", self.policy.max_nodes),
-            });
+            return Err(SdkError::new(
+                DaggerStatus::ErrScopeBudgetExhausted as i32,
+                format!("workflow max_nodes ({}) reached", self.policy.max_nodes),
+            ));
         }
         self.nodes.push((spec, Box::new(f)));
         Ok(())
@@ -112,19 +109,19 @@ impl GovernedDagRunner {
         let existing_dynamic = self.nodes.iter().filter(|(s, _)| s.dynamic).count();
         let next_dynamic = existing_dynamic.saturating_add(items.len());
         if next_dynamic > self.policy.max_dynamic_expansion {
-            return Err(SdkError {
-                code: DaggerStatus::ErrScopeBudgetExhausted as i32,
-                message: format!(
+            return Err(SdkError::new(
+                DaggerStatus::ErrScopeBudgetExhausted as i32,
+                format!(
                     "dynamic expansion {next_dynamic} exceeds max_dynamic_expansion {}",
                     self.policy.max_dynamic_expansion
                 ),
-            });
+            ));
         }
         if self.nodes.len().saturating_add(items.len()) > self.policy.max_nodes {
-            return Err(SdkError {
-                code: DaggerStatus::ErrScopeBudgetExhausted as i32,
-                message: format!("workflow max_nodes ({}) reached", self.policy.max_nodes),
-            });
+            return Err(SdkError::new(
+                DaggerStatus::ErrScopeBudgetExhausted as i32,
+                format!("workflow max_nodes ({}) reached", self.policy.max_nodes),
+            ));
         }
         let mut seen: BTreeSet<String> = self.nodes.iter().map(|(s, _)| s.id.clone()).collect();
         let mut staged: Vec<(WorkflowNodeSpec, NodeFn)> = Vec::with_capacity(items.len());
@@ -132,10 +129,10 @@ impl GovernedDagRunner {
             let (mut spec, f) = build(item)?;
             spec.dynamic = true;
             if !seen.insert(spec.id.clone()) {
-                return Err(SdkError {
-                    code: DaggerStatus::ErrInvalidArg as i32,
-                    message: format!("duplicate workflow node id '{}'", spec.id),
-                });
+                return Err(SdkError::new(
+                    DaggerStatus::ErrInvalidArg as i32,
+                    format!("duplicate workflow node id '{}'", spec.id),
+                ));
             }
             staged.push((spec, f));
         }
@@ -169,10 +166,10 @@ impl GovernedDagRunner {
             let mut to_run: Vec<(&WorkflowNodeSpec, &NodeFn)> = Vec::new();
             for node_id in wave {
                 let Some((spec, func)) = node_map.get(node_id.as_str()) else {
-                    return Err(SdkError {
-                        code: DaggerStatus::ErrInternal as i32,
-                        message: format!("workflow validator returned unknown node id '{node_id}'"),
-                    });
+                    return Err(SdkError::new(
+                        DaggerStatus::ErrInternal as i32,
+                        format!("workflow validator returned unknown node id '{node_id}'"),
+                    ));
                 };
                 if cancel.is_some_and(CancelToken::is_cancelled) {
                     outcomes.insert(
@@ -465,7 +462,10 @@ mod tests {
         let report = runner
             .execute(&client, &exec, CacheMode::FreshCleanRoom, None)
             .unwrap();
-        assert!(report.fan_in.complete);
+        assert!(
+            report.fan_in.complete,
+            "workflow loopback test failed (run with DAGGER_SESSION_TOKEN=loopback-fixture)"
+        );
         assert_eq!(report.fan_in.passed, 4);
         assert_eq!(report.waves.len(), 3);
 
@@ -473,10 +473,7 @@ mod tests {
         let mut failing = GovernedDagRunner::new(policy);
         failing
             .add_node(spec("root", &[], true), |_| {
-                Err(SdkError {
-                    code: DaggerStatus::ErrInternal as i32,
-                    message: "boom".to_string(),
-                })
+                Err(SdkError::new(DaggerStatus::ErrInternal as i32, "boom"))
             })
             .unwrap();
         failing

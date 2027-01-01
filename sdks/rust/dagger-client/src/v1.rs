@@ -58,6 +58,7 @@ pub struct WithExecOpts {
     pub disable_dagger_in_dagger: Option<bool>,
     pub insecure_root_capabilities: Option<bool>,
     pub expand: Option<bool>,
+    pub reproducible: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -169,10 +170,7 @@ struct GqlJsonParser<'a> {
 
 impl GqlJsonParser<'_> {
     fn err(msg: impl Into<String>) -> SdkError {
-        SdkError {
-            code: 1,
-            message: format!("invalid GraphQL JSON response: {}", msg.into()),
-        }
+        SdkError::new(1, format!("invalid GraphQL JSON response: {}", msg.into()))
     }
 
     fn skip_ws(&mut self) {
@@ -381,6 +379,103 @@ impl GqlJsonParser<'_> {
     }
 }
 
+fn parse_gql_error_entries(val: &GqlJson) -> Vec<crate::GraphQlErrorMessage> {
+    let GqlJson::Array(items) = val else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let GqlJson::Object(fields) = item else {
+            continue;
+        };
+        let mut message = String::new();
+        let mut locations = Vec::new();
+        let mut path = Vec::new();
+        let mut extensions = None;
+        for (fk, fv) in fields {
+            match (fk.as_str(), fv) {
+                ("message", GqlJson::Str(s)) => message.clone_from(s),
+                ("locations", GqlJson::Array(locs)) => {
+                    for loc in locs {
+                        if let GqlJson::Object(lf) = loc {
+                            let mut line = 0u32;
+                            let mut column = 0u32;
+                            for (lk, lv) in lf {
+                                if let GqlJson::Number(n) = lv {
+                                    if lk == "line" {
+                                        line = n.parse().unwrap_or(0);
+                                    } else if lk == "column" {
+                                        column = n.parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            locations.push(crate::GraphQlErrorLocation { line, column });
+                        }
+                    }
+                }
+                ("path", GqlJson::Array(segs)) => {
+                    for seg in segs {
+                        match seg {
+                            GqlJson::Str(s) => {
+                                path.push(crate::GraphQlPathSegment::Field(s.clone()));
+                            }
+                            GqlJson::Number(n) => {
+                                if let Ok(idx) = n.parse::<u32>() {
+                                    path.push(crate::GraphQlPathSegment::Index(idx));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ("extensions", GqlJson::Object(ef)) => {
+                    let mut kind = None;
+                    let mut cmd = Vec::new();
+                    let mut exit_code = 0i32;
+                    let mut stdout = String::new();
+                    let mut stderr = String::new();
+                    for (ek, ev) in ef {
+                        match (ek.as_str(), ev) {
+                            ("_type", GqlJson::Str(s)) => kind = Some(s.clone()),
+                            ("cmd", GqlJson::Array(cs)) => {
+                                for c in cs {
+                                    if let GqlJson::Str(s) = c {
+                                        cmd.push(s.clone());
+                                    }
+                                }
+                            }
+                            ("exitCode", GqlJson::Number(n)) => {
+                                exit_code = n.parse().unwrap_or(0);
+                            }
+                            ("stdout", GqlJson::Str(s)) => stdout.clone_from(s),
+                            ("stderr", GqlJson::Str(s)) => stderr.clone_from(s),
+                            _ => {}
+                        }
+                    }
+                    extensions = Some(if kind.as_deref() == Some("EXEC_ERROR") {
+                        crate::GraphQlExtension::ExecError(crate::GraphQlExecError {
+                            cmd,
+                            exit_code,
+                            stdout,
+                            stderr,
+                        })
+                    } else {
+                        crate::GraphQlExtension::Other { kind }
+                    });
+                }
+                _ => {}
+            }
+        }
+        out.push(crate::GraphQlErrorMessage {
+            message,
+            locations,
+            path,
+            extensions,
+        });
+    }
+    out
+}
+
 fn parse_gql_envelope(resp: &str) -> Result<String, SdkError> {
     let mut parser = GqlJsonParser {
         bytes: resp.as_bytes(),
@@ -403,19 +498,20 @@ fn parse_gql_envelope(resp: &str) -> Result<String, SdkError> {
                 _ => true,
             };
             if has_err {
-                return Err(SdkError {
-                    code: 1,
-                    message: format!("GraphQL domain error: {resp}"),
-                });
+                let parsed_errors = parse_gql_error_entries(&v);
+                let msg = parsed_errors
+                    .first()
+                    .map(|e| e.message.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("GraphQL domain error: {resp}"));
+                return Err(SdkError::graphql_domain(msg, parsed_errors));
             }
         } else if k == "data" {
             data_val = Some(v);
         }
     }
-    let mut cur = data_val.ok_or_else(|| SdkError {
-        code: 1,
-        message: format!("GraphQL response missing data field: {resp}"),
-    })?;
+    let mut cur = data_val
+        .ok_or_else(|| SdkError::new(1, format!("GraphQL response missing data field: {resp}")))?;
     while let GqlJson::Object(mut obj) = cur {
         if obj.len() == 1 {
             let (_, v) = obj
@@ -615,6 +711,9 @@ impl<'a> Container<'a> {
         }
         if let Some(v) = opts.expand {
             gql_args.push(("expand", ArgLit::Bool(v)));
+        }
+        if let Some(v) = opts.reproducible {
+            gql_args.push(("reproducible", ArgLit::Bool(v)));
         }
         Self {
             client: self.client,
@@ -1045,11 +1144,12 @@ mod tests {
                     disable_dagger_in_dagger: Some(true),
                     insecure_root_capabilities: Some(false),
                     expand: None,
+                    reproducible: Some(true),
                 },
             );
         assert_eq!(
             ctr.gql_query(),
-            "{container{from(address:\"registry.internal.corp/rust@sha256:aaaa\"){withWorkdir(path:\"/src\"){withExec(args:[\"cargo\",\"test\",\"--offline\"],disableDaggerInDagger:true,insecureRootCapabilities:false)}}}}"
+            "{container{from(address:\"registry.internal.corp/rust@sha256:aaaa\"){withWorkdir(path:\"/src\"){withExec(args:[\"cargo\",\"test\",\"--offline\"],disableDaggerInDagger:true,insecureRootCapabilities:false,reproducible:true)}}}}"
         );
 
         let ws_dir = client.dag().workspace().directory(
@@ -1079,7 +1179,7 @@ mod tests {
             .with_new_file("a.txt", "hello-v1")
             .file("a.txt")
             .contents()
-            .unwrap();
+            .expect("HTTP loopback test failed (run with DAGGER_SESSION_TOKEN=loopback-fixture)");
         assert_eq!(contents, "hello-v1");
         srv.join().unwrap().unwrap();
     }
@@ -1114,7 +1214,9 @@ mod tests {
         let partial_err = r#"{"data":{"version":"v1.0.0"},"errors":[{"message":"boom"}]}"#;
         let err_dom = parse_gql_envelope(partial_err).unwrap_err();
         assert_eq!(err_dom.code, 1);
-        assert!(err_dom.message.contains("GraphQL domain error"));
+        assert_eq!(err_dom.message, "boom");
+        assert_eq!(err_dom.graphql_errors().len(), 1);
+        assert_eq!(err_dom.graphql_errors()[0].message, "boom");
     }
 
     #[test]
