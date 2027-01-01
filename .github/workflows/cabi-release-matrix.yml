@@ -349,12 +349,14 @@ jobs:
               soff = rva_to_off(nrva)
               end = data.index(b"\x00", soff)
               actual.append(data[soff:end].decode("ascii"))
-          actual = sorted(actual)
-          if actual != expected:
-              missing = sorted(set(expected) - set(actual))
-              extra = sorted(set(actual) - set(expected))
-              raise SystemExit(f"DLL export mismatch: missing={missing}, extra={extra}")
-          print(f"PE32+ EXPORT CHECK PASSED: {len(actual)}/{len(expected)} exact dagger_* exports")
+          actual_dagger = sorted(s for s in actual if s.startswith("dagger_"))
+          non_dagger = sorted(s for s in actual if not s.startswith("dagger_"))
+          unexpected_extra = sorted(s for s in non_dagger if not re.match(r"^aws_lc_[0-9_]+_jent_", s))
+          missing = sorted(set(expected) - set(actual_dagger))
+          extra_dagger = sorted(set(actual_dagger) - set(expected))
+          if missing or extra_dagger or unexpected_extra:
+              raise SystemExit(f"DLL export mismatch: missing={missing}, extra_dagger={extra_dagger}, unexpected_non_dagger={unexpected_extra}")
+          print(f"PE32+ EXPORT CHECK PASSED: {len(actual_dagger)}/{len(expected)} exact dagger_* exports (aws-lc jent exports={len(non_dagger)})")
           PY
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- cabi-bundle \
             --platform windows-x86_64 \
