@@ -7,6 +7,12 @@ Zero-network `wasm32-unknown-unknown` verification kernel and JavaScript host ad
 The npm tarball bundles the prebuilt `.wasm` kernel so `DaggerWasmKernel.loadBundled()` works zero-config:
 
 ```sh
+npm install --@ckodex:registry=https://ckodex-labs.github.io/dagger-stack/npm/ @ckodex/dagger-wasm@1.0.1-rc.5
+```
+
+Or install the tarball directly for offline mirrors:
+
+```sh
 npm install https://ckodex-labs.github.io/dagger-stack/npm/ckodex-dagger-wasm-1.0.1-rc.5.tgz
 ```
 
@@ -20,7 +26,7 @@ npm install https://ckodex-labs.github.io/dagger-stack/npm/ckodex-dagger-wasm-1.
 ## Quick Usage
 
 ```js
-import { DaggerWasmKernel, parseSessionPortUri, validateCacheMountSpec } from "ckodex-dagger-wasm";
+import { DaggerWasmKernel, parseSessionPortUri, validateCacheMountSpec } from "@ckodex/dagger-wasm";
 
 const kernel = await DaggerWasmKernel.loadBundled();
 console.log(kernel.info());

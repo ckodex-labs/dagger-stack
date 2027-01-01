@@ -358,20 +358,22 @@ func ResolveDefaultLibraryPath() (string, error) {
 		goarch = "x64"
 	}
 	plat := goos + "-" + goarch
-	libName := "liblibdagger_ffi.so"
+	libNames := []string{"libdagger.so.1", "liblibdagger_ffi.so"}
 	switch runtime.GOOS {
 	case "darwin":
-		libName = "liblibdagger_ffi.dylib"
+		libNames = []string{"liblibdagger_ffi.dylib"}
 	case "windows":
-		libName = "libdagger_ffi.dll"
+		libNames = []string{"libdagger_ffi.dll"}
 	}
 
-	candidates := make([]string, 0, 2)
+	candidates := make([]string, 0, len(libNames)+1)
 	if envPath := strings.TrimSpace(os.Getenv("DAGGER_LIB_PATH")); envPath != "" {
 		candidates = append(candidates, envPath)
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidates = append(candidates, filepath.Join(home, ".local", "lib", "ckodex-dagger", plat, libName))
+		for _, libName := range libNames {
+			candidates = append(candidates, filepath.Join(home, ".local", "lib", "ckodex-dagger", plat, libName))
+		}
 	}
 
 	for _, candidate := range candidates {
@@ -382,7 +384,7 @@ func ResolveDefaultLibraryPath() (string, error) {
 
 	return "", fmt.Errorf(
 		"native libdagger library (%s) not found; searched: %s. Install a signed native bundle from %s or set DAGGER_LIB_PATH",
-		libName,
+		strings.Join(libNames, ", "),
 		strings.Join(candidates, ", "),
 		defaultFeedURL,
 	)

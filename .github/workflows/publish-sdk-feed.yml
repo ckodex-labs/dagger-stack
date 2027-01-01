@@ -51,7 +51,7 @@ jobs:
           if [ -f release-assets/SHA384SUMS.sig ] && [ -f keys/ckodex-release-allowed-signers ]; then
             ssh-keygen -Y verify \
               -f keys/ckodex-release-allowed-signers \
-              -I release@ckodex.internal \
+              -I ckodex-release@ckodex.io \
               -n file \
               -s release-assets/SHA384SUMS.sig < release-assets/SHA384SUMS
           else
@@ -128,17 +128,35 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
         run: |
           set -euo pipefail
+          FEED_VERSION="${RELEASE_TAG#v}"
+          cargo run --manifest-path ci/ckx-verify/Cargo.toml --locked -- feed-build --verify _site
           python3 -m venv .venv-smoke
-          .venv-smoke/bin/pip install --no-index --find-links _site/pypi/packages ckodex-dagger
-          .venv-smoke/bin/python -c "import ckodex_dagger; print(ckodex_dagger.NATIVE_DIR)"
+          .venv-smoke/bin/pip install --no-index --find-links _site/pypi/packages --pre ckodex-dagger
+          .venv-smoke/bin/python -c "import ckodex_dagger, libdagger_client as d; print(ckodex_dagger.NATIVE_DIR); lib = d.open_bundled(); v = lib.abi_version(); print(hex(v)); assert v == 0x00010200"
           rm -rf .venv-smoke
           mkdir -p smoke-dotnet smoke-npm
-          dotnet new classlib -n Smoke -o smoke-dotnet --force
-          dotnet add smoke-dotnet/Smoke.csproj package Ckodex.Dagger --source "$(pwd)/_site/nuget/v3/index.json"
+          dotnet new console -n Smoke -o smoke-dotnet --force
+          dotnet add smoke-dotnet/Smoke.csproj package Ckodex.Dagger --version "${FEED_VERSION}" --source "$(pwd)/nuget-out"
+          cat > smoke-dotnet/Program.cs << 'EOF'
+          using System;
+          using Ckodex.Dagger;
+          using var lib = DaggerLibrary.OpenBundled();
+          uint v = lib.AbiVersion();
+          Console.WriteLine($"0x{v:x8}");
+          if (v != 0x00010200u) throw new InvalidOperationException($"unexpected ABI 0x{v:x8}");
+          EOF
+          dotnet run --project smoke-dotnet/Smoke.csproj
+          test -f _site/nuget/v3/index.json
+          test -f "_site/nuget/v3/flatcontainer/ckodex.dagger/${FEED_VERSION}/ckodex.dagger.${FEED_VERSION}.nupkg"
+          test -f _site/npm/@ckodex/dagger-wasm
           NPM_TGZ="$(ls _site/npm/ckodex-dagger-wasm-*.tgz | head -n1)"
           tar -xzf "${NPM_TGZ}" -C smoke-npm
           test -f smoke-npm/package/dagger_browser_kernel.wasm
           test -f smoke-npm/package/package.json
+          node --input-type=module -e 'import { DaggerWasmKernel } from "./smoke-npm/package/dagger-wasm.mjs"; const k = await DaggerWasmKernel.loadBundled(); const info = k.info(); console.log(JSON.stringify(info)); if (!info.ok) process.exit(1);'
+          test -f _site/cargo/config.json
+          grep -q '"registry":null' _site/cargo/da/gg/dagger-client
+          grep -q 'https://github.com/rust-lang/crates.io-index' _site/cargo/li/bd/libdagger-adapters
           rm -rf smoke-dotnet smoke-npm
 
       - name: Upload GitHub Pages artifact

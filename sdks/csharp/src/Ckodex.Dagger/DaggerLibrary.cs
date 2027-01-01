@@ -31,23 +31,41 @@ namespace Ckodex.Dagger
                 Architecture.X64 => "x64",
                 var other => other.ToString().ToLowerInvariant(),
             };
-            (string ridPrefix, string rustName, string zigName) = OperatingSystem.IsMacOS()
-                ? ("osx", "liblibdagger_ffi.dylib", "libdagger_zig.dylib")
-                : OperatingSystem.IsWindows()
-                    ? ("win", "libdagger_ffi.dll", "dagger_zig.dll")
-                    : ("linux", "liblibdagger_ffi.so", "libdagger_zig.so");
+            string ridPrefix;
+            string[] rustNames;
+            string[] zigNames;
+            if (OperatingSystem.IsMacOS())
+            {
+                ridPrefix = "osx";
+                rustNames = ["liblibdagger_ffi.dylib"];
+                zigNames = ["libdagger_zig.dylib"];
+            }
+            else if (OperatingSystem.IsWindows())
+            {
+                ridPrefix = "win";
+                rustNames = ["libdagger_ffi.dll"];
+                zigNames = ["dagger_zig.dll"];
+            }
+            else
+            {
+                ridPrefix = "linux";
+                rustNames = ["libdagger.so.1", "liblibdagger_ffi.so"];
+                zigNames = ["libdagger_zig.so", "libdagger.so.1"];
+            }
             string platformDir = OperatingSystem.IsMacOS()
                 ? $"darwin-{arch}"
                 : OperatingSystem.IsWindows()
                     ? $"win-{arch}"
                     : $"linux-{arch}";
             string rid = $"{ridPrefix}-{arch}";
-            string libName = backend == DaggerBackendKind.RustFfi ? rustName : zigName;
+            string[] libNames = backend == DaggerBackendKind.RustFfi ? rustNames : zigNames;
 
-            var candidates = new List<string>
+            var candidates = new List<string>();
+            foreach (string name in libNames)
             {
-                Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", libName),
-            };
+                candidates.Add(Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", name));
+                candidates.Add(Path.Combine(AppContext.BaseDirectory, name));
+            }
             string? envOverride = Environment.GetEnvironmentVariable("DAGGER_LIB_PATH");
             if (!string.IsNullOrWhiteSpace(envOverride))
             {
@@ -56,7 +74,10 @@ namespace Ckodex.Dagger
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             if (!string.IsNullOrEmpty(home))
             {
-                candidates.Add(Path.Combine(home, ".local", "lib", "ckodex-dagger", platformDir, libName));
+                foreach (string name in libNames)
+                {
+                    candidates.Add(Path.Combine(home, ".local", "lib", "ckodex-dagger", platformDir, name));
+                }
             }
 
             foreach (string candidate in candidates)
@@ -68,7 +89,7 @@ namespace Ckodex.Dagger
             }
 
             throw new FileNotFoundException(
-                $"Native libdagger library ({libName}) not found; searched: {string.Join(", ", candidates)}. " +
+                $"Native libdagger library ({string.Join(", ", libNames)}) not found; searched: {string.Join(", ", candidates)}. " +
                 $"Install a signed native bundle from {FeedUrl} or set DAGGER_LIB_PATH.");
         }
 

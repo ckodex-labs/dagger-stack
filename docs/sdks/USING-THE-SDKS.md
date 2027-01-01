@@ -17,7 +17,7 @@ Live feed root: `https://ckodex-labs.github.io/dagger-stack/`
 | **Rust** (`dagger-client`) | Cargo git: `dagger-client = { git = "https://github.com/ckodex-labs/dagger-stack.git", tag = "v1.0.1-rc.5" }`<br>Sparse registry: `dagger-client = { version = "1.0.1-rc.5", registry = "ckodex" }` with `ckodex = { index = "sparse+https://ckodex-labs.github.io/dagger-stack/cargo/" }` | Linked directly (`libdagger-ffi`) |
 | **Python** (`ckodex-dagger`) | `pip install --extra-index-url https://ckodex-labs.github.io/dagger-stack/pypi/simple/ ckodex-dagger==1.0.1rc5` | `open_bundled()` (native `libdagger` bundled inside wheel) |
 | **C# (.NET)** (`Ckodex.Dagger`) | `dotnet add package Ckodex.Dagger --version 1.0.1-rc.5 --source https://ckodex-labs.github.io/dagger-stack/nuget/v3/index.json` | `DaggerLibrary.OpenBundled()` (4-OS native runtimes bundled) |
-| **WASM / Node** (`ckodex-dagger-wasm`) | `npm install https://ckodex-labs.github.io/dagger-stack/npm/ckodex-dagger-wasm-1.0.1-rc.5.tgz` | `DaggerWasmKernel.loadBundled()` (prebuilt `.wasm` bundled) |
+| **WASM / Node** (`@ckodex/dagger-wasm`) | Scoped registry: `npm install --@ckodex:registry=https://ckodex-labs.github.io/dagger-stack/npm/ @ckodex/dagger-wasm@1.0.1-rc.5`<br>Direct tarball: `npm install https://ckodex-labs.github.io/dagger-stack/npm/ckodex-dagger-wasm-1.0.1-rc.5.tgz` | `DaggerWasmKernel.loadBundled()` (prebuilt `.wasm` bundled) |
 | **Go (`purego`)** | `go get github.com/ckodex-labs/dagger-stack/sdks/go-purego@v1.0.1-rc.5` | `OpenDefault()` or `DAGGER_LIB_PATH` |
 | **Zig** (`dagger_sdk`) | `zig fetch --save https://github.com/ckodex-labs/dagger-stack/releases/download/v1.0.1-rc.5/ckodex-dagger-sdk-zig-1.0.1-rc.5.tar.gz` | Self-contained (`vendor/libdagger-zig`) |
 | **Swift 6** (`DaggerClient`) | Release tarball + `ckodex-cabi-<platform>-1.0.1-rc.5.tar.gz` | `LibDagger.openDefault()` / `DAGGER_LIB_PATH` |
@@ -36,16 +36,15 @@ index = "sparse+https://ckodex-labs.github.io/dagger-stack/cargo/"
 
 Verify every feed index, release archive, and checksum manifest before installing or mirroring.
 
-### 2.1 Verify `feed.json` with `ML-DSA-87`
+### 2.1 Verify `feed.json` with `ML-DSA-87` and `SHA384SUMS`
+
+The static feed bundle includes `feed.json`, `feed.json.sig.json`, `trusted-root.json`, and `SHA384SUMS`. Verify a mirrored feed directory offline with `ckx-verify`:
 
 ```sh
-curl -fsSLO https://ckodex-labs.github.io/dagger-stack/feed.json
-curl -fsSLO https://ckodex-labs.github.io/dagger-stack/feed.json.sig
-transparency pki verify-file \
-  --file feed.json \
-  --sig feed.json.sig \
-  --signer keys/ckodex-release-pub.json
+cargo run --manifest-path ci/ckx-verify/Cargo.toml --locked -- feed-build --verify <feed-dir>
 ```
+
+Note: CI signs the static feed manifest with an `ML-DSA-87` manifest bundle during deployment; the underlying `v1.0.1-rc.5` release assets carry durable offline SSH P-384 and `ML-DSA-87` signatures pinned to `keys/ckodex-release-allowed-signers` and `keys/ckodex-release-mldsa87.pub`.
 
 ### 2.2 Verify `SHA384SUMS` with SSH Allowed Signers
 
@@ -54,7 +53,7 @@ curl -fsSLO https://github.com/ckodex-labs/dagger-stack/releases/download/v1.0.1
 curl -fsSLO https://github.com/ckodex-labs/dagger-stack/releases/download/v1.0.1-rc.5/SHA384SUMS.sig
 ssh-keygen -Y verify \
   -f keys/ckodex-release-allowed-signers \
-  -I release@ckodex-labs \
+  -I ckodex-release@ckodex.io \
   -n file \
   -s SHA384SUMS.sig < SHA384SUMS
 sha384sum -c SHA384SUMS
@@ -69,7 +68,7 @@ The published feed (`_site/`) is a plain static directory with no server-side ru
 1. Mirror the verified `_site/` tree onto internal media and verify `feed.json.sig` (`ML-DSA-87`) plus `SHA384SUMS.sig` across the transfer boundary.
 2. Serve `_site/` from any internal static HTTPS (TLS 1.3) server, or point package managers at a local filesystem path:
    - Cargo: `index = "sparse+https://packages.internal/dagger-stack/cargo/"`
-   - pip: `pip install --no-index --find-links /mirror/pypi/simple/ ckodex-dagger==1.0.1rc5`
+   - pip: `pip install --no-index --find-links /mirror/pypi/packages ckodex-dagger==1.0.1rc5`
    - NuGet: `dotnet add package Ckodex.Dagger --version 1.0.1-rc.5 --source /mirror/nuget/v3/index.json`
    - npm: `npm install /mirror/npm/ckodex-dagger-wasm-1.0.1-rc.5.tgz`
    - Native libraries (Go, Swift, Blood): set `DAGGER_LIB_PATH=/mirror/cabi/<platform>/libdagger.so.1` (or `.dylib` / `.dll`).
@@ -93,10 +92,10 @@ The published feed (`_site/`) is a plain static directory with no server-side ru
 Python (`open_bundled`):
 
 ```python
-from libdagger_client import CryptoProfile, DaggerRuntime, open_bundled
+from libdagger_client import DAGGER_CRYPTO_CNSA2_STRICT, open_bundled
 
 lib = open_bundled()
-DaggerRuntime(lib).init(CryptoProfile.CNSA2_STRICT)
+lib.init(crypto_profile=DAGGER_CRYPTO_CNSA2_STRICT)
 ```
 
 C# (`OpenBundled`):
@@ -105,13 +104,13 @@ C# (`OpenBundled`):
 using Ckodex.Dagger;
 
 using var lib = DaggerLibrary.OpenBundled();
-lib.Init(CryptoProfile.Cnsa2Strict);
+lib.Initialize(DaggerCryptoProfile.Cnsa2Strict);
 ```
 
 WASM / Node (`loadBundled`):
 
 ```js
-import { DaggerWasmKernel } from "ckodex-dagger-wasm";
+import { DaggerWasmKernel } from "@ckodex/dagger-wasm";
 
 const kernel = await DaggerWasmKernel.loadBundled();
 console.log(kernel.info());

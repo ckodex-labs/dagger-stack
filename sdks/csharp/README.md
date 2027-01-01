@@ -28,7 +28,7 @@ Use `DaggerLibrary.OpenBundled()` for zero-config loading from the package runti
 using Ckodex.Dagger;
 
 using var lib = DaggerLibrary.OpenBundled();
-lib.Init(CryptoProfile.Cnsa2Strict);
+lib.Initialize(DaggerCryptoProfile.Cnsa2Strict);
 
 string uri = SessionConfig.ParseSessionPortUri("8080");
 var spec = new CacheMountSpec("/workspace/target", new CacheKeyBuilder().Segment("acme").Segment("dotnet").Build());

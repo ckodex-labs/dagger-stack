@@ -26,10 +26,10 @@ Note the PEP 440 version string: `1.0.1rc5` (matches Git tag `v1.0.1-rc.5`).
 ## Quick Usage
 
 ```python
-from libdagger_client import CryptoProfile, DaggerRuntime, open_bundled
+from libdagger_client import DAGGER_CRYPTO_CNSA2_STRICT, open_bundled
 
 lib = open_bundled()
-DaggerRuntime(lib).init(CryptoProfile.CNSA2_STRICT)
+lib.init(crypto_profile=DAGGER_CRYPTO_CNSA2_STRICT)
 ```
 
 ## Test
