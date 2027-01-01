@@ -918,7 +918,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "816fc39c69e82c4fe6a75220f1b6cd59df0612001d678dfc207a925be638a5a87174737fa2aec5a49c71f831588a764b"
+                  "value": "dd951cc23642fba0ee83d2a673504b9139c855b54954e3921ac21c7e4ebab9d3a8b2d8193e5464d1a55119e12613d9f8"
                 }
               ]
             }
@@ -1008,7 +1008,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "85df5795e1698239557aad1d85c59f8e96dba91f73fb7202f6b8b3dc7b66369f8d1c08a06592ccaeb5487877d1c56273"
+                  "value": "442b8063c98306d596a5dc437ec7b2a0d8ed2e485a4a601b54180bcfc9219405ed7263e7530d20da8efef597272b586f"
                 }
               ]
             }
@@ -1038,7 +1038,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "b57c23b820b4cf386836975dc9a3bca6acc427c03a3096529dcb6706eed6aea9342c0159aa9a5a1329328d943dd45a74"
+                  "value": "8ddb8dc761d1fcb29ed25436c1f11c373ebb614870d6c7591e9e8d19015f07016d138da58b2430b6bfb7bb0bd635b0cc"
                 }
               ]
             }
@@ -1053,7 +1053,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "b28c2cb6eb5668e21b9b2eb8bb9b3b105caf342f2aa96c611e7ac1245009f420b96ad1da80d09e7790011987f6add31d"
+                  "value": "dc413b0b19def148942805e3257ea524fe29e56f482d3331958a841fd5eea639f9e0bfb8bafaa50aebfe16169643992c"
                 }
               ]
             }
@@ -1068,7 +1068,22 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "b0268365ed2fb39823267426755d9041cef2b43d96b37e865ccd57afd83417497f7471b01c3e4917d814a74233aff554"
+                  "value": "00b93b1d349ef2495f52f46ffbba89c3d4e1ed8c098e889a3319417c55fb7775e6a576b88e0b8cdce5e28d23f5fbe0be"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "uuid": "bf6e4ea8-6d8a-4a75-95fb-40c1cf7c9027",
+          "title": "Live Linux ckodex-gate Loopback Admission Qualification Evidence (POAM-2026-04)",
+          "rlinks": [
+            {
+              "href": "../../compliance/assessment/ckodex-gate-admission-qualification.json",
+              "hashes": [
+                {
+                  "algorithm": "SHA-384",
+                  "value": "0c2af932e4b96ef70c8dda189cfc17007e3bfbabdc370c855788adc4f60d5dd9e508af1c0d8b539915dcbfa623f882c8"
                 }
               ]
             }

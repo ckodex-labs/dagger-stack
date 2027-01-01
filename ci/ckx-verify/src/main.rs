@@ -262,7 +262,7 @@ fn run() -> Result<(), String> {
             )?;
             let Some(platform) = p.val("--platform") else {
                 return Err(
-                    "cabi-bundle requires --platform <linux-x86_64|darwin-arm64|windows-x86_64>"
+                    "cabi-bundle requires --platform <linux-x86_64|linux-arm64|darwin-arm64|windows-x86_64>"
                         .to_string(),
                 );
             };

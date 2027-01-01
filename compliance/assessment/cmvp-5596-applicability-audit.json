@@ -84,5 +84,42 @@
     "status": "Comment Resolution - Lab",
     "as_of_date": "2026-12-22"
   },
+  "closure_feasibility_analysis": {
+    "inspected_crate": "aws-lc-fips-sys 0.14.6",
+    "verified_build_facts": {
+      "fips_builder_routing": "builder/main.rs unconditionally returns cmake_builder_builder() when is_fips_build() is true; AWS_LC_FIPS_SYS_CMAKE_BUILDER (read via env_crate_var_to_bool(\"CMAKE_BUILDER\")) is only consulted on non-FIPS builds.",
+      "fips_cmake_defines": "builder/cmake_builder.rs defines FIPS=1, BUILD_TESTING=OFF, BUILD_TOOL=OFF, ENABLE_SOURCE_MODIFICATION=OFF, and OPENSSL_SMALL=ON/OFF (with MY_ASSEMBLER_IS_TOO_OLD_FOR_512AVX mirrored on FIPS crate).",
+      "cmake_build_type_behavior": "builder/cmake_builder.rs lines 322-331 explicitly set CMAKE_BUILD_TYPE only when target_os() == \"windows\" and is_fips_build(): OPT_LEVEL 0/1/2 -> RELWITHDEBINFO; OPT_LEVEL 3/s/z -> RELEASE. On Linux/macOS, cmake_builder.rs leaves CMAKE_BUILD_TYPE to the cmake crate's profile mapping (Release unless debug info or an override selects RelWithDebInfo).",
+      "version_string_header": "aws-lc/include/openssl/base.h defines AWSLC_VERSION_NUMBER_STRING \"4.3.0\" (awslc_version_string() returns \"AWS-LC FIPS 4.3.0\" vs CMVP #5596 validated \"AWS-LC FIPS 4.0.0\" at aws-lc-fips-2025-09-12).",
+      "section_11_1_tool_note": "BUILD_TOOL=OFF suppresses ./tool/bssl in default crate builds, so Section 11.1 bssl isfips verification requires an external or standalone build."
+    },
+    "options": [
+      {
+        "id": "option_1_pin_v4_0_0_al2023",
+        "title": "Pin AWS-LC FIPS 4.0.0 (aws-lc-fips-2025-09-12) on Amazon Linux 2023 with RelWithDebInfo",
+        "feasibility": "high_effort_incomplete_for_cnsa2",
+        "closes_poam_2026_06": true,
+        "closes_poam_2026_02": false,
+        "summary": "Achieves an exact Operational Environment and module version match to CMVP #5596 Section 11.1 (cmake3 -DFIPS=1 -DCMAKE_BUILD_TYPE=RelWithDebInfo on AL2023). Requires replacing Ubuntu 24.04.5 LTS / Debian Trixie runtime images and pinning aws-lc-fips-sys away from 0.14.6 (which bundles 4.3.0). Does NOT resolve POAM-2026-02 because AWS-LC FIPS module v4 rejects non-empty FIPS 204 ML-DSA domain-separation context strings (ctx)."
+      },
+      {
+        "id": "option_2_wait_aws_lc_5_cmvp",
+        "title": "Wait for AWS-LC 5 Cryptographic Module CMVP validation",
+        "feasibility": "recommended_strategic_path",
+        "closes_poam_2026_06": true,
+        "closes_poam_2026_02": true,
+        "summary": "AWS-LC 5 Cryptographic Module (static and dynamic) is in NIST CMVP Modules In Process (Comment Resolution - Lab as of 2026-12-22). Once GA and CMVP-validated, upgrading to the validated AWS-LC 5 release and matching its tested OE/build flags resolves both #5596 version drift (POAM-2026-06) and the v4 non-empty ML-DSA ctx limitation (POAM-2026-02). Timeline is external to the repository."
+      },
+      {
+        "id": "option_3_retain_unverified_oe_with_risk_acceptance",
+        "title": "Retain 5596-UNVERIFIED-OE with documented risk acceptance and compensating controls",
+        "feasibility": "recommended_interim_posture",
+        "closes_poam_2026_06": false,
+        "closes_poam_2026_02": false,
+        "summary": "Maintains honest assurance claims (no fabricated CMVP validation claim) on Ubuntu 24.04.5 LTS / Debian Trixie while running FIPS self-tests, power-on integrity checks, CNSA 2.0 policy gates, and tracking AWS-LC 5 MIP progress. Requires explicit time-bounded risk acceptance and re-evaluation trigger upon AWS-LC 5 listing or any OE policy change."
+      }
+    ],
+    "recommended_path": "Maintain option_3_retain_unverified_oe_with_risk_acceptance immediately while tracking option_2_wait_aws_lc_5_cmvp; do not undertake option_1_pin_v4_0_0_al2023 unless a contract mandates immediate CMVP #5596 OE equivalence despite the v4 ML-DSA ctx gap."
+  },
   "verdict": "DO_NOT_CLAIM_CMVP_VALIDATION_KEEP_5596_UNVERIFIED_OE"
 }

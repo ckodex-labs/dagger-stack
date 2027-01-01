@@ -25,8 +25,12 @@
   "codeowners_enforced": true,
   "required_status_checks": [
     "Public Standalone Gate (Rust 1.100.1, Go 1.27, C11 ABI, C#, WASM, FIPS, Sanity)",
-    "Public Offline Parity Lockstep & Compliance Gate"
+    "Public Offline Parity Lockstep & Compliance Gate",
+    "Multi-Platform C ABI & Fresh-Consumer (Linux x86_64)",
+    "Multi-Platform C ABI & Fresh-Consumer (macOS arm64)",
+    "Multi-Platform C ABI & Fresh-Consumer (Windows x86_64)"
   ],
+  "required_status_checks_queued_note": "Multi-Platform C ABI & Fresh-Consumer (Linux arm64) is queued for addition to required_status_checks once its first GitHub Actions run completes green.",
   "enclave_required_status_checks": [
     "Enclave Supplemental Gate (Formal, DMZ Lockstep, Air-Gap Bundles)"
   ],

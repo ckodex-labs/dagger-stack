@@ -260,4 +260,67 @@ final class ResilienceAndMemSafetyTests: XCTestCase {
             XCTFail("\(backend.rawValue): unexpected error \(error)")
         }
     }
+
+    func testGraphQlErrorParserPositiveAndNegative() {
+        let execJSON = """
+        {"errors":[{"message":"command failed","locations":[{"line":2,"column":5}],"path":["container","withExec",0],"extensions":{"_type":"EXEC_ERROR","cmd":["sh","-c","exit 7"],"exitCode":7,"stdout":"out","stderr":"boom"}}]}
+        """
+        let errors = parseGraphQlErrors(from: execJSON)
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertEqual(errors[0].message, "command failed")
+        XCTAssertEqual(errors[0].locations, [GraphQlErrorLocation(line: 2, column: 5)])
+        XCTAssertEqual(errors[0].path, [.field("container"), .field("withExec"), .index(0)])
+
+        let domain = GraphQlDomainError(message: "exec failed", errors: errors)
+        XCTAssertEqual(domain.execError, GraphQlExecError(cmd: ["sh", "-c", "exit 7"], exitCode: 7, stdout: "out", stderr: "boom"))
+
+        let otherJSON = """
+        {"errors":[{"message":"invalid field","extensions":{"_type":"GRAPHQL_VALIDATION_FAILED"}}]}
+        """
+        let other = parseGraphQlErrors(from: otherJSON)
+        XCTAssertEqual(other.count, 1)
+        XCTAssertEqual(other[0].extensions, .other(kind: "GRAPHQL_VALIDATION_FAILED"))
+
+        XCTAssertTrue(parseGraphQlErrors(from: "{\"data\":{\"version\":\"1\"}}").isEmpty)
+        XCTAssertTrue(parseGraphQlErrors(from: "").isEmpty)
+        XCTAssertTrue(parseGraphQlErrors(from: "{not-json").isEmpty)
+    }
+
+    func testSessionPortUriAndCacheHelpers() throws {
+        // parseSessionPortUri positive
+        XCTAssertEqual(try parseSessionPortUri("8080"), "http://127.0.0.1:8080/query")
+        XCTAssertEqual(try parseSessionPortUri(" 65535 "), "http://127.0.0.1:65535/query")
+        XCTAssertEqual(try parseSessionPortUri("1"), "http://127.0.0.1:1/query")
+
+        // parseSessionPortUri negative
+        for bad in ["", " ", "0", "65536", "-1", "+80", "not-a-port", "8080/query"] {
+            XCTAssertThrowsError(try parseSessionPortUri(bad), "expected rejection for '\(bad)'")
+        }
+
+        // CacheKeyBuilder positive & negative
+        let key = try CacheKeyBuilder().segment("cargo").segment("registry").segment("ci-v1.0_a").build()
+        XCTAssertEqual(key, "cargo:registry:ci-v1.0_a")
+        XCTAssertEqual(try CacheKeyBuilder.validate(String(repeating: "a", count: CacheKeyBuilder.maxLength)).count, CacheKeyBuilder.maxLength)
+        for badKey in ["", "bad key", "bad/key", "bad;key", "bad\0key", String(repeating: "a", count: CacheKeyBuilder.maxLength + 1)] {
+            XCTAssertThrowsError(try CacheKeyBuilder.validate(badKey), "expected rejection for key '\(badKey)'")
+        }
+
+        // CacheMountSpec positive & negative
+        let spec = try CacheMountSpec(path: "/root/.cargo/registry", cacheKey: "cargo:registry:default", sharing: .LOCKED)
+        XCTAssertEqual(spec.path, "/root/.cargo/registry")
+        XCTAssertEqual(spec.sharing, .LOCKED)
+        for badPath in ["", "relative/cache", "/cache/../secret", "/cache/\0evil", "/cache/\nline"] {
+            XCTAssertThrowsError(try CacheMountSpec(path: badPath, cacheKey: "valid-key"), "expected rejection for path '\(badPath)'")
+        }
+
+        // CachePresets
+        XCTAssertEqual(try CachePresets.cargoRegistry().sharing, .LOCKED)
+        XCTAssertEqual(try CachePresets.cargoGit().sharing, .LOCKED)
+        XCTAssertEqual(try CachePresets.goMod().sharing, .LOCKED)
+        XCTAssertEqual(try CachePresets.goBuild().sharing, .SHARED)
+        XCTAssertEqual(try CachePresets.zigGlobal().sharing, .LOCKED)
+        XCTAssertEqual(try CachePresets.dotnetNuget().sharing, .LOCKED)
+        XCTAssertEqual(try CachePresets.swiftPm().sharing, .LOCKED)
+        XCTAssertEqual(try CachePresets.pip().sharing, .LOCKED)
+    }
 }

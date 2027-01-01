@@ -1,0 +1,73 @@
+{
+  "schema": "ckodex.compliance.ckodex-gate-admission-qualification.v1",
+  "recorded_at_utc": "2027-01-01T18:39:24Z",
+  "poam_id": "POAM-2026-04",
+  "status": "LOOPBACK_VERIFIED_CLUSTER_ROLLOUT_OPEN",
+  "scope": "Live HTTP loopback proof of ckodex-gate (--features fips) admission enforcement with freshly generated ML-DSA-87 trusted root and signer.",
+  "platform": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64",
+    "rust_toolchain": "1.101.0 (4fe83d837 2026-12-22)",
+    "fips_module": "AWS-LC FIPS 4.3.0",
+    "cmvp_certificate_label": "5596-UNVERIFIED-OE"
+  },
+  "checks": {
+    "healthz": {
+      "method": "GET",
+      "path": "/healthz",
+      "http_status": "HTTP/1.1 200 OK",
+      "service_status": "ok",
+      "fips_module": "AWS-LC FIPS 4.3.0",
+      "cmvp_certificate": "5596-UNVERIFIED-OE",
+      "receipt_count_initial": 0
+    },
+    "oci_image_valid_pinned_signed": {
+      "method": "POST",
+      "path": "/v1/admission/oci-image",
+      "http_status": "HTTP/1.1 200 OK",
+      "allowed": true,
+      "mldsa87_receipt_verified": true,
+      "receipt_context": "ckodex.gate.image-admit.v1",
+      "merkle_leaf_index": 0,
+      "merkle_root_sha384": "a118281e4c7570553ea94ecce5c452c3f743bc4c091f0db84bfb9686e86664c8bff0a26cc084e133559d0de1b7bf31d3"
+    },
+    "oci_image_mutable_latest_tag": {
+      "method": "POST",
+      "path": "/v1/admission/oci-image",
+      "http_status": "HTTP/1.1 403 Forbidden",
+      "allowed": false,
+      "error": "SLSA Level 3 verification failed: immutable @sha256: digest reference required"
+    },
+    "oci_image_tampered_signature": {
+      "method": "POST",
+      "path": "/v1/admission/oci-image",
+      "http_status": "HTTP/1.1 403 Forbidden",
+      "allowed": false,
+      "error": "SLSA Level 3 verification failed: ML-DSA-87 signature verification failed"
+    },
+    "oci_image_non_allowlisted_digest": {
+      "method": "POST",
+      "path": "/v1/admission/oci-image",
+      "http_status": "HTTP/1.1 403 Forbidden",
+      "allowed": false,
+      "error": "SLSA Level 3 verification failed: image digest 'sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646' is not in the admitted allowlist"
+    },
+    "k8s_validate_valid_pod": {
+      "method": "POST",
+      "path": "/v1/admission/k8s-validate",
+      "http_status": "HTTP/1.1 200 OK",
+      "uid": "poam-04-k8s-ok",
+      "allowed": true
+    },
+    "k8s_validate_unsigned_init_container": {
+      "method": "POST",
+      "path": "/v1/admission/k8s-validate",
+      "http_status": "HTTP/1.1 200 OK",
+      "uid": "poam-04-k8s-neg",
+      "allowed": false,
+      "status_message": "missing ML-DSA-87 signature bundle for container image 'registry.internal.corp/ckodex/dagger-lb-rs@sha256:ea541a92c9de57aadd173599c26b1ca49e9ffceee559502fbc5082a642f85f30'"
+    }
+  },
+  "remaining_open_gap": "POAM-2026-04 remains open: this evidence proves live loopback HTTP admission enforcement with ML-DSA-87 receipts and fail-closed denials, NOT deployment of the ValidatingWebhookConfiguration and ckodex-gate sidecar into a live enclave Kubernetes cluster."
+}

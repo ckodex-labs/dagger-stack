@@ -119,3 +119,75 @@ test "JSON cursor leaf unwrapper extracts nested values and rejects GraphQL erro
     }
     assert err_rejected
 }
+
+test "parse_session_port_uri validates strict loopback port bounds" {
+    assert parse_session_port_uri("8080")? == "http://127.0.0.1:8080/query"
+    assert parse_session_port_uri(" 65535 ")? == "http://127.0.0.1:65535/query"
+    assert parse_session_port_uri("1")? == "http://127.0.0.1:1/query"
+
+    let bad_ports: Vec<str> = ["", "   ", "0", "65536", "-1", "abc", "80a0"]
+    for i in 0u64..bad_ports.len() {
+        let rejected = try {
+            let _ = parse_session_port_uri(bad_ports[i])?
+            false
+        } catch {
+            DaggerError { code, .. } => code == STATUS_INVALID_ARG
+        }
+        assert rejected
+    }
+}
+
+test "cache keys, validation, and presets reject unsafe segments and traversal" {
+    assert build_cache_key("cargo-registry")? == "ckx-cache:cargo-registry"
+    assert build_cache_key("cargo-registry", .Some("ci"), .Some("v1"))? == "ckx-cache:ci:cargo-registry:v1"
+
+    let presets: Vec<CacheMountSpec> = [
+        cargo_registry_cache(.Some("ci"), .Some("v1")),
+        cargo_git_cache(.Some("ci"), .Some("v1")),
+        cargo_target_cache(.Some("ci"), .Some("v1")),
+        go_mod_cache(.Some("ci"), .Some("v1")),
+        go_build_cache(.Some("ci"), .Some("v1")),
+        zig_global_cache(.Some("ci"), .Some("v1")),
+        dotnet_nuget_cache(.Some("ci"), .Some("v1")),
+        swift_pm_cache(.Some("ci"), .Some("v1")),
+        pip_cache(.Some("ci"), .Some("v1")),
+    ]
+    assert presets.len() == 9u64
+    for i in 0u64..presets.len() {
+        let key = presets[i].key()?
+        assert key.starts_with("ckx-cache:ci:")
+        assert key.ends_with(":v1")
+    }
+
+    let bad_key = try {
+        let _ = build_cache_key("bad:name")?
+        false
+    } catch {
+        DaggerError { code, .. } => code == STATUS_INVALID_ARG
+    }
+    assert bad_key
+
+    let bad_rel = try {
+        validate_cache_mount(CacheMountSpec { name: "x", path: "relative/path" })?
+        false
+    } catch {
+        DaggerError { code, .. } => code == STATUS_INVALID_ARG
+    }
+    assert bad_rel
+
+    let bad_trav = try {
+        validate_cache_mount(CacheMountSpec { name: "x", path: "/cache/../escape" })?
+        false
+    } catch {
+        DaggerError { code, .. } => code == STATUS_INVALID_ARG
+    }
+    assert bad_trav
+
+    let err_item = GraphQlExecError {
+        message: "exec failed",
+        locations: [GraphQlErrorLocation { line: 2u64, column: 4u64 }],
+        path: ["container"],
+    }
+    assert err_item.message == "exec failed"
+    assert err_item.locations[0u64].line == 2u64
+}

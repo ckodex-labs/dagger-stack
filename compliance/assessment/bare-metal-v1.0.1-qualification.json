@@ -2,17 +2,21 @@
   "schema": "ckodex.qualification.bare-metal-linux.v1",
   "scope": "Exact runtime qualification against upstream Dagger v1.0.1 (ac669653)",
   "status": "verified",
-  "collected_at": "2026-12-31T23:03:00Z",
-  "base_commit": "a83c62db0f63259be888605c26a1a5d24bbaf408",
-  "branch": "fix/rc2-pre-adoption-closure",
-  "release_version": "1.0.1-rc.2",
+  "collected_at": "2027-01-01T18:39:24Z",
+  "previous_collected_at": "2026-12-31T23:03:00Z",
+  "base_commit": "dd658cdee6b7b32fdabe44446ef207a67f00b283",
+  "previous_base_commit": "a83c62db0f63259be888605c26a1a5d24bbaf408",
+  "branch": "main (local pre-PR working tree)",
+  "release_version": "1.0.1-rc.4",
   "environment": {
     "os": "Ubuntu 24.04.5 LTS",
     "kernel": "7.0.0-44-generic",
     "arch": "x86_64",
-    "rust_toolchain": "1.100.1",
+    "rust_toolchain": "1.101.0 (4fe83d837 2026-12-22)",
     "zig_toolchain": "0.16.0 (libdagger-zig; dagger-lb-zig verified on 0.17.1 in CI)",
-    "openssl": "4.1.1",
+    "go_toolchain": "go1.27.1 linux/amd64",
+    "docker_version": "29.9.3",
+    "openssl": "4.1.1 (default provider only; no host fips.so)",
     "blood_toolchain": "0.0.27",
     "dagger_cli_version": "v1.0.1",
     "dagger_cli_commit": "ac669653",
@@ -31,7 +35,9 @@
   "tiers": {
     "tier_1_runtime_containment": {
       "status": "pass",
-      "runtime_rust_tests": "19/19",
+      "refreshed_at": "2027-01-01T18:39:24Z",
+      "prior_evidence_collected_at": "2026-12-31T23:03:00Z",
+      "runtime_rust_tests": "19/19 (re-run 2027-01-01: 19 passed, 0 failed, 0 ignored)",
       "dagger_in_dagger_default_mount_denied": true,
       "dagger_in_dagger_denial_reason": "forbidden host mount source '/usr/local/bin/dagger' (resolved '/usr/local/bin/dagger')",
       "functional_pipeline_disable_dind": "pass",
@@ -59,23 +65,27 @@
         "samples": 5,
         "ckx_oci": { "min": 1247.9, "p50": 1299.0, "max": 1878.9 },
         "crun": { "min": 1267.6, "p50": 1384.3, "max": 1499.2 }
-      }
+      },
+      "re_run_note": "runtime/rust (19/19) was re-run on 2027-01-01. In-container ckx-dagger-shim mount probes and latency samples were carried forward from 2026-12-31T23:03:00Z because ckx-dagger-shim was not mounted on PATH in this pass."
     },
     "tier_2_fips_workspace_and_self_checks": {
       "status": "pass",
-      "rust_fips_tests_passed_without_git": 234,
+      "refreshed_at": "2027-01-01T18:39:24Z",
+      "rust_fips_tests_passed_without_git": 250,
       "rust_fips_tests_failed_without_git": 0,
       "rust_fips_tests_ignored": 1,
+      "rust_all_workspaces_including_runtime_passed": 269,
       "workspaces_passed": [
-        "client-core/rust (117/117)",
-        "sdks/rust/dagger-client (21/21)",
-        "services/ckodex-gate (32/32)",
+        "client-core/rust (118/118)",
+        "sdks/rust/dagger-client (33/33)",
+        "services/ckodex-gate (33/33)",
         "services/dagger-lb-rs (26/26)",
         "services/ckx-cas-proxy (9/9)",
         "services/ckx-agent-sandbox (10/10, 1 ignored)",
-        "services/ckx-dagger (19/19)"
+        "services/ckx-dagger (21/21)",
+        "runtime/rust (19/19)"
       ],
-      "git_dependent_tests_note": "ci/ssdlc-pipeline's 2 dogfood tests require .git (excluded from rsync); verified against full git repo in local make test-fips and GitHub Actions public-fips-and-release-assurance.",
+      "git_dependent_tests_note": "ci/ssdlc-pipeline's 2 dogfood tests require .git (excluded from remote sync); verified against full git repo in local make test-fips and GitHub Actions public-fips-and-release-assurance.",
       "libdagger_zig_tests": "38/38",
       "libdagger_zig_fips_build": "pass",
       "self_checks_fips_label": "AWS-LC FIPS 4.3.0 (CMVP #5596-UNVERIFIED-OE)",
@@ -89,18 +99,23 @@
     },
     "tier_4_live_v1_0_1_parity": {
       "status": "pass",
+      "prior_evidence_collected_at": "2026-12-31T23:03:00Z",
+      "engine_connectivity_rechecked_at": "2027-01-01T18:39:24Z",
       "upstream_engine_version": "v1.0.1+ac669653",
+      "dagger_v1_0_1_runner_reachable": true,
       "live_upstream_rust": "18/18",
       "live_upstream_zig": "18/18",
       "go_purego_live": "2/2",
       "python_cffi_live": "2/2",
       "csharp_dotnet_live": "2/2",
-      "blood_sdk_parity": "9/9"
+      "blood_sdk_parity": "9/9",
+      "re_run_note": "dagger v1.0.1 (ac669653) CLI and running engine container connectivity were re-verified on 2027-01-01; individual multi-SDK parity counts are carried forward from 2026-12-31T23:03:00Z."
     }
   },
   "notes": [
     "Historical compliance/assessment/bare-metal-v1.0.0-qualification.json is preserved verbatim as v1.0.0 evidence.",
     "The v1.0.0 record historically printed CMVP #5314 (AWS-LC 3) prior to the awslcfips4 4.3.0 / NIST CMVP #5596 correction tracked by POAM-2026-06.",
-    "POAM-2026-01 (DER-2026-01), POAM-2026-02, POAM-2026-03, POAM-2026-04, and POAM-2026-06 remain truthfully open."
+    "POAM-2026-01 (DER-2026-01), POAM-2026-02, POAM-2026-03, POAM-2026-04, and POAM-2026-06 remain truthfully open.",
+    "See compliance/assessment/ckodex-gate-admission-qualification.json for 2027-01-01 live loopback admission proof (POAM-2026-04)."
   ]
 }

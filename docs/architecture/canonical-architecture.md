@@ -8,7 +8,7 @@
 
 - **Pure Semantic Kernels (`libdagger-domain`, `ckx-oci-contract`):** Zero silent infrastructure dependencies; infrastructure depends inward via explicit Hexagonal Ports & Adapters.
 - **Dagger `v1.0.1` Split Workspace Model:** `dagger.toml` + `dagger.lock` (workspace policy and immutable `@sha256:`/commit pins) decoupled from `dagger-module.toml` (executable modules with ahead-of-time `dagger generate` and `check-generated = true`).
-- **Air-Gap Rust (`1.100.1`) & Zig Build Parity:** Go `1.27`-hosted Dagger `v1.0.1` CI modules (`ci/modules/rust-ci`, `ci/modules/zig-ci`) orchestrate `--locked` (`AIRGAP_OFFLINE=1` -> `--offline` with `cargo vendor`) and `zig build --system` (`$ZIG_GLOBAL_CACHE_DIR/p`), while host/polyglot consumers attach via `libdagger.so.1` (`specs/abi/dagger.h`).
+- **Air-Gap Rust (`1.100.1`) & Zig Build Parity:** Rust-only active CI (`ci/ssdlc-pipeline`, see [ADR-0013](../adr/ADR-0013-rust-only-active-ci-pipelines.md)) orchestrates hermetic `--locked` builds via `policy::HERMETIC_ENV_PINS`, `policy::RUST_HARDENED_TOOLCHAIN_IMAGE`, and `policy::qualify_toolchain_spec` (`AIRGAP_OFFLINE=1` -> `--offline` with `cargo vendor`) alongside `zig build --system` (`$ZIG_GLOBAL_CACHE_DIR/p`), while host/polyglot consumers attach via `libdagger.so.1` (`specs/abi/dagger.h`).
 - **Vector State & Hard Invariants:** Conformance and admission evaluate a 6D State Vector (`Presence`, `Valence`, `Coherence`, `EvidenceStatus`, `LifecycleState`, `epoch`) plus structural `AntiRelation` edges (`ATTACKS`, `INVALIDATES`, `CONTRADICTS`) that dominate aggregate scoring.
 
 ## 2. Trust-Zone Partitioning (`Z0`–`Z4`)

@@ -1,6 +1,6 @@
 # Documentation Index (`ckodex-dagger-platform`)
 
-Central Diátaxis navigation index for tutorials, operator how-to guides, reference specifications/security matrices, and architectural explanations (`v1.0.1-rc.1`, Dagger `v1.0.1`, Rust `1.100.1`, Go `1.27`).
+Central Diátaxis navigation index for tutorials, operator how-to guides, reference specifications/security matrices, and architectural explanations (`v1.0.1-rc.4`, Dagger `v1.0.1`, Rust `1.100.1`, Go `1.27`).
 
 ---
 
@@ -48,6 +48,7 @@ Per-SDK READMEs: [Rust](../sdks/rust/README.md) | [Zig](../sdks/zig/README.md) |
 | :--- | :--- |
 | [CYBER-SECURITY-SCRUTINY-PACKAGE.md](security/CYBER-SECURITY-SCRUTINY-PACKAGE.md) | STRIDE threat model, CBOM, derogations, closed findings, assessor runbook |
 | [SSDLC-SLSA-ASSURANCE-MATRIX.md](security/SSDLC-SLSA-ASSURANCE-MATRIX.md) | Full SSDLC, NIST SSDF (800-218/218A), SLSA Build/Source Track (`SLSA_SOURCE_LEVEL_2_BOOTSTRAP` enforced / `SLSA_SOURCE_LEVEL_3` target) + VSA v1.0, OWASP 2025, NIST 800-61r3 traceability matrix |
+| [GA-AUTHORIZATION-CHECKLIST.md](security/GA-AUTHORIZATION-CHECKLIST.md) | `v1.0.1` GA authorization checklist, 4-platform C ABI matrix status, ruleset `30537562` update queue, open POA&M dispositions, and Rust `1.101.0` M4 decision |
 | [SECURITY.md](../SECURITY.md) | Supported versions, vulnerability disclosure, SLAs, offline verification |
 | [fedramp-high-control-matrix.md](../compliance/ssp/fedramp-high-control-matrix.md) | FedRAMP High / NIST SP 800-53 Rev. 5 control mapping (`OSCAL 1.2.3`) |
 

@@ -682,13 +682,142 @@ def run_cross_library_affinity_test(rust_lib: Path, zig_lib: Path) -> None:
     print("PASS: Python cross-library cancel_token affinity rejection (typed + raw pointer)")
 
 
+def run_pure_unit_tests() -> None:
+    """Pure Python unit tests for GraphQL error parsing, session URI, SessionConfig, and cache presets."""
+    # parse_session_port_uri: positive + negative
+    assert ld.parse_session_port_uri("8080") == "http://127.0.0.1:8080/query"
+    assert ld.parse_session_port_uri(" 65535 ") == "http://127.0.0.1:65535/query"
+    assert ld.parse_session_port_uri("1") == "http://127.0.0.1:1/query"
+    for bad_port in ("", "   ", "0", "65536", "-1", "not-a-port", "8080\x00", "80a0", "8080.0"):
+        try:
+            ld.parse_session_port_uri(bad_port)
+            raise AssertionError(f"parse_session_port_uri accepted bad input {bad_port!r}")
+        except ValueError:
+            pass
+
+    # SessionConfig: positive + negative
+    cfg = ld.SessionConfig(workdir_path="/workspace", load_workspace_modules=True, connect_timeout_s=10.0, execute_timeout_s=60.0)
+    assert cfg.workdir_path == "/workspace" and cfg.load_workspace_modules is True
+    for bad_cfg in (
+        lambda: ld.SessionConfig(connect_timeout_s=0.0),
+        lambda: ld.SessionConfig(connect_timeout_s=-1.0),
+        lambda: ld.SessionConfig(execute_timeout_s=0.0),
+        lambda: ld.SessionConfig(execute_timeout_s=-5.0),
+    ):
+        try:
+            bad_cfg()
+            raise AssertionError("SessionConfig accepted invalid timeout")
+        except ValueError:
+            pass
+
+    # parse_graphql_errors + DaggerGraphQLError: positive + negative
+    assert ld.parse_graphql_errors(b'{"data":{"version":"v1.0.1"}}') == []
+    assert ld.parse_graphql_errors('{"errors":[]}') == []
+    errs = ld.parse_graphql_errors(
+        {
+            "errors": [
+                {
+                    "message": "container failed",
+                    "locations": [{"line": 2, "column": 5}],
+                    "path": ["container", "from", 0],
+                    "extensions": {"code": "EXEC_ERROR"},
+                }
+            ]
+        }
+    )
+    assert len(errs) == 1
+    assert errs[0].message == "container failed"
+    assert errs[0].locations == (ld.GraphQLErrorLocation(line=2, column=5),)
+    assert errs[0].path == ("container", "from", 0)
+    assert errs[0].extensions == {"code": "EXEC_ERROR"}
+    msg_err = ld.GraphQLErrorMessage(message=errs[0].message, locations=errs[0].locations, path=errs[0].path)
+    assert msg_err.message == "container failed"
+    gql_exc = ld.DaggerGraphQLError(errs)
+    assert "container failed" in str(gql_exc) and len(gql_exc.errors) == 1
+
+    for bad_payload in (
+        "{not-json",
+        "[]",
+        '{"errors":"bad"}',
+        '{"errors":[123]}',
+        '{"errors":[{"message":""}]}',
+        '{"errors":[{"message":"x","locations":[{"line":true,"column":1}]}]}',
+        '{"errors":[{"message":"x","path":[{}]}]}',
+        '{"errors":[{"message":"x","extensions":"bad"}]}',
+    ):
+        try:
+            ld.parse_graphql_errors(bad_payload)
+            raise AssertionError(f"parse_graphql_errors accepted malformed payload: {bad_payload}")
+        except ValueError:
+            pass
+
+    # CacheSharingMode, build_cache_key, CacheMountSpec, and all 9 standard presets
+    assert ld.build_cache_key("cargo-registry") == "ckx-cache:cargo-registry"
+    assert ld.build_cache_key("cargo-registry", namespace="ci", version="v1") == "ckx-cache:ci:cargo-registry:v1"
+    for bad_key in (
+        lambda: ld.build_cache_key(""),
+        lambda: ld.build_cache_key("bad:key"),
+        lambda: ld.build_cache_key("bad key"),
+        lambda: ld.build_cache_key("bad/key"),
+        lambda: ld.build_cache_key("bad\x00key"),
+        lambda: ld.build_cache_key("ok", namespace=" "),
+        lambda: ld.build_cache_key("ok", version="v:1"),
+    ):
+        try:
+            bad_key()
+            raise AssertionError("build_cache_key accepted invalid segment")
+        except ValueError:
+            pass
+
+    for bad_mount in (
+        lambda: ld.CacheMountSpec(name="x", path="relative/path"),
+        lambda: ld.CacheMountSpec(name="x", path=""),
+        lambda: ld.CacheMountSpec(name="x", path="/cache/../escape"),
+        lambda: ld.CacheMountSpec(name="x", path="/cache\x00bad"),
+        lambda: ld.CacheMountSpec(name="x", path="/cache", sharing="INVALID"),  # type: ignore[arg-type]
+    ):
+        try:
+            bad_mount()
+            raise AssertionError("CacheMountSpec accepted invalid mount")
+        except ValueError:
+            pass
+
+    presets = [
+        ld.cargo_registry_cache("ci", "v1"),
+        ld.cargo_git_cache("ci", "v1"),
+        ld.cargo_target_cache("ci", "v1"),
+        ld.go_mod_cache("ci", "v1"),
+        ld.go_build_cache("ci", "v1"),
+        ld.zig_global_cache("ci", "v1"),
+        ld.dotnet_nuget_cache("ci", "v1"),
+        ld.swift_pm_cache("ci", "v1"),
+        ld.pip_cache("ci", "v1"),
+    ]
+    assert len(presets) == 9
+    for spec in presets:
+        assert spec.path.startswith("/")
+        assert spec.key().startswith("ckx-cache:ci:")
+        assert spec.key().endswith(":v1")
+        assert isinstance(spec.sharing, ld.CacheSharingMode)
+
+    assert hasattr(ld.DaggerClient, "eval_submit")
+    print("PASS: Python pure unit tests (GraphQL errors, session URI, SessionConfig, cache presets)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true", help="Run against live DAGGER_SESSION_PORT")
     parser.add_argument("--rust-lib", type=Path, help="Override path to Rust libdagger_ffi shared library")
     parser.add_argument("--zig-lib", type=Path, help="Override path to Zig libdagger_zig shared library")
     parser.add_argument("--rust-only", action="store_true", help="Run only Rust backend checks")
+    parser.add_argument("--unit-only", action="store_true", help="Run only pure Python unit tests without native libs")
     args = parser.parse_args()
+
+    if args.unit_only:
+        run_pure_unit_tests()
+        return 0
+
+    run_pure_unit_tests()
 
     ext = shared_ext()
     if sys.platform == "win32":

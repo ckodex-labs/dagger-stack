@@ -207,7 +207,7 @@ flowchart LR
 ### Policy & Control Contract
 
 - **Dual-Toolchain Safety:** `1.100.1` remains the intact default rollback toolchain; `1.101.0` is installed strictly side-by-side.
-- **Git CLI Hardening:** `third_party/vendor-rust/.cargo/config.toml` sets `offline = true` and `git-fetch-with-cli = false`; `ci/modules/rust-ci/main.go` enforces `CARGO_NET_OFFLINE=true`, `CARGO_NET_GIT_FETCH_WITH_CLI=false`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=/bin/false`, `SSH_AUTH_SOCK=""`, and `CARGO_PROFILE_RELEASE_TRIM_PATHS=object`.
+- **Git CLI Hardening:** `third_party/vendor-rust/.cargo/config.toml` sets `offline = true` and `git-fetch-with-cli = false`; `ci/ssdlc-pipeline` (`policy::HERMETIC_ENV_PINS`, [ADR-0013](../adr/ADR-0013-rust-only-active-ci-pipelines.md)) enforces `CARGO_NET_OFFLINE=true`, `CARGO_NET_GIT_FETCH_WITH_CLI=false`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=/bin/false`, `SSH_AUTH_SOCK=""`, and `CARGO_PROFILE_RELEASE_TRIM_PATHS=object`.
 - **Truthful Reproducibility:** Residual linker/Mach-O paths discovered by `strings` across two separate build paths are recorded verbatim — never stripped from the report or rewritten to `PASS`.
 - **Full Operator Guide:** See [CKX-TSC-001-RUST-1.101-QUALIFICATION.md](../toolchains/CKX-TSC-001-RUST-1.101-QUALIFICATION.md) and [ADR-0011](../adr/ADR-0011-rust-1-101-qualification-policy.md).
 

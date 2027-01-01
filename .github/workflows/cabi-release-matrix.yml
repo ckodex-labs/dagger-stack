@@ -132,7 +132,7 @@ jobs:
             -L"$TMP/cabi-linux-x86_64/zig" -Wl,-rpath,"$TMP/cabi-linux-x86_64/zig" -l:libdagger.so.1 -lpthread
           (cd "$TMP/specs/conformance" && mkdir -p cabi-harness && cd cabi-harness && "$TMP/harness-rust-so" && "$TMP/harness-zig-so")
           (cd "$TMP/sdks/rust/dagger-client" && cargo test --locked --lib --target-dir "$TMP/t-rust")
-          (cd "$TMP/sdks/zig" && zig build test)
+          (cd "$TMP/sdks/zig" && zig build test -Dcrypto-prefix="$ZIG_CRYPTO_PREFIX")
           (cd "$TMP/sdks/go-purego" && CKX_RUST_LIB="$TMP/cabi-linux-x86_64/rust/libdagger.so.1" CKX_ZIG_LIB="$TMP/cabi-linux-x86_64/zig/libdagger.so.1" go test ./...)
           cp -r sdks/csharp/tests "$TMP/sdks/csharp/tests"
           dotnet run --project "$TMP/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c Release -- \
@@ -146,6 +146,171 @@ jobs:
         with:
           name: cabi-bundle-linux-x86_64
           path: artifacts/cabi-linux-x86_64
+
+  cabi-linux-arm64:
+    name: Multi-Platform C ABI & Fresh-Consumer (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    env:
+      DO_NOT_TRACK: "1"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+      CGO_ENABLED: "0"
+      GOWORK: "off"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DAGGER_SESSION_TOKEN: loopback-fixture
+      ZIG_VERSION: "0.17.1"
+      ZIG_SHA256: "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795"
+      OPENSSL_VERSION: "3.5.9"
+      OPENSSL_SHA256: "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup pinned Go 1.27 toolchain
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          cache: false
+      - name: Install and verify pinned Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown
+          rustc --version | grep -q "1.100.1"
+          cargo --version
+          go version
+      - name: Cache pinned Zig 0.17.1 and OpenSSL 3.5.9 (arm64)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.local/zig-0.17.1
+            ~/.local/openssl-3.5.9
+          key: arm64-tc-zig-${{ env.ZIG_VERSION }}-openssl-${{ env.OPENSSL_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install SHA-256-pinned Zig 0.17.1 (aarch64-linux) and OpenSSL 3.5.9
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          ZIG_DIR="$HOME/.local/zig-${ZIG_VERSION}"
+          OSSL_DIR="$HOME/.local/openssl-${OPENSSL_VERSION}"
+          if [ ! -x "$ZIG_DIR/zig" ] || ! "$ZIG_DIR/zig" version | grep -qx "${ZIG_VERSION}"; then
+            TMP_Z="$(mktemp -d "${RUNNER_TEMP:-/tmp}/zig-dl.XXXXXX")"
+            trap 'rm -rf "$TMP_Z"' EXIT
+            ZIG_ARCHIVE="zig-aarch64-linux-${ZIG_VERSION}.tar.xz"
+            python3 -c 'import ssl, sys, urllib.request; ctx = ssl.create_default_context(); ctx.minimum_version = ssl.TLSVersion.TLSv1_3; resp = urllib.request.urlopen(sys.argv[1], context=ctx, timeout=120); out = open(sys.argv[2], "wb"); [out.write(c) for c in iter(lambda: resp.read(65536), b"")]; out.close(); resp.close()' "https://ziglang.org/download/${ZIG_VERSION}/${ZIG_ARCHIVE}" "$TMP_Z/${ZIG_ARCHIVE}"
+            printf '%s  %s\n' "${ZIG_SHA256}" "$TMP_Z/${ZIG_ARCHIVE}" | sha256sum -c -
+            rm -rf "$ZIG_DIR"
+            mkdir -p "$ZIG_DIR"
+            tar -xJf "$TMP_Z/${ZIG_ARCHIVE}" --strip-components=1 -C "$ZIG_DIR"
+          fi
+          if [ ! -x "$OSSL_DIR/bin/openssl" ] || ! "$OSSL_DIR/bin/openssl" version | grep -q "OpenSSL ${OPENSSL_VERSION}"; then
+            TMP_O="$(mktemp -d "${RUNNER_TEMP:-/tmp}/openssl-dl.XXXXXX")"
+            OSSL_ARCHIVE="openssl-${OPENSSL_VERSION}.tar.gz"
+            gh release download "openssl-${OPENSSL_VERSION}" --repo openssl/openssl --pattern "${OSSL_ARCHIVE}" --dir "$TMP_O"
+            printf '%s  %s\n' "${OPENSSL_SHA256}" "$TMP_O/${OSSL_ARCHIVE}" | sha256sum -c -
+            mkdir -p "$TMP_O/src" "$OSSL_DIR"
+            tar -xzf "$TMP_O/${OSSL_ARCHIVE}" --strip-components=1 -C "$TMP_O/src"
+            (cd "$TMP_O/src" && ./Configure linux-aarch64 --prefix="$OSSL_DIR" --libdir=lib --openssldir="$OSSL_DIR/ssl" shared no-tests && make -j"$(nproc)" && make install_sw)
+            rm -rf "$TMP_O"
+          fi
+          echo "$ZIG_DIR" >> "$GITHUB_PATH"
+          echo "ZIG_CRYPTO_PREFIX=$OSSL_DIR" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$OSSL_DIR/lib" >> "$GITHUB_ENV"
+          "$ZIG_DIR/zig" version
+          LD_LIBRARY_PATH="$OSSL_DIR/lib" "$OSSL_DIR/bin/openssl" version
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            client-core/rust/target-cabi
+            client-core/zig/libdagger-zig/.zig-cache
+            ~/.cache/zig
+          key: cabi-matrix-linux-arm64-${{ hashFiles('client-core/rust/Cargo.lock', 'ci/ckx-verify/Cargo.lock', 'client-core/zig/libdagger-zig/build.zig.zon') }}
+          restore-keys: |
+            cabi-matrix-linux-arm64-
+      - name: Cache pinned sbom-tools 0.5.0 binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/sbom-tools
+          key: sbom-tools-0.5.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Ensure pinned sbom-tools 0.5.0 is installed
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/sbom-tools" ] || ! "$HOME/.cargo/bin/sbom-tools" --version | grep -q "0.5.0"; then
+            cargo install --locked sbom-tools --version 0.5.0
+          fi
+          sbom-tools --version | grep -q "0.5.0"
+      - name: Build, SONAME-link, package, and verify Linux arm64 C ABI bundle
+        run: |
+          set -eu
+          (cd client-core/rust && cargo build --locked -p libdagger-ffi --target-dir target-cabi)
+          (cd client-core/zig/libdagger-zig && zig build -Dcrypto-prefix="$ZIG_CRYPTO_PREFIX")
+          mkdir -p artifacts/soname/rust artifacts/soname/zig
+          sh client-core/conformance/link-linux-soname.sh \
+            --archive client-core/rust/target-cabi/debug/liblibdagger_ffi.a \
+            --map specs/abi/libdagger.map \
+            --out artifacts/soname/rust/libdagger.so.1 \
+            --extra-ldflags "-lpthread -lm -ldl -lgcc_s"
+          sh client-core/conformance/link-linux-soname.sh \
+            --archive client-core/zig/libdagger-zig/zig-out/lib/libdagger_zig.a \
+            --map specs/abi/libdagger.map \
+            --out artifacts/soname/zig/libdagger.so.1 \
+            --extra-ldflags "-L${ZIG_CRYPTO_PREFIX}/lib -Wl,-rpath,${ZIG_CRYPTO_PREFIX}/lib -lssl -lcrypto -lpthread -lm -ldl"
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- cabi-bundle \
+            --platform linux-arm64 \
+            --rust-dir client-core/rust/target-cabi/debug \
+            --rust-soname artifacts/soname/rust/libdagger.so.1 \
+            --zig-dir client-core/zig/libdagger-zig/zig-out/lib \
+            --zig-soname artifacts/soname/zig/libdagger.so.1 \
+            --out artifacts/cabi-linux-arm64 \
+            --require-clean-tree
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- cabi-bundle \
+            --platform linux-arm64 \
+            --verify artifacts/cabi-linux-arm64 \
+            --require-clean-tree
+          (cd artifacts/cabi-linux-arm64 && sha384sum -c SHA384SUMS)
+      - name: Package SDKs and run fresh-consumer verification outside repo (Linux arm64)
+        env:
+          RUNNER_TEMP_BASE: ${{ runner.temp }}
+        run: |
+          set -eu
+          VER="$(tr -d '[:space:]' < RELEASE_VERSION)"
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sdk-package --out artifacts/sdk-packages --require-clean-tree
+          cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sdk-package --verify artifacts/sdk-packages --require-clean-tree
+          TMP="$(mktemp -d "$RUNNER_TEMP_BASE/ckx-fresh-linux-arm64.XXXXXX")"
+          trap 'rm -rf "$TMP"' EXIT
+          mkdir -p "$TMP/sdks" "$TMP/specs/conformance"
+          tar -xzf "artifacts/cabi-linux-arm64/ckodex-cabi-linux-arm64-${VER}.tar.gz" -C "$TMP"
+          for sdk in rust zig go-purego csharp python-cffi; do
+            tar -xzf "artifacts/sdk-packages/ckodex-dagger-sdk-${sdk}-${VER}.tar.gz" -C "$TMP/sdks"
+          done
+          cp -r "$TMP/sdks/zig/fixtures" "$TMP/specs/conformance/airgap-fixtures"
+          cp -r "$TMP/cabi-linux-arm64/abi" "$TMP/specs/abi"
+          cp specs/conformance/cabi-harness/harness.c "$TMP/harness.c"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -I"$TMP/cabi-linux-arm64/abi" \
+            -o "$TMP/harness-rust-so" "$TMP/harness.c" \
+            -L"$TMP/cabi-linux-arm64/rust" -Wl,-rpath,"$TMP/cabi-linux-arm64/rust" -l:libdagger.so.1 -lpthread
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -I"$TMP/cabi-linux-arm64/abi" \
+            -o "$TMP/harness-zig-so" "$TMP/harness.c" \
+            -L"$TMP/cabi-linux-arm64/zig" -Wl,-rpath,"$TMP/cabi-linux-arm64/zig" -l:libdagger.so.1 -lpthread
+          (cd "$TMP/specs/conformance" && mkdir -p cabi-harness && cd cabi-harness && "$TMP/harness-rust-so" && "$TMP/harness-zig-so")
+          (cd "$TMP/sdks/rust/dagger-client" && cargo test --locked --lib --target-dir "$TMP/t-rust")
+          (cd "$TMP/sdks/zig" && zig build test -Dcrypto-prefix="$ZIG_CRYPTO_PREFIX")
+          (cd "$TMP/sdks/go-purego" && CKX_RUST_LIB="$TMP/cabi-linux-arm64/rust/libdagger.so.1" CKX_ZIG_LIB="$TMP/cabi-linux-arm64/zig/libdagger.so.1" go test ./...)
+          cp -r sdks/csharp/tests "$TMP/sdks/csharp/tests"
+          dotnet run --project "$TMP/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c Release -- \
+            --rust-lib "$TMP/cabi-linux-arm64/rust/libdagger.so.1" \
+            --zig-lib "$TMP/cabi-linux-arm64/zig/libdagger.so.1"
+          python3 "$TMP/sdks/python-cffi/test_universal_cabi.py" \
+            --rust-lib "$TMP/cabi-linux-arm64/rust/libdagger.so.1" \
+            --zig-lib "$TMP/cabi-linux-arm64/zig/libdagger.so.1"
+      - name: Upload Linux arm64 C ABI bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cabi-bundle-linux-arm64
+          path: artifacts/cabi-linux-arm64
 
   cabi-darwin-arm64:
     name: Multi-Platform C ABI & Fresh-Consumer (macOS arm64)
@@ -250,7 +415,7 @@ jobs:
             -L"$TMP/cabi-darwin-arm64/zig" -Wl,-rpath,"$TMP/cabi-darwin-arm64/zig" -ldagger_zig -lpthread
           (cd "$TMP/specs/conformance" && mkdir -p cabi-harness && cd cabi-harness && "$TMP/harness-rust-dylib" && "$TMP/harness-zig-dylib")
           (cd "$TMP/sdks/rust/dagger-client" && cargo test --locked --lib --target-dir "$TMP/t-rust")
-          (cd "$TMP/sdks/zig" && zig build test)
+          (cd "$TMP/sdks/zig" && zig build test -Dcrypto-prefix="$ZIG_CRYPTO_PREFIX")
           (cd "$TMP/sdks/go-purego" && CKX_RUST_LIB="$TMP/cabi-darwin-arm64/rust/liblibdagger_ffi.dylib" CKX_ZIG_LIB="$TMP/cabi-darwin-arm64/zig/libdagger_zig.dylib" go test ./...)
           (cd "$TMP/sdks/swift" && CKX_RUST_LIB="$TMP/cabi-darwin-arm64/rust/liblibdagger_ffi.dylib" CKX_ZIG_LIB="$TMP/cabi-darwin-arm64/zig/libdagger_zig.dylib" swift test)
           python3 "$TMP/sdks/python-cffi/test_universal_cabi.py" \

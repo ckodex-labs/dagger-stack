@@ -4,6 +4,7 @@
 //! offline SLSA L3 verification, secret scrubbing, and wire transport run inside
 //! `libdagger-ffi`.
 
+pub mod cache;
 pub mod resilience;
 pub mod schema;
 pub mod scope;

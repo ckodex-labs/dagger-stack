@@ -1,6 +1,7 @@
 {
   "schema": "ckodex.compliance.zig-openssl-fips-qualification.v1",
   "recorded_at_utc": "2026-12-31T00:17:14Z",
+  "rechecked_at_utc": "2027-01-01T18:39:24Z",
   "poam_id": "POAM-2026-03",
   "status": "PARTIAL_LIVE_LINUX_VERIFIED_IMAGE_ROLLOUT_OPEN",
   "platform": {
@@ -38,6 +39,14 @@
       "total": 38,
       "duration": "49s"
     },
+    "libdagger_zig_recheck_2027_01_01": {
+      "command": "zig build test --summary all && zig build -Dfips=true",
+      "zig_version": "0.16.0",
+      "passed": 38,
+      "total": 38,
+      "fips_build": "pass",
+      "duration": "1s"
+    },
     "dagger_lb_zig_fips_self_check_positive": {
       "command": "zig build -Dfips=true && ./zig-out/bin/dagger-lb-zig --self-check",
       "exit_code": 0,
@@ -47,7 +56,22 @@
       "command": "OPENSSL_CONF=/dev/null ./zig-out/bin/dagger-lb-zig --self-check",
       "exit_code": 1,
       "output": "error: FipsPostFailed"
+    },
+    "dagger_lb_zig_recheck_2027_01_01_fail_closed": {
+      "command": "zig build -Dfips=true && ./zig-out/bin/dagger-lb-zig --self-check",
+      "host_openssl": "4.1.1 (default provider only; no fips.so)",
+      "default_env_exit_code": 1,
+      "default_env_output": "error: FipsPostFailed",
+      "no_conf_env_exit_code": 1,
+      "no_conf_env_output": "error: FipsPostFailed"
     }
   },
-  "remaining_open_gap": "POAM-2026-03 remains open until the production enclave container image built from deploy/Dockerfile.ckx-zig-fips is promoted into the operator registry and CMVP #5586 OE applicability is confirmed."
+  "dagger_v1_0_1_container_build_recheck": {
+    "checked_at_utc": "2027-01-01T18:39:24Z",
+    "dagger_cli_version": "v1.0.1 (ac669653)",
+    "dagger_engine_reachable": true,
+    "status": "BLOCKED",
+    "blocker": "third_party/openssl-fips/openssl-3.5.9.tar.gz is not present in the repository or cached on the Linux qualification host, and the host ships OpenSSL 4.1.1 (default provider only, no fips.so/fipsmodule.cnf). No Kaniko or raw docker build was executed."
+  },
+  "remaining_open_gap": "POAM-2026-03 remains open until the mirrored OpenSSL 3.5.9 source tarball is supplied for a Dagger v1.0.1 container build of deploy/Dockerfile.ckx-zig-fips, the resulting image is promoted into the operator registry, and CMVP #5586 OE applicability is confirmed."
 }
