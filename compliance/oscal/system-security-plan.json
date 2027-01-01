@@ -4,7 +4,7 @@
     "metadata": {
       "title": "dagger-stack System Security Plan",
       "last-modified": "2027-01-01T21:02:32Z",
-      "version": "1.0.1-rc.5",
+      "version": "1.0.1-rc.6",
       "oscal-version": "1.2.3",
       "roles": [
         {
@@ -99,7 +99,7 @@
           "uuid": "ccc0f903-e7fe-5b6f-a699-fe114e3b9d04",
           "type": "software",
           "title": "dagger-stack",
-          "description": "Repository dagger-stack v1.0.1-rc.5.",
+          "description": "Repository dagger-stack v1.0.1-rc.6.",
           "status": {
             "state": "operational"
           }

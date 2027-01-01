@@ -6,7 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <PackageId>Ckodex.Dagger</PackageId>
-    <Version>1.0.1-rc.5</Version>
+    <Version>1.0.1-rc.6</Version>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/ckodex-labs/dagger-stack</RepositoryUrl>
     <Description>Zero-NuGet pure-BCL C# binding for the CKODEX libdagger C11 ABI (CNSA 2.0 / FIPS 140-3).</Description>

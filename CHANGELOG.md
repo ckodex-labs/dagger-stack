@@ -3,6 +3,21 @@
 All notable changes to `ckodex-dagger-platform` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1-rc.6] - 2027-01-01
+
+Release candidate enabling 1-command installs across all 8 SDKs at one tag (`Rust`, `Python`, `C#`, `WASM`, `Go`, `Swift 6`, `Blood`, `Zig`) with live feed, loader, and packaging fixes.
+
+### Added
+
+- **Root `Package.swift` for SwiftPM 1-line GitHub installs.** Exposes `DaggerClient` directly from `https://github.com/ckodex-labs/dagger-stack.git` (`exact: "1.0.1-rc.6"`), reusing `sdks/swift/Sources/{CDaggerABI,DaggerClient}` without code duplication. Added `/Package.swift` to `CODEOWNERS`.
+- **Blood default per-user native library lookup.** Updated `Library.open_env()` in `sdks/blood/src/client.blood` to check `DAGGER_LIB_PATH` first, then fall back to `~/.local/lib/ckodex-dagger/<platform>/` with zero additional capabilities (`caps: [.Clock, .Env]`).
+- **Landing page & shared native runtime docs.** Updated `feed_builder.rs::render_landing_html()` and `docs/sdks/USING-THE-SDKS.md` so all 8 SDKs show real 1-command install commands alongside a verified SHA-384 shared runtime install snippet for Go, Swift, and Blood.
+
+### Fixed
+
+- **Zig standalone tarball `.paths`.** Updated `ci/ckx-verify/src/sdk_assurance.rs` to include `"vendor"`, `"fixtures"`, and `"abi"` in staged `zig/build.zig.zon` `.paths` so `zig fetch --save` retains `vendor/libdagger-zig` and builds cleanly outside the repo.
+- **SDK feed & docs alignment.** Included PR #15 and PR #16 fixes (`ckodex-release@ckodex.io` signer principal, Cargo sparse-registry dependency polarity, npm `@ckodex/dagger-wasm` packument path, NuGet `runtimes` path and TFM selection, Linux `libdagger.so.1` loader resolution) and fixed Python `profile=` and Swift `CacheKeyBuilder` README snippets.
+
 ## [1.0.1-rc.5] - 2027-01-01
 
 Release candidate delivering a zero-auth multi-ecosystem SDK feed on GitHub Pages, bundled native loaders for 1-command installs, 8-SDK Dagger `v1.0.1` parity and cache helpers, `linux-arm64` C11 ABI bundles, and external consumer documentation (PR #13 and PR #14).

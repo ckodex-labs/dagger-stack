@@ -5,13 +5,13 @@
 - **Async Integration:** Uses `dagger_eval_submit`, `dagger_client_poll_fd()`, and `dagger_client_drain_events()` rather than C-to-Go reverse callbacks.
 - **Safety:** Automated CI tests verify struct layout alignment against `specs/abi/dagger.h` and `TestWithoutCancelLintRule`.
 
-## Install (`1.0.1-rc.5`)
+## Install (`1.0.1-rc.6`)
 
 ```sh
-go get github.com/ckodex-labs/dagger-stack/sdks/go-purego@v1.0.1-rc.5
+go get github.com/ckodex-labs/dagger-stack/sdks/go-purego@v1.0.1-rc.6
 ```
 
-Use `OpenDefault()` to locate the installed native library automatically, or set `DAGGER_LIB_PATH` to point to a specific `ckodex-cabi-<platform>-1.0.1-rc.5` shared library.
+Use `OpenDefault()` to locate the installed native library automatically, or set `DAGGER_LIB_PATH` to point to a specific `ckodex-cabi-<platform>-1.0.1-rc.6` shared library.
 
 ## Key Modules
 

@@ -660,6 +660,12 @@ pub fn package_sdks_with_options(
                     "vendor/libdagger-zig",
                     &rel,
                 )?;
+                let txt = replace_required(
+                    &txt,
+                    "\"src\",\n    },",
+                    "\"src\",\n        \"vendor\",\n        \"fixtures\",\n        \"abi\",\n    },",
+                    &rel,
+                )?;
                 let rewritten = stage_dir.join("build.zig.zon");
                 fs::write(&rewritten, txt)
                     .map_err(|e| format!("write '{}': {e}", rewritten.display()))?;
@@ -1139,6 +1145,26 @@ mod tests {
         verify_package(&out_dir).unwrap();
 
         let version = read_release_version(&root).unwrap();
+        let zig_archive_path = out_dir.join(format!("ckodex-dagger-sdk-zig-{version}.tar.gz"));
+        let zig_unpack = crate::unique_temp_dir("ckx-zig-pkg-check");
+        fs::create_dir_all(&zig_unpack).unwrap();
+        let tar_st = std::process::Command::new("tar")
+            .args([
+                "-xzf",
+                zig_archive_path.to_str().unwrap(),
+                "-C",
+                zig_unpack.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(tar_st.success());
+        let zig_zon = fs::read_to_string(zig_unpack.join("zig/build.zig.zon")).unwrap();
+        assert!(zig_zon.contains("\"vendor\""));
+        assert!(zig_zon.contains("\"fixtures\""));
+        assert!(zig_zon.contains("\"abi\""));
+        assert!(zig_unpack.join("zig/vendor/libdagger-zig/build.zig").is_file());
+        let _ = fs::remove_dir_all(&zig_unpack);
+
         let archive_path = out_dir.join(format!("ckodex-dagger-sdk-rust-{version}.tar.gz"));
         let orig_archive = fs::read(&archive_path).unwrap();
         let mut tampered_archive = orig_archive.clone();

@@ -185,7 +185,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "ckodex-gate"
-version = "1.0.1-rc.5"
+version = "1.0.1-rc.6"
 dependencies = [
  "hex",
  "libdagger-adapters",
@@ -262,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "dagger-lb-rs"
-version = "1.0.1-rc.5"
+version = "1.0.1-rc.6"
 dependencies = [
  "ckodex-gate",
  "hex",
@@ -455,7 +455,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libdagger-adapters"
-version = "1.0.1-rc.5"
+version = "1.0.1-rc.6"
 dependencies = [
  "aws-lc-rs",
  "hex",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "libdagger-domain"
-version = "1.0.1-rc.5"
+version = "1.0.1-rc.6"
 
 [[package]]
 name = "libloading"

@@ -4,15 +4,15 @@
 - **Purpose:** Optional thin user SDK proving universal `libdagger.so.1` C ABI consumption (including `asyncio` loop integration via `dagger_client_poll_fd()` and zero-copy `dagger_bytes_t` disposal via `dagger_bytes_free()`). Core platform and governance (`ci/ckx-verify`) remain strictly zero-Python.
 - **Resilience & Memory Safety:** `_ManagedHandle` with `weakref.finalize`, `threading.Lock`, strong library retention, idempotent `close()`, `bytearray` secret scrubbing in `finally`, interior-NUL validation, `RetryPolicy` (`DAGGER_ERR_IO=12` only), `CircuitBreaker`, and `execute_graphql_resilient`.
 
-## Install (`1.0.1rc5`)
+## Install (`1.0.1rc6`)
 
 Wheels bundle the native `libdagger` shared library so `open_bundled()` works zero-config:
 
 ```sh
-pip install --extra-index-url https://ckodex-labs.github.io/dagger-stack/pypi/simple/ ckodex-dagger==1.0.1rc5
+pip install --extra-index-url https://ckodex-labs.github.io/dagger-stack/pypi/simple/ ckodex-dagger==1.0.1rc6
 ```
 
-Note the PEP 440 version string: `1.0.1rc5` (matches Git tag `v1.0.1-rc.5`).
+Note the PEP 440 version string: `1.0.1rc6` (matches Git tag `v1.0.1-rc.6`).
 
 ## Key Features (`libdagger_client.py`)
 
@@ -29,7 +29,7 @@ Note the PEP 440 version string: `1.0.1rc5` (matches Git tag `v1.0.1-rc.5`).
 from libdagger_client import DAGGER_CRYPTO_CNSA2_STRICT, open_bundled
 
 lib = open_bundled()
-lib.init(crypto_profile=DAGGER_CRYPTO_CNSA2_STRICT)
+lib.init(profile=DAGGER_CRYPTO_CNSA2_STRICT, require_fips_post=False)
 ```
 
 ## Test

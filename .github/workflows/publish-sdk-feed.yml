@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag to package into the SDK feed (e.g. v1.0.1-rc.5)"
+        description: "Release tag to package into the SDK feed (e.g. v1.0.1-rc.6)"
         required: true
         type: string
   release:

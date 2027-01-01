@@ -1,6 +1,6 @@
 # ckodex-dagger-platform
 
-> **Maturity Status:** `v1.0.1-rc.5`, **Pre-GA Release Candidate** (not yet GA-authorized).
+> **Maturity Status:** `v1.0.1-rc.6`, **Pre-GA Release Candidate** (not yet GA-authorized).
 > Production Rust baseline is pinned to **`1.100.1`** (`rust-toolchain.toml`), Go to **`1.27`**, and upstream Dagger to official **`v1.0.1`** (`161` types / `1058` fields).
 
 Trust-zone partitioned monorepo for air-gapped, high-compliance Dagger `v1.0.1` execution (`libdagger` C ABI in Rust & Zig, self-contained `ckx-oci-contract` + `ckx-zygote`, L7 session-affine `dagger-lb-rs` / `dagger-lb-zig`, and Kata/Cloud Hypervisor GitOps).
@@ -36,7 +36,7 @@ flowchart LR
 | **Z1** | `runtime/rust/` | Standalone `ckx-oci-contract` + `ckx-zygote` UDS hardening compiler & FSM | `Z0` |
 | **Z2** | `client-core/` | `libdagger-domain`, `libdagger-adapters` (FIPS, SPIFFE, OIDC, `ML-DSA-87`), `libdagger-ffi`, `libdagger-zig`, `dagger-cabi-gen` | `Z0` |
 | **Z3** | `sdks/`, `services/` | 8 polyglot SDKs + `dagger-lb-{rs,zig}`, `ckodex-gate`, `cas-proxy`, `agent-sandbox`, `ckx-dagger` | `Z0`, `Z2` |
-| **Z4** | `ci/`, `deploy/`, `compliance/`, `docs/` | `ckx-verify` (`SC-01..SC-13`), Rust SDK-only CI (`ci/ssdlc-pipeline`, `ADR-0013`), containers (`1.0.1-rc.5`), OSCAL `1.2.3`, ADRs | `Z0`–`Z3` |
+| **Z4** | `ci/`, `deploy/`, `compliance/`, `docs/` | `ckx-verify` (`SC-01..SC-13`), Rust SDK-only CI (`ci/ssdlc-pipeline`, `ADR-0013`), containers (`1.0.1-rc.6`), OSCAL `1.2.3`, ADRs | `Z0`–`Z3` |
 
 ## Cryptographic Posture (CNSA 2.0 + FIPS 140-3)
 

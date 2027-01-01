@@ -4,7 +4,7 @@
     "metadata": {
       "title": "CKODEX Dagger Stack FedRAMP High + CNSA 2.0 + SLSA L3 Profile",
       "last-modified": "2026-12-31T06:41:29Z",
-      "version": "1.0.1-rc.5",
+      "version": "1.0.1-rc.6",
       "oscal-version": "1.2.3"
     },
     "imports": [
