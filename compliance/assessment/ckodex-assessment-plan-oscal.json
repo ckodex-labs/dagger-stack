@@ -4,7 +4,7 @@
     "metadata": {
       "title": "ckodex-dagger-platform Security Assessment Plan (FedRAMP High / CNSA 2.0 / SLSA L3)",
       "last-modified": "2026-12-31T06:41:29Z",
-      "version": "1.0.1-rc.4",
+      "version": "1.0.1-rc.5",
       "oscal-version": "1.2.3"
     },
     "import-ssp": {

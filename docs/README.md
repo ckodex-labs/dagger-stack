@@ -1,6 +1,6 @@
 # Documentation Index (`ckodex-dagger-platform`)
 
-Central Diátaxis navigation index for tutorials, operator how-to guides, reference specifications/security matrices, and architectural explanations (`v1.0.1-rc.4`, Dagger `v1.0.1`, Rust `1.100.1`, Go `1.27`).
+Central Diátaxis navigation index for tutorials, operator how-to guides, reference specifications/security matrices, and architectural explanations (`v1.0.1-rc.5`, Dagger `v1.0.1`, Rust `1.100.1`, Go `1.27`).
 
 ---
 
@@ -37,6 +37,7 @@ Authoritative matrices, status tables, security controls, compliance mappings, a
 | Document | Scope |
 | :--- | :--- |
 | [sdks/README.md](sdks/README.md) | 8-SDK matrix, `LIBDAGGER_1.2` status table (`0..17`), copy-paste quickstarts |
+| [sdks/USING-THE-SDKS.md](sdks/USING-THE-SDKS.md) | 1-command multi-ecosystem SDK feed install guide (`PyPI PEP 503`, `NuGet v3`, `Cargo sparse`, `npm/WASM`, `Go`, `Zig`), bundled loaders, cache helpers, and live sessions |
 | [sdks/RESILIENCE-AND-MEMORY-SAFETY.md](sdks/RESILIENCE-AND-MEMORY-SAFETY.md) | `RetryPolicy` (`DAGGER_ERR_IO=12` only), `CircuitBreaker`, FFI/WASM memory-safety matrix |
 | [sdks/BENCHMARKS.md](sdks/BENCHMARKS.md) | `WARMUP=100` / `SAMPLES=1000` methodology and measured ARM64 Darwin Workstation results |
 

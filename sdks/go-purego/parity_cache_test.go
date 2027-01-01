@@ -1,6 +1,8 @@
 package gopurego
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -240,5 +242,32 @@ func TestParityCacheQueryBuilders(t *testing.T) {
 	}
 	if _, err := BuildMountedCacheFragment(spec, "bad\x00id"); err == nil {
 		t.Fatalf("expected error for NUL in cacheID")
+	}
+}
+
+func TestResolveDefaultLibraryPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	fakeLib := filepath.Join(tmpDir, "liblibdagger_ffi.dylib")
+	if err := os.WriteFile(fakeLib, []byte{}, 0o600); err != nil {
+		t.Fatalf("write fake lib: %v", err)
+	}
+	t.Setenv("DAGGER_LIB_PATH", fakeLib)
+	t.Setenv("HOME", tmpDir)
+
+	got, err := ResolveDefaultLibraryPath()
+	if err != nil {
+		t.Fatalf("expected DAGGER_LIB_PATH resolution to succeed: %v", err)
+	}
+	if got != fakeLib {
+		t.Fatalf("ResolveDefaultLibraryPath() = %q, want %q", got, fakeLib)
+	}
+
+	t.Setenv("DAGGER_LIB_PATH", "")
+	_, err = ResolveDefaultLibraryPath()
+	if err == nil {
+		t.Fatalf("expected ResolveDefaultLibraryPath to fail closed when library is missing")
+	}
+	if !strings.Contains(err.Error(), "https://ckodex-labs.github.io/dagger-stack/") {
+		t.Fatalf("expected feed URL hint in error, got: %v", err)
 	}
 }

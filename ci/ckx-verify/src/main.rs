@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ckx_verify::{
-    cabi_bundle, cnsa2_audit, default_repo_root, dmz_stage, evidence_bundle, fips_audit, formal,
-    json_check, manifests, module_catalog, module_package, oscal, publish_audit, sanity_gates,
-    sbom_audit, schema, sdk_assurance, signing, slsa, zero_debt,
+    cabi_bundle, cnsa2_audit, default_repo_root, dmz_stage, evidence_bundle, feed_builder,
+    fips_audit, formal, json_check, manifests, module_catalog, module_package, oscal,
+    publish_audit, sanity_gates, sbom_audit, schema, sdk_assurance, signing, slsa, zero_debt,
 };
 use serde_json::Value;
 
@@ -121,7 +121,7 @@ fn parse_verify_options(p: &ParsedArgs) -> signing::VerifyOptions {
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else {
-        return Err("usage: ckx-verify <zero-debt|sanity-gates|audit-cnsa2|fips-audit|slsa-verify|sbom-audit|oscal-check|publish-audit|evidence-bundle|schema-diff|schema-diff-test|sdk-coverage|sdk-audit|sdk-package|cabi-bundle|module-package|parity-sync|formal|negative-tamper|validate-manifests|dmz-stage|catalog|json-check> [args]".to_string());
+        return Err("usage: ckx-verify <zero-debt|sanity-gates|audit-cnsa2|fips-audit|slsa-verify|sbom-audit|oscal-check|publish-audit|evidence-bundle|feed-build|schema-diff|schema-diff-test|sdk-coverage|sdk-audit|sdk-package|cabi-bundle|module-package|parity-sync|formal|negative-tamper|validate-manifests|dmz-stage|catalog|json-check> [args]".to_string());
     };
     let rest = &args[1..];
 
@@ -220,6 +220,55 @@ fn run() -> Result<(), String> {
                 evidence_bundle::verify_bundle_with_options(&PathBuf::from(ver_d), &opts)
             } else {
                 Err("evidence-bundle requires --out <dir> or --verify <dir>".to_string())
+            }
+        }
+        "feed-build" => {
+            let p = ParsedArgs::parse(
+                rest,
+                &["--require-clean-tree"],
+                &[
+                    "--repo-root",
+                    "--base-url",
+                    "--release-tag",
+                    "--version",
+                    "--out",
+                    "--verify",
+                    "--cabi-unpacked-dir",
+                    "--sdk-dir",
+                    "--cabi-dir",
+                    "--nupkg",
+                    "--wasm-file",
+                    "--sign-pub-key",
+                    "--sign-transparency-vault",
+                    "--sign-transparency-keychain",
+                    "--sign-transparency-seed-file",
+                    "--trusted-pub-key",
+                ],
+            )?;
+            if let Some(ver_d) = p.val("--verify") {
+                let opts = parse_verify_options(&p);
+                feed_builder::verify_sdk_feed(&PathBuf::from(ver_d), &opts)
+            } else {
+                let Some(base_url) = p.val("--base-url") else {
+                    return Err("feed-build requires --base-url <url>".to_string());
+                };
+                let Some(out_d) = p.val("--out") else {
+                    return Err("feed-build requires --out <dir>".to_string());
+                };
+                let signing_opts = parse_signing_options(&p)?;
+                let opts = feed_builder::FeedBuildOptions {
+                    base_url: base_url.to_string(),
+                    release_tag: p.val("--release-tag").unwrap_or("dev").to_string(),
+                    version: p.val("--version").map(str::to_string),
+                    out_dir: PathBuf::from(out_d),
+                    cabi_unpacked_dir: p.val("--cabi-unpacked-dir").map(PathBuf::from),
+                    sdk_dir: p.val("--sdk-dir").map(PathBuf::from),
+                    cabi_dir: p.val("--cabi-dir").map(PathBuf::from),
+                    nupkg: p.val("--nupkg").map(PathBuf::from),
+                    wasm_file: p.val("--wasm-file").map(PathBuf::from),
+                    signing: signing_opts,
+                };
+                feed_builder::build_sdk_feed(&p.repo_root(), &opts)
             }
         }
         "json-check" => {

@@ -3,8 +3,8 @@
     "uuid": "5ddc2f30-d6fe-503c-9a0e-3d4f853b76f5",
     "metadata": {
       "title": "dagger-stack System Security Plan",
-      "last-modified": "2027-01-01T19:10:32Z",
-      "version": "1.0.1-rc.4",
+      "last-modified": "2027-01-01T21:02:32Z",
+      "version": "1.0.1-rc.5",
       "oscal-version": "1.2.3",
       "roles": [
         {
@@ -99,7 +99,7 @@
           "uuid": "ccc0f903-e7fe-5b6f-a699-fe114e3b9d04",
           "type": "software",
           "title": "dagger-stack",
-          "description": "Repository dagger-stack v1.0.1-rc.4.",
+          "description": "Repository dagger-stack v1.0.1-rc.5.",
           "status": {
             "state": "operational"
           }
@@ -210,11 +210,11 @@
             },
             {
               "name": "component-count",
-              "value": "171"
+              "value": "174"
             },
             {
               "name": "quality-score",
-              "value": "93.19"
+              "value": "92.58"
             },
             {
               "name": "quality-grade",
@@ -228,11 +228,11 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "c2f0ad62ab53952cf156433f06afbf04d48386c6fe6280705cef37bd38f61c7ee7787972f49d762dd75c8034e072b8f7"
+                  "value": "a13a1c98e9de9a39516812ec6c2ef5fbacd01ac56562c18e650455c28fd4cddc18039355a4cf5b8e94c533cd295559ab"
                 },
                 {
                   "algorithm": "SHA-256",
-                  "value": "f89dfe64700de13fb6ffb2e787b7e2e350f6f05ec5813c7ba96ff40ecb7f2489"
+                  "value": "451f7c1ee5e54c80c9e24f0013caccca4498b143351a2f77e5c7454ac91cfee0"
                 }
               ]
             }

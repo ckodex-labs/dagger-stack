@@ -191,3 +191,21 @@ test "cache keys, validation, and presets reject unsafe segments and traversal" 
     assert err_item.message == "exec failed"
     assert err_item.locations[0u64].line == 2u64
 }
+
+test "Library.open_env fails closed when DAGGER_LIB_PATH is unset" {
+    provide { Sys, std.sys.SystemEnv } {
+        let env_val = std.sys.Env.var("DAGGER_LIB_PATH") ?? ""
+        assert env_val.trim().is_empty()
+        let err_msg = try {
+            let lib = Library.open_env()?
+            lib.close()
+            ""
+        } catch {
+            DaggerError { code, message, .. } => {
+                assert code == STATUS_INVALID_ARG
+                message
+            }
+        }
+        assert err_msg.contains("https://ckodex-labs.github.io/dagger-stack/")
+    }
+}

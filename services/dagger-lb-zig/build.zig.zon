@@ -1,6 +1,6 @@
 .{
     .name = .dagger_lb_zig,
-    .version = "1.0.1-rc.4",
+    .version = "1.0.1-rc.5",
     .fingerprint = 0x2424bcac1f96d36c,
     .minimum_zig_version = "0.16.0",
     .dependencies = .{},

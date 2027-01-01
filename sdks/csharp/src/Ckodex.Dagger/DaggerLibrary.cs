@@ -1,6 +1,8 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -18,6 +20,60 @@ namespace Ckodex.Dagger
 
         public static DaggerLibrary LoadDefault(DaggerBackendKind backend, string repoRoot) =>
             new(NativeFunctionTable.DefaultLibraryPath(backend, repoRoot));
+
+        private const string FeedUrl = "https://ckodex-labs.github.io/dagger-stack/";
+
+        public static string ResolveBundledLibraryPath(DaggerBackendKind backend = DaggerBackendKind.RustFfi)
+        {
+            string arch = RuntimeInformation.ProcessArchitecture switch
+            {
+                Architecture.Arm64 => "arm64",
+                Architecture.X64 => "x64",
+                var other => other.ToString().ToLowerInvariant(),
+            };
+            (string ridPrefix, string rustName, string zigName) = OperatingSystem.IsMacOS()
+                ? ("osx", "liblibdagger_ffi.dylib", "libdagger_zig.dylib")
+                : OperatingSystem.IsWindows()
+                    ? ("win", "libdagger_ffi.dll", "dagger_zig.dll")
+                    : ("linux", "liblibdagger_ffi.so", "libdagger_zig.so");
+            string platformDir = OperatingSystem.IsMacOS()
+                ? $"darwin-{arch}"
+                : OperatingSystem.IsWindows()
+                    ? $"win-{arch}"
+                    : $"linux-{arch}";
+            string rid = $"{ridPrefix}-{arch}";
+            string libName = backend == DaggerBackendKind.RustFfi ? rustName : zigName;
+
+            var candidates = new List<string>
+            {
+                Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", libName),
+            };
+            string? envOverride = Environment.GetEnvironmentVariable("DAGGER_LIB_PATH");
+            if (!string.IsNullOrWhiteSpace(envOverride))
+            {
+                candidates.Add(envOverride.Trim());
+            }
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrEmpty(home))
+            {
+                candidates.Add(Path.Combine(home, ".local", "lib", "ckodex-dagger", platformDir, libName));
+            }
+
+            foreach (string candidate in candidates)
+            {
+                if (System.IO.File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            throw new FileNotFoundException(
+                $"Native libdagger library ({libName}) not found; searched: {string.Join(", ", candidates)}. " +
+                $"Install a signed native bundle from {FeedUrl} or set DAGGER_LIB_PATH.");
+        }
+
+        public static DaggerLibrary OpenBundled(DaggerBackendKind backend = DaggerBackendKind.RustFfi) =>
+            new(ResolveBundledLibraryPath(backend));
 
         private void EnsureNotDisposed()
         {

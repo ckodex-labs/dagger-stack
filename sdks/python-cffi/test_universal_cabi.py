@@ -801,7 +801,44 @@ def run_pure_unit_tests() -> None:
         assert isinstance(spec.sharing, ld.CacheSharingMode)
 
     assert hasattr(ld.DaggerClient, "eval_submit")
-    print("PASS: Python pure unit tests (GraphQL errors, session URI, SessionConfig, cache presets)")
+    assert callable(ld.open_bundled)
+
+    # find_bundled_library: positive via DAGGER_LIB_PATH + negative fail-closed
+    import os
+
+    old_lib = os.environ.get("DAGGER_LIB_PATH")
+    old_home = os.environ.get("HOME")
+    try:
+        with tempfile.TemporaryDirectory(prefix="ckx-py-bundle-") as tmp_dir:
+            fake_lib = Path(tmp_dir) / "liblibdagger_ffi.dylib"
+            fake_lib.write_bytes(b"")
+            os.environ["DAGGER_LIB_PATH"] = str(fake_lib)
+            os.environ["HOME"] = tmp_dir
+            assert ld.find_bundled_library("rust") == fake_lib
+
+            os.environ.pop("DAGGER_LIB_PATH", None)
+            try:
+                ld.find_bundled_library("rust")
+                raise AssertionError("find_bundled_library did not fail closed when missing")
+            except FileNotFoundError as exc:
+                assert "https://ckodex-labs.github.io/dagger-stack/" in str(exc)
+
+            try:
+                ld.find_bundled_library("unknown-backend")
+                raise AssertionError("find_bundled_library accepted unknown backend")
+            except ValueError:
+                pass
+    finally:
+        if old_lib is None:
+            os.environ.pop("DAGGER_LIB_PATH", None)
+        else:
+            os.environ["DAGGER_LIB_PATH"] = old_lib
+        if old_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = old_home
+
+    print("PASS: Python pure unit tests (GraphQL errors, session URI, SessionConfig, cache presets, bundled lib)")
 
 
 def main() -> int:

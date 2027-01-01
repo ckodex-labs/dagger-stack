@@ -13,6 +13,9 @@ import ctypes
 from dataclasses import dataclass
 from enum import Enum
 import json
+import os
+import platform
+import sys
 import threading
 import time
 from typing import Callable, Iterator
@@ -1485,3 +1488,71 @@ class LibDagger:
             return rcpt_bytes
         finally:
             self.lib.dagger_bytes_free(byref(rcpt))
+
+
+_FEED_URL = "https://ckodex-labs.github.io/dagger-stack/"
+
+
+def _detect_platform_dir() -> str:
+    machine = platform.machine().lower()
+    if machine in ("arm64", "aarch64"):
+        arch = "arm64"
+    elif machine in ("x86_64", "amd64", "x64"):
+        arch = "x64"
+    else:
+        arch = machine
+    if sys.platform == "darwin":
+        return f"darwin-{arch}"
+    if sys.platform == "win32":
+        return f"win-{arch}"
+    return f"linux-{arch}"
+
+
+def _native_lib_filename(backend: str) -> str:
+    normalized = backend.strip().lower()
+    if normalized in ("rust", "rust-ffi"):
+        if sys.platform == "darwin":
+            return "liblibdagger_ffi.dylib"
+        if sys.platform == "win32":
+            return "libdagger_ffi.dll"
+        return "liblibdagger_ffi.so"
+    if normalized in ("zig", "zig-cabi"):
+        if sys.platform == "darwin":
+            return "libdagger_zig.dylib"
+        if sys.platform == "win32":
+            return "dagger_zig.dll"
+        return "libdagger_zig.so"
+    raise ValueError(f"unsupported backend {backend!r}: expected 'rust' or 'zig'")
+
+
+def find_bundled_library(backend: str = "rust") -> Path:
+    """Resolve the native libdagger shared library path without ambient fallback.
+
+    Search order:
+    1. Package-local `_ckodex_native/<lib>`
+    2. `DAGGER_LIB_PATH` environment variable
+    3. `~/.local/lib/ckodex-dagger/<platform>/<lib>`
+    """
+    lib_name = _native_lib_filename(backend)
+    plat_dir = _detect_platform_dir()
+
+    candidates: list[Path] = [Path(__file__).resolve().parent / "_ckodex_native" / lib_name]
+    env_override = os.environ.get("DAGGER_LIB_PATH", "").strip()
+    if env_override:
+        candidates.append(Path(env_override))
+    candidates.append(Path.home() / ".local" / "lib" / "ckodex-dagger" / plat_dir / lib_name)
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+
+    searched = ", ".join(str(p) for p in candidates)
+    raise FileNotFoundError(
+        f"native libdagger library ({lib_name}) not found; searched: {searched}. "
+        f"Install a signed native bundle from {_FEED_URL} or set DAGGER_LIB_PATH."
+    )
+
+
+def open_bundled(backend: str = "rust") -> LibDagger:
+    """Load and return a `LibDagger` wrapper from `find_bundled_library(backend)`."""
+    return LibDagger(find_bundled_library(backend=backend))

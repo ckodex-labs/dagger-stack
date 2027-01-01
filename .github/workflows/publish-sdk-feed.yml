@@ -1,0 +1,162 @@
+name: Publish Multi-Ecosystem SDK Feed (GitHub Pages)
+
+permissions: {}
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to package into the SDK feed (e.g. v1.0.1-rc.5)"
+        required: true
+        type: string
+  release:
+    types: [published]
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-feed:
+    name: Build & Verify Static SDK Feed
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain (1.100.1) and verify .NET SDK
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.100.1
+          rustc --version | grep -q "1.100.1"
+          cargo --version
+          dotnet --version
+
+      - name: Download and verify release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_TAG:-}" ]; then
+            echo "RELEASE_TAG is required" >&2
+            exit 1
+          fi
+          mkdir -p release-assets cabi-unpacked
+          gh release download "${RELEASE_TAG}" --dir release-assets --clobber
+          if [ -f release-assets/SHA384SUMS.sig ] && [ -f keys/ckodex-release-allowed-signers ]; then
+            ssh-keygen -Y verify \
+              -f keys/ckodex-release-allowed-signers \
+              -I release@ckodex.internal \
+              -n file \
+              -s release-assets/SHA384SUMS.sig < release-assets/SHA384SUMS
+          else
+            echo "Missing SHA384SUMS.sig or keys/ckodex-release-allowed-signers" >&2
+            exit 1
+          fi
+          (cd release-assets && sha384sum -c SHA384SUMS)
+          for plat in linux-x86_64 linux-arm64 darwin-arm64 windows-x86_64; do
+            archive="$(ls release-assets/ckodex-cabi-${plat}-*.tar.gz | head -n1)"
+            mkdir -p "cabi-unpacked/${plat}"
+            tar -xzf "${archive}" -C "cabi-unpacked/${plat}"
+          done
+
+      - name: Stage native runtimes and pack C# NuGet package
+        run: |
+          set -euo pipefail
+          RUN_DIR="$(pwd)/nuget-runtimes"
+          PACK_DIR="$(pwd)/nuget-out"
+          mkdir -p \
+            "${RUN_DIR}/linux-x64/native" \
+            "${RUN_DIR}/linux-arm64/native" \
+            "${RUN_DIR}/osx-arm64/native" \
+            "${RUN_DIR}/win-x64/native" \
+            "${PACK_DIR}"
+          cp cabi-unpacked/linux-x86_64/cabi-linux-x86_64/rust/libdagger.so.1 "${RUN_DIR}/linux-x64/native/libdagger.so.1"
+          cp cabi-unpacked/linux-arm64/cabi-linux-arm64/rust/libdagger.so.1 "${RUN_DIR}/linux-arm64/native/libdagger.so.1"
+          cp cabi-unpacked/darwin-arm64/cabi-darwin-arm64/rust/liblibdagger_ffi.dylib "${RUN_DIR}/osx-arm64/native/liblibdagger_ffi.dylib"
+          cp cabi-unpacked/windows-x86_64/cabi-windows-x86_64/rust/libdagger_ffi.dll "${RUN_DIR}/win-x64/native/libdagger_ffi.dll"
+          dotnet pack sdks/csharp/src/Ckodex.Dagger/Ckodex.Dagger.csproj \
+            -c Release \
+            -p:TargetFramework=net8.0 \
+            -p:NativeRuntimesDir="${RUN_DIR}" \
+            -o "${PACK_DIR}"
+
+      - name: Build WASM browser kernel
+        run: |
+          set -euo pipefail
+          cargo build \
+            --manifest-path sdks/wasm-browser/kernel/Cargo.toml \
+            --locked \
+            --target wasm32-unknown-unknown \
+            --release \
+            --target-dir target-wasm
+
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Build static multi-ecosystem SDK feed
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          FEED_VERSION="${RELEASE_TAG#v}"
+          NUPKG="$(ls nuget-out/Ckodex.Dagger.*.nupkg | head -n1)"
+          WASM_FILE="target-wasm/wasm32-unknown-unknown/release/dagger_browser_kernel.wasm"
+          mkdir -p sdk-mirror cabi-mirror
+          cp release-assets/ckodex-dagger-sdk-*.tar.gz sdk-mirror/ 2>/dev/null || true
+          cp release-assets/ckodex-cabi-*.tar.gz cabi-mirror/ 2>/dev/null || true
+          cargo run --manifest-path ci/ckx-verify/Cargo.toml --locked -- feed-build \
+            --base-url "${BASE_URL}" \
+            --release-tag "${RELEASE_TAG}" \
+            --version "${FEED_VERSION}" \
+            --out _site \
+            --cabi-unpacked-dir cabi-unpacked \
+            --sdk-dir sdk-mirror \
+            --cabi-dir cabi-mirror \
+            --nupkg "${NUPKG}" \
+            --wasm-file "${WASM_FILE}"
+
+      - name: Smoke-check generated feed artifacts
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          python3 -m venv .venv-smoke
+          .venv-smoke/bin/pip install --no-index --find-links _site/pypi/packages ckodex-dagger
+          .venv-smoke/bin/python -c "import ckodex_dagger; print(ckodex_dagger.NATIVE_DIR)"
+          rm -rf .venv-smoke
+          mkdir -p smoke-dotnet smoke-npm
+          dotnet new classlib -n Smoke -o smoke-dotnet --force
+          dotnet add smoke-dotnet/Smoke.csproj package Ckodex.Dagger --source "$(pwd)/_site/nuget/v3/index.json"
+          NPM_TGZ="$(ls _site/npm/ckodex-dagger-wasm-*.tgz | head -n1)"
+          tar -xzf "${NPM_TGZ}" -C smoke-npm
+          test -f smoke-npm/package/dagger_browser_kernel.wasm
+          test -f smoke-npm/package/package.json
+          rm -rf smoke-dotnet smoke-npm
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+
+  deploy-feed:
+    name: Deploy SDK Feed to GitHub Pages
+    needs: build-feed
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

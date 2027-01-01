@@ -3,6 +3,18 @@
 All notable changes to `ckodex-dagger-platform` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1-rc.5] - 2027-01-01
+
+Release candidate delivering a zero-auth multi-ecosystem SDK feed on GitHub Pages, bundled native loaders for 1-command installs, 8-SDK Dagger `v1.0.1` parity and cache helpers, `linux-arm64` C11 ABI bundles, and external consumer documentation (PR #13 and PR #14).
+
+### Added
+
+- **Pure-Rust multi-ecosystem SDK feed builder (`ckx-verify feed-build`).** Added `ci/ckx-verify/src/feed_builder.rs` (`#![forbid(unsafe_code)]`, zero new crates) generating a deterministic static feed served at `https://ckodex-labs.github.io/dagger-stack/`: PyPI PEP 503 wheels (`ckodex-dagger==1.0.1rc5`) with bundled native `libdagger` for 4 platforms, NuGet v3 flat-container feed (`Ckodex.Dagger` `1.0.1-rc.5`) with 4-OS `runtimes/`, Cargo sparse registry index (`cargo/config.json` + `.crate` archives), npm/WASM tarball (`@ckodex/dagger-wasm`), tarball mirrors, zero-CDN landing page, and `ML-DSA-87`-signed `feed.json`. Added `.github/workflows/publish-sdk-feed.yml`.
+- **1-command bundled/default loaders & packaging manifests.** Added `sdks/python-cffi/pyproject.toml` + `open_bundled()`, `sdks/wasm-browser/web/package.json` + `DaggerWasmKernel.loadBundled()`, NuGet pack metadata + `DaggerLibrary.OpenBundled()` in C#, `OpenDefault()` in Go, `LibDagger.openDefault()` in Swift, and `Library.open_env()` in Blood.
+- **External adoption docs.** Added `docs/sdks/USING-THE-SDKS.md` and updated `docs/sdks/README.md` plus all 8 `sdks/*/README.md` files covering feed installs, live `v1.0.1` sessions, cache helpers, `GraphQlExecError`, and `eval_submit`.
+- **4-OS C11 ABI release matrix & `linux-arm64` validation.** Added `linux-arm64` ELF64 `e_machine` validation in `ckx-verify cabi-bundle` and `cabi-linux-arm64` (`ubuntu-24.04-arm`) in `.github/workflows/cabi-release-matrix.yml` (merged in PR #13). Promoted all 4 matrix jobs into `compliance/slsa-source-policy.json` `required_status_checks`.
+- **Go submodule tag.** Publishes `sdks/go-purego/v1.0.1-rc.5` alongside `v1.0.1-rc.5` for direct semver `go get`.
+
 ## [1.0.1-rc.4] - 2026-12-31
 
 Release candidate adding durably signed multi-platform C11 ABI bundles (`linux-x86_64`, `darwin-arm64`, `windows-x86_64`) and native 3-OS CI verification (PR #11).
