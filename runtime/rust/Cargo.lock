@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "ckx-oci-contract"
-version = "1.0.1-rc.3"
+version = "1.0.1-rc.4"
 dependencies = [
  "oci-spec",
  "serde_json",
@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "ckx-zygote"
-version = "1.0.1-rc.3"
+version = "1.0.1-rc.4"
 dependencies = [
  "ckx-oci-contract",
  "oci-spec",

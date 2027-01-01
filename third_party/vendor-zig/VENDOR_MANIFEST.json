@@ -4,19 +4,19 @@
       "fingerprint": "0x579f4d42c53f281c",
       "name": "libdagger_zig",
       "path": "client-core/zig/libdagger-zig",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "fingerprint": "0x85ce1c3b7efebae8",
       "name": "dagger_zig_sdk",
       "path": "sdks/zig",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "fingerprint": "0x2424bcac1f96d36c",
       "name": "dagger_lb_zig",
       "path": "services/dagger-lb-zig",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     }
   ],
   "schema": "ckodex.dmz.vendor-zig-manifest.v1",

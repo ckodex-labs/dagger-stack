@@ -99,42 +99,42 @@
     {
       "checksum": "workspace-local",
       "name": "ckodex-gate",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "workspace-local",
       "name": "ckx-agent-sandbox",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "workspace-local",
       "name": "ckx-cas-proxy",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "workspace-local",
       "name": "ckx-dagger",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "workspace-local",
       "name": "ckx-oci-contract",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "workspace-local",
       "name": "ckx-release",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "workspace-local",
       "name": "ckx-verify",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "workspace-local",
       "name": "ckx-zygote",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a",
@@ -189,22 +189,22 @@
     {
       "checksum": "workspace-local",
       "name": "dagger-browser-kernel",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "workspace-local",
       "name": "dagger-cabi-gen",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "workspace-local",
       "name": "dagger-client",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "workspace-local",
       "name": "dagger-lb-rs",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "fc7f46116c46ff9ab3eb1597a45688b6715c6e628b5c133e288e709a29bcb4ee",
@@ -374,17 +374,17 @@
     {
       "checksum": "workspace-local",
       "name": "libdagger-adapters",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "workspace-local",
       "name": "libdagger-domain",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "workspace-local",
       "name": "libdagger-ffi",
-      "version": "1.0.1-rc.3"
+      "version": "1.0.1-rc.4"
     },
     {
       "checksum": "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55",

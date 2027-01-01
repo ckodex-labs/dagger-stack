@@ -4,8 +4,8 @@
 
 | Version | Supported | Assurance Profile |
 | :--- | :--- | :--- |
-| `1.0.1-rc.3` | Yes (pre-GA) | CNSA 2.0 Sovereign Strict / AWS-LC FIPS 4.3.0 (CMVP #5596 OE under audit) / SLSA Source L2 Bootstrap (Target: L3) |
-| `<= 1.0.1-rc.2` | No | Superseded, see `CHANGELOG.md` |
+| `1.0.1-rc.4` | Yes (pre-GA) | CNSA 2.0 Sovereign Strict / AWS-LC FIPS 4.3.0 (CMVP #5596 OE under audit) / SLSA Source L2 Bootstrap (Target: L3) |
+| `<= 1.0.1-rc.3` | No | Superseded, see `CHANGELOG.md` |
 
 ## Reporting a Vulnerability
 
