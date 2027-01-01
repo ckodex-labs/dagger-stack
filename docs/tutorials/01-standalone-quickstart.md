@@ -31,7 +31,7 @@ Run the full Zone `Z0`–`Z4` verification suite. Default `make` targets resolve
 make verify
 ```
 
-This builds `ci/ckx-verify` and runs schema diff tests, 100% SDK schema coverage (`103` public objects / `30` enums / `1006` fields for Dagger `v1.0.1`), Lean 4 (`66/66` theorems) + Z3 (`12/12` obligations) + negative tamper drills, CNSA 2.0 & FIPS 140-3 audits, SLSA/SBOM/OSCAL `1.2.3` checks, publish-audit, zero-debt, sanity gates (`SC-01..SC-12`), `buf lint`, and `opa test -v specs/policy` (`27/27`).
+This builds `ci/ckx-verify` and runs schema diff tests, 100% SDK schema coverage (`103` public objects / `30` enums / `1006` fields for Dagger `v1.0.1`), Lean 4 (`66/66` theorems) + Z3 (`12/12` obligations) + negative tamper drills, CNSA 2.0 & FIPS 140-3 audits, SLSA/SBOM/OSCAL `1.2.3` checks, publish-audit, zero-debt, sanity gates (`SC-01..SC-13`), `buf lint`, and `opa test -v specs/policy` (`28/28`).
 
 ---
 

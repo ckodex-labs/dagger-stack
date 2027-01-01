@@ -33,7 +33,7 @@ use libdagger_domain::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const CLI_VERSION: &str = "ckx-dagger 1.0.1-rc.2 (Dagger v1.0.1 / CNSA 2.0)";
+const CLI_VERSION: &str = "ckx-dagger 1.0.1-rc.3 (Dagger v1.0.1 / CNSA 2.0)";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;

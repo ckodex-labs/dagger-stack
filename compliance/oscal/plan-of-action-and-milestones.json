@@ -3,8 +3,8 @@
     "uuid": "4738f2a5-d600-5ac8-b23f-879dfe6d33c1",
     "metadata": {
       "title": "dagger-stack Plan of Action and Milestones (POA&M)",
-      "last-modified": "2026-12-31T23:11:35Z",
-      "version": "1.0.1-rc.2",
+      "last-modified": "2027-01-01T01:49:13Z",
+      "version": "1.0.1-rc.3",
       "oscal-version": "1.2.3",
       "roles": [
         {
@@ -90,11 +90,11 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "c69f40052e832c1b45abfb0f6f24f6bfc1e6293d676aaf1cd59c4d6dc16624674cfd5bbb95dc28401b400358137abcd8"
+                  "value": "da187bf3d18bab22fe3b78809fc681627d323306e78981dc39dd0c92da31b676dc5e61ea053fa5c1c50ab787270fddc0"
                 },
                 {
                   "algorithm": "SHA-256",
-                  "value": "88c4ab090201112d596b88c639209ccef4e0e8405f3d4faf131c19d207b2be8f"
+                  "value": "7e7e5e82a9e9540da0ed5a45248685c7b5d30e215941325fd327acd6d9a496d1"
                 }
               ]
             }

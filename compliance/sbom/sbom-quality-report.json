@@ -5,198 +5,41 @@
     "ai_readiness_metrics": null,
     "auditability_metrics": {
       "components_with_advisories": 1,
-      "components_with_any_external_ref": 171,
-      "components_with_vcs": 171,
+      "components_with_any_external_ref": 172,
+      "components_with_vcs": 172,
       "components_with_website": 49,
       "has_security_contact": true,
       "has_vuln_disclosure_url": true
     },
     "completeness_metrics": {
-      "components_with_cpe": 99.41520690917969,
+      "components_with_cpe": 99.4186019897461,
       "components_with_description": 100.0,
-      "components_with_hashes": 100.0,
-      "components_with_licenses": 92.98246002197266,
+      "components_with_hashes": 97.6744155883789,
+      "components_with_licenses": 97.6744155883789,
       "components_with_purl": 100.0,
       "components_with_supplier": 100.0,
       "components_with_version": 100.0,
       "has_creator_info": true,
       "has_serial_number": true,
       "has_timestamp": true,
-      "missing_hashes": 0,
+      "missing_hashes": 4,
       "missing_supplier": 0,
       "missing_version": 0,
-      "package_components": 171,
-      "total_components": 171
+      "package_components": 172,
+      "total_components": 172
     },
-    "completeness_score": 98.6994857788086,
+    "completeness_score": 99.19298553466797,
     "compliance": {
       "applicability": {
         "status": "applicable"
       },
       "error_count": 0,
-      "excluded_components": 3,
+      "excluded_components": 4,
       "info_count": 0,
       "is_compliant": true,
       "level": "Standard",
-      "violations": [
-        {
-          "category": "LicenseInfo",
-          "component_id": "pkg:cargo/aws-lc-fips-sys@0.14.6",
-          "element": "aws-lc-fips-sys",
-          "field": "components[].licenses[]",
-          "help_uri": "https://github.com/sbom-tool/sbom-tools#validate",
-          "message": "Component 'aws-lc-fips-sys' should have license information: 'NOASSERTION' names no license",
-          "remediation": "Record every component's license, declared or concluded: an SPDX expression or a LicenseRef-* id. Sentinels such as NOASSERTION and placeholders such as TBD name no license. CycloneDX: add components[].licenses[] entries (license.id with an SPDX identifier, or an expression).",
-          "requirement": "License declaration",
-          "rule_id": "SBOM-QUALITY-LICENSE",
-          "sarif_rule_id": "SBOM-QUALITY-LICENSE",
-          "severity": "Warning"
-        },
-        {
-          "category": "LicenseInfo",
-          "component_id": "pkg:cargo/bindgen@0.73.2",
-          "element": "bindgen",
-          "field": "components[].licenses[]",
-          "help_uri": "https://github.com/sbom-tool/sbom-tools#validate",
-          "message": "Component 'bindgen' should have license information: 'NOASSERTION' names no license",
-          "remediation": "Record every component's license, declared or concluded: an SPDX expression or a LicenseRef-* id. Sentinels such as NOASSERTION and placeholders such as TBD name no license. CycloneDX: add components[].licenses[] entries (license.id with an SPDX identifier, or an expression).",
-          "requirement": "License declaration",
-          "rule_id": "SBOM-QUALITY-LICENSE",
-          "sarif_rule_id": "SBOM-QUALITY-LICENSE",
-          "severity": "Warning"
-        },
-        {
-          "category": "LicenseInfo",
-          "component_id": "pkg:cargo/bitflags@2.13.2",
-          "element": "bitflags",
-          "field": "components[].licenses[]",
-          "help_uri": "https://github.com/sbom-tool/sbom-tools#validate",
-          "message": "Component 'bitflags' should have license information: 'NOASSERTION' names no license",
-          "remediation": "Record every component's license, declared or concluded: an SPDX expression or a LicenseRef-* id. Sentinels such as NOASSERTION and placeholders such as TBD name no license. CycloneDX: add components[].licenses[] entries (license.id with an SPDX identifier, or an expression).",
-          "requirement": "License declaration",
-          "rule_id": "SBOM-QUALITY-LICENSE",
-          "sarif_rule_id": "SBOM-QUALITY-LICENSE",
-          "severity": "Warning"
-        },
-        {
-          "category": "LicenseInfo",
-          "component_id": "pkg:cargo/cexpr@0.6.0",
-          "element": "cexpr",
-          "field": "components[].licenses[]",
-          "help_uri": "https://github.com/sbom-tool/sbom-tools#validate",
-          "message": "Component 'cexpr' should have license information: 'NOASSERTION' names no license",
-          "remediation": "Record every component's license, declared or concluded: an SPDX expression or a LicenseRef-* id. Sentinels such as NOASSERTION and placeholders such as TBD name no license. CycloneDX: add components[].licenses[] entries (license.id with an SPDX identifier, or an expression).",
-          "requirement": "License declaration",
-          "rule_id": "SBOM-QUALITY-LICENSE",
-          "sarif_rule_id": "SBOM-QUALITY-LICENSE",
-          "severity": "Warning"
-        },
-        {
-          "category": "LicenseInfo",
-          "component_id": "pkg:cargo/clang-sys@1.9.1",
-          "element": "clang-sys",
-          "field": "components[].licenses[]",
-          "help_uri": "https://github.com/sbom-tool/sbom-tools#validate",
-          "message": "Component 'clang-sys' should have license information: 'NOASSERTION' names no license",
-          "remediation": "Record every component's license, declared or concluded: an SPDX expression or a LicenseRef-* id. Sentinels such as NOASSERTION and placeholders such as TBD name no license. CycloneDX: add components[].licenses[] entries (license.id with an SPDX identifier, or an expression).",
-          "requirement": "License declaration",
-          "rule_id": "SBOM-QUALITY-LICENSE",
-          "sarif_rule_id": "SBOM-QUALITY-LICENSE",
-          "severity": "Warning"
-        },
-        {
-          "category": "LicenseInfo",
-          "component_id": "pkg:cargo/glob@0.3.4",
-          "element": "glob",
-          "field": "components[].licenses[]",
-          "help_uri": "https://github.com/sbom-tool/sbom-tools#validate",
-          "message": "Component 'glob' should have license information: 'NOASSERTION' names no license",
-          "remediation": "Record every component's license, declared or concluded: an SPDX expression or a LicenseRef-* id. Sentinels such as NOASSERTION and placeholders such as TBD name no license. CycloneDX: add components[].licenses[] entries (license.id with an SPDX identifier, or an expression).",
-          "requirement": "License declaration",
-          "rule_id": "SBOM-QUALITY-LICENSE",
-          "sarif_rule_id": "SBOM-QUALITY-LICENSE",
-          "severity": "Warning"
-        },
-        {
-          "category": "LicenseInfo",
-          "component_id": "pkg:cargo/libloading@0.8.9",
-          "element": "libloading",
-          "field": "components[].licenses[]",
-          "help_uri": "https://github.com/sbom-tool/sbom-tools#validate",
-          "message": "Component 'libloading' should have license information: 'NOASSERTION' names no license",
-          "remediation": "Record every component's license, declared or concluded: an SPDX expression or a LicenseRef-* id. Sentinels such as NOASSERTION and placeholders such as TBD name no license. CycloneDX: add components[].licenses[] entries (license.id with an SPDX identifier, or an expression).",
-          "requirement": "License declaration",
-          "rule_id": "SBOM-QUALITY-LICENSE",
-          "sarif_rule_id": "SBOM-QUALITY-LICENSE",
-          "severity": "Warning"
-        },
-        {
-          "category": "LicenseInfo",
-          "component_id": "pkg:cargo/log@0.4.35",
-          "element": "log",
-          "field": "components[].licenses[]",
-          "help_uri": "https://github.com/sbom-tool/sbom-tools#validate",
-          "message": "Component 'log' should have license information: 'NOASSERTION' names no license",
-          "remediation": "Record every component's license, declared or concluded: an SPDX expression or a LicenseRef-* id. Sentinels such as NOASSERTION and placeholders such as TBD name no license. CycloneDX: add components[].licenses[] entries (license.id with an SPDX identifier, or an expression).",
-          "requirement": "License declaration",
-          "rule_id": "SBOM-QUALITY-LICENSE",
-          "sarif_rule_id": "SBOM-QUALITY-LICENSE",
-          "severity": "Warning"
-        },
-        {
-          "category": "LicenseInfo",
-          "component_id": "pkg:cargo/prettyplease@0.2.37",
-          "element": "prettyplease",
-          "field": "components[].licenses[]",
-          "help_uri": "https://github.com/sbom-tool/sbom-tools#validate",
-          "message": "Component 'prettyplease' should have license information: 'NOASSERTION' names no license",
-          "remediation": "Record every component's license, declared or concluded: an SPDX expression or a LicenseRef-* id. Sentinels such as NOASSERTION and placeholders such as TBD name no license. CycloneDX: add components[].licenses[] entries (license.id with an SPDX identifier, or an expression).",
-          "requirement": "License declaration",
-          "rule_id": "SBOM-QUALITY-LICENSE",
-          "sarif_rule_id": "SBOM-QUALITY-LICENSE",
-          "severity": "Warning"
-        },
-        {
-          "category": "LicenseInfo",
-          "component_id": "pkg:cargo/prettyplease@0.3.0",
-          "element": "prettyplease",
-          "field": "components[].licenses[]",
-          "help_uri": "https://github.com/sbom-tool/sbom-tools#validate",
-          "message": "Component 'prettyplease' should have license information: 'NOASSERTION' names no license",
-          "remediation": "Record every component's license, declared or concluded: an SPDX expression or a LicenseRef-* id. Sentinels such as NOASSERTION and placeholders such as TBD name no license. CycloneDX: add components[].licenses[] entries (license.id with an SPDX identifier, or an expression).",
-          "requirement": "License declaration",
-          "rule_id": "SBOM-QUALITY-LICENSE",
-          "sarif_rule_id": "SBOM-QUALITY-LICENSE",
-          "severity": "Warning"
-        },
-        {
-          "category": "LicenseInfo",
-          "component_id": "pkg:cargo/rustc-hash@2.1.5",
-          "element": "rustc-hash",
-          "field": "components[].licenses[]",
-          "help_uri": "https://github.com/sbom-tool/sbom-tools#validate",
-          "message": "Component 'rustc-hash' should have license information: 'NOASSERTION' names no license",
-          "remediation": "Record every component's license, declared or concluded: an SPDX expression or a LicenseRef-* id. Sentinels such as NOASSERTION and placeholders such as TBD name no license. CycloneDX: add components[].licenses[] entries (license.id with an SPDX identifier, or an expression).",
-          "requirement": "License declaration",
-          "rule_id": "SBOM-QUALITY-LICENSE",
-          "sarif_rule_id": "SBOM-QUALITY-LICENSE",
-          "severity": "Warning"
-        },
-        {
-          "category": "LicenseInfo",
-          "component_id": "pkg:cargo/windows-link@0.2.1",
-          "element": "windows-link",
-          "field": "components[].licenses[]",
-          "help_uri": "https://github.com/sbom-tool/sbom-tools#validate",
-          "message": "Component 'windows-link' should have license information: 'NOASSERTION' names no license",
-          "remediation": "Record every component's license, declared or concluded: an SPDX expression or a LicenseRef-* id. Sentinels such as NOASSERTION and placeholders such as TBD name no license. CycloneDX: add components[].licenses[] entries (license.id with an SPDX identifier, or an expression).",
-          "requirement": "License declaration",
-          "rule_id": "SBOM-QUALITY-LICENSE",
-          "sarif_rule_id": "SBOM-QUALITY-LICENSE",
-          "severity": "Warning"
-        }
-      ],
-      "warning_count": 12
+      "violations": [],
+      "warning_count": 0
     },
     "cryptography_metrics": {
       "algorithms_count": 0,
@@ -228,11 +71,11 @@
     },
     "cryptography_score": null,
     "dependency_metrics": {
-      "avg_depth": 3.8888888359069824,
+      "avg_depth": 3.8720929622650146,
       "complexity_factors": {
         "cycle_ratio": 0.0,
-        "dependency_volume": 0.39954522252082825,
-        "fanout_concentration": 0.3040935695171356,
+        "dependency_volume": 0.39877626299858093,
+        "fanout_concentration": 0.302325576543808,
         "fragmentation": 0.0,
         "normalized_depth": 0.5333333611488342
       },
@@ -245,26 +88,26 @@
       "max_out_degree": 13,
       "orphan_components": 0,
       "root_components": 1,
-      "software_complexity_index": 71.26510620117188,
-      "total_dependencies": 395
+      "software_complexity_index": 71.32353210449219,
+      "total_dependencies": 396
     },
-    "dependency_score": 63.529415130615234,
+    "dependency_score": 63.15789031982422,
     "grade": "A",
     "hash_quality_metrics": {
       "algorithm_distribution": {
         "SHA-256": 152,
-        "SHA-384": 22
+        "SHA-384": 16
       },
-      "components_with_any_hash": 171,
-      "components_with_strong_hash": 171,
+      "components_with_any_hash": 168,
+      "components_with_strong_hash": 168,
       "components_with_weak_only": 0,
-      "total_hashes": 174,
-      "vendor_components_total": 171,
-      "vendor_components_with_hash": 171,
-      "vendor_components_with_strong_hash": 171
+      "total_hashes": 168,
+      "vendor_components_total": 172,
+      "vendor_components_with_hash": 168,
+      "vendor_components_with_strong_hash": 168
     },
     "identifier_metrics": {
-      "components_with_valid_id": 171,
+      "components_with_valid_id": 172,
       "ecosystems": [
         "cargo",
         "generic",
@@ -274,16 +117,16 @@
       "invalid_cpes": 0,
       "invalid_purls": 0,
       "missing_all_identifiers": 0,
-      "valid_cpes": 170,
-      "valid_purls": 171,
+      "valid_cpes": 171,
+      "valid_purls": 172,
       "with_swid": 0
     },
     "identifier_score": 100.0,
-    "integrity_score": 100.0,
+    "integrity_score": 97.67442321777344,
     "license_metrics": {
       "copyleft_license_ids": [],
       "deprecated_licenses": 0,
-      "noassertion_count": 12,
+      "noassertion_count": 4,
       "non_standard_licenses": 0,
       "restrictive_licenses": 0,
       "unique_licenses": [
@@ -298,6 +141,7 @@
         "ISC",
         "ISC AND (Apache-2.0 OR ISC)",
         "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+        "ISC AND (Apache-2.0 OR ISC) AND OpenSSL",
         "MIT",
         "MIT AND Apache-2.0 AND BSD-3-Clause",
         "MIT OR Apache-2.0",
@@ -306,11 +150,11 @@
         "Unlicense OR MIT",
         "Zlib"
       ],
-      "valid_spdx_expressions": 159,
+      "valid_spdx_expressions": 168,
       "with_concluded": 0,
-      "with_declared": 159
+      "with_declared": 168
     },
-    "license_score": 85.08772277832031,
+    "license_score": 88.3720932006836,
     "lifecycle_metrics": {
       "archived_components": 0,
       "deprecated_components": 0,
@@ -321,7 +165,7 @@
       "stale_components": 0
     },
     "lifecycle_score": null,
-    "overall_score": 92.84207153320312,
+    "overall_score": 93.18830108642578,
     "profile": "Standard",
     "provenance_metrics": {
       "citations_count": 0,
@@ -343,7 +187,7 @@
     "provenance_score": 96.77420043945312,
     "recommendations": [
       {
-        "affected_count": 12,
+        "affected_count": 4,
         "category": "Licenses",
         "impact": 5.0,
         "message": "Replace NOASSERTION with actual license information",
