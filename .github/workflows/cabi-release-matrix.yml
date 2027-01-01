@@ -132,7 +132,7 @@ jobs:
             -L"$TMP/cabi-linux-x86_64/zig" -Wl,-rpath,"$TMP/cabi-linux-x86_64/zig" -l:libdagger.so.1 -lpthread
           (cd "$TMP/specs/conformance" && mkdir -p cabi-harness && cd cabi-harness && "$TMP/harness-rust-so" && "$TMP/harness-zig-so")
           (cd "$TMP/sdks/rust/dagger-client" && cargo test --locked --lib --target-dir "$TMP/t-rust")
-          (cd "$TMP/sdks/zig" && zig build test)
+          (cd "$TMP/sdks/zig" && zig build test -Dcrypto-prefix="$ZIG_CRYPTO_PREFIX")
           (cd "$TMP/sdks/go-purego" && CKX_RUST_LIB="$TMP/cabi-linux-x86_64/rust/libdagger.so.1" CKX_ZIG_LIB="$TMP/cabi-linux-x86_64/zig/libdagger.so.1" go test ./...)
           cp -r sdks/csharp/tests "$TMP/sdks/csharp/tests"
           dotnet run --project "$TMP/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c Release -- \
@@ -297,7 +297,7 @@ jobs:
             -L"$TMP/cabi-linux-arm64/zig" -Wl,-rpath,"$TMP/cabi-linux-arm64/zig" -l:libdagger.so.1 -lpthread
           (cd "$TMP/specs/conformance" && mkdir -p cabi-harness && cd cabi-harness && "$TMP/harness-rust-so" && "$TMP/harness-zig-so")
           (cd "$TMP/sdks/rust/dagger-client" && cargo test --locked --lib --target-dir "$TMP/t-rust")
-          (cd "$TMP/sdks/zig" && zig build test)
+          (cd "$TMP/sdks/zig" && zig build test -Dcrypto-prefix="$ZIG_CRYPTO_PREFIX")
           (cd "$TMP/sdks/go-purego" && CKX_RUST_LIB="$TMP/cabi-linux-arm64/rust/libdagger.so.1" CKX_ZIG_LIB="$TMP/cabi-linux-arm64/zig/libdagger.so.1" go test ./...)
           cp -r sdks/csharp/tests "$TMP/sdks/csharp/tests"
           dotnet run --project "$TMP/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c Release -- \
@@ -415,7 +415,7 @@ jobs:
             -L"$TMP/cabi-darwin-arm64/zig" -Wl,-rpath,"$TMP/cabi-darwin-arm64/zig" -ldagger_zig -lpthread
           (cd "$TMP/specs/conformance" && mkdir -p cabi-harness && cd cabi-harness && "$TMP/harness-rust-dylib" && "$TMP/harness-zig-dylib")
           (cd "$TMP/sdks/rust/dagger-client" && cargo test --locked --lib --target-dir "$TMP/t-rust")
-          (cd "$TMP/sdks/zig" && zig build test)
+          (cd "$TMP/sdks/zig" && zig build test -Dcrypto-prefix="$ZIG_CRYPTO_PREFIX")
           (cd "$TMP/sdks/go-purego" && CKX_RUST_LIB="$TMP/cabi-darwin-arm64/rust/liblibdagger_ffi.dylib" CKX_ZIG_LIB="$TMP/cabi-darwin-arm64/zig/libdagger_zig.dylib" go test ./...)
           (cd "$TMP/sdks/swift" && CKX_RUST_LIB="$TMP/cabi-darwin-arm64/rust/liblibdagger_ffi.dylib" CKX_ZIG_LIB="$TMP/cabi-darwin-arm64/zig/libdagger_zig.dylib" swift test)
           python3 "$TMP/sdks/python-cffi/test_universal_cabi.py" \
