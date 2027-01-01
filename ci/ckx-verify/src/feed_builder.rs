@@ -411,9 +411,6 @@ fn default_nuspec(lower_ver: &str) -> String {
     <authors>CKODEX</authors>\n\
     <license type=\"expression\">Apache-2.0</license>\n\
     <description>CKODEX Dagger universal C11 ABI .NET client</description>\n\
-    <dependencies>\n\
-      <group targetFramework=\"net8.0\" />\n\
-    </dependencies>\n\
   </metadata>\n\
 </package>\n"
     )

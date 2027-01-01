@@ -82,7 +82,6 @@ jobs:
           cp cabi-unpacked/windows-x86_64/cabi-windows-x86_64/rust/libdagger_ffi.dll "${RUN_DIR}/win-x64/native/libdagger_ffi.dll"
           dotnet pack sdks/csharp/src/Ckodex.Dagger/Ckodex.Dagger.csproj \
             -c Release \
-            -p:TargetFramework=net8.0 \
             -p:NativeRuntimesDir="${RUN_DIR}" \
             -o "${PACK_DIR}"
 
