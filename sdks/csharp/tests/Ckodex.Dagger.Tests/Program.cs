@@ -1343,12 +1343,14 @@ namespace Ckodex.Dagger.Tests
             return 0;
         }
 
-        private static void RunCrossLibraryAffinityTest(string repoRoot, string? rustLibOverride)
+        private static void RunCrossLibraryAffinityTest(string repoRoot, string? rustLibOverride, string? zigLibOverride)
         {
             string rustPath = string.IsNullOrWhiteSpace(rustLibOverride)
                 ? NativeFunctionTable.DefaultLibraryPath(DaggerBackendKind.RustFfi, repoRoot)
                 : rustLibOverride;
-            string zigPath = NativeFunctionTable.DefaultLibraryPath(DaggerBackendKind.ZigCabi, repoRoot);
+            string zigPath = string.IsNullOrWhiteSpace(zigLibOverride)
+                ? NativeFunctionTable.DefaultLibraryPath(DaggerBackendKind.ZigCabi, repoRoot)
+                : zigLibOverride;
             if (!SysFile.Exists(rustPath) || !SysFile.Exists(zigPath))
             {
                 return;
@@ -1391,11 +1393,13 @@ namespace Ckodex.Dagger.Tests
             bool live = false;
             bool verifyRelease = false;
             bool requireLiveFips = false;
+            bool rustOnly = false;
             bool bench = false;
             string benchBackend = "rust-ffi";
             int benchWarmup = 100;
             int benchSamples = 1000;
             string? rustLibOverride = null;
+            string? zigLibOverride = null;
             for (int i = 0; i < args.Length; i++)
             {
                 switch (args[i])
@@ -1408,6 +1412,9 @@ namespace Ckodex.Dagger.Tests
                         break;
                     case "--require-live-fips":
                         requireLiveFips = true;
+                        break;
+                    case "--rust-only":
+                        rustOnly = true;
                         break;
                     case "--bench":
                         bench = true;
@@ -1429,6 +1436,14 @@ namespace Ckodex.Dagger.Tests
                             return 2;
                         }
                         rustLibOverride = args[++i];
+                        break;
+                    case "--zig-lib":
+                        if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                        {
+                            Console.Error.WriteLine("error: --zig-lib requires a non-empty path");
+                            return 2;
+                        }
+                        zigLibOverride = args[++i];
                         break;
                     default:
                         Console.Error.WriteLine($"error: unknown flag '{args[i]}'");
@@ -1466,10 +1481,10 @@ namespace Ckodex.Dagger.Tests
             }
 
             RunSuiteForBackend(repoRoot, DaggerBackendKind.RustFfi, rustLibOverride, requireLiveFips);
-            if (!requireLiveFips)
+            if (!requireLiveFips && !rustOnly)
             {
-                RunSuiteForBackend(repoRoot, DaggerBackendKind.ZigCabi);
-                RunCrossLibraryAffinityTest(repoRoot, rustLibOverride);
+                RunSuiteForBackend(repoRoot, DaggerBackendKind.ZigCabi, zigLibOverride);
+                RunCrossLibraryAffinityTest(repoRoot, rustLibOverride, zigLibOverride);
             }
 
             Console.WriteLine($"UNIVERSAL C# C ABI SUITE: passed={_passed}, failed={_failed}");
@@ -1479,7 +1494,9 @@ namespace Ckodex.Dagger.Tests
             }
             Console.WriteLine(requireLiveFips
                 ? "LIVE FIPS C# C ABI SUITE: PASSED"
-                : "UNIVERSAL C# C ABI SUITE: 2/2 IMPLEMENTATIONS PASSED");
+                : rustOnly
+                    ? "RUST-ONLY C# C ABI SUITE: PASSED"
+                    : "UNIVERSAL C# C ABI SUITE: 2/2 IMPLEMENTATIONS PASSED");
             return 0;
         }
     }

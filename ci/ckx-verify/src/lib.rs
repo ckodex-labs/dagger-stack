@@ -2,6 +2,7 @@
 //! Zone Z4: Zero-Python, cross-platform Rust governance, formal verification,
 //! supply-chain audit, DMZ staging, OCI 1.1 catalog, and manifest validator CLI.
 
+pub mod cabi_bundle;
 pub mod cnsa2_audit;
 pub mod dmz_stage;
 pub mod evidence_bundle;

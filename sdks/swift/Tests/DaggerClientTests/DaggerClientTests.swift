@@ -136,6 +136,14 @@ private final class LoopbackGraphQLServer: @unchecked Sendable {
     }
 }
 
+func testLibraryPath(backend: BackendKind) -> String {
+    let envKey = backend == .rustFFI ? "CKX_RUST_LIB" : "CKX_ZIG_LIB"
+    if let overridePath = ProcessInfo.processInfo.environment[envKey], !overridePath.isEmpty {
+        return overridePath
+    }
+    return LibDagger.defaultLibraryPath(backend: backend)
+}
+
 final class DaggerClientTests: XCTestCase {
     func testUniversalCabiParityOnRustAndZig() async throws {
         for backend in BackendKind.allCases {
@@ -143,8 +151,8 @@ final class DaggerClientTests: XCTestCase {
         }
 
         // D-02: cross-library cancel token affinity must fail closed
-        let rustLib = try LibDagger(libraryPath: LibDagger.defaultLibraryPath(backend: .rustFFI))
-        let zigLib = try LibDagger(libraryPath: LibDagger.defaultLibraryPath(backend: .zigCABI))
+        let rustLib = try LibDagger(libraryPath: testLibraryPath(backend: .rustFFI))
+        let zigLib = try LibDagger(libraryPath: testLibraryPath(backend: .zigCABI))
         try rustLib.initialize(profile: .cnsa2Strict, requireFipsPost: false, simulatePostFailure: false)
         try zigLib.initialize(profile: .cnsa2Strict, requireFipsPost: false, simulatePostFailure: false)
         let rustClient = try rustLib.openClient(engineURI: "http://127.0.0.1:1/query")
@@ -174,7 +182,7 @@ final class DaggerClientTests: XCTestCase {
     }
 
     private func verifyBackendParity(_ backend: BackendKind) async throws {
-        let libPath = LibDagger.defaultLibraryPath(backend: backend)
+        let libPath = testLibraryPath(backend: backend)
         let lib = try LibDagger(libraryPath: libPath)
 
         XCTAssertEqual(lib.abiVersion(), daggerExpectedABIVersion, "\(backend.rawValue): bad ABI version")
@@ -430,7 +438,7 @@ final class DaggerClientTests: XCTestCase {
         }
 
         for backend in BackendKind.allCases {
-            let lib = try LibDagger(libraryPath: LibDagger.defaultLibraryPath(backend: backend))
+            let lib = try LibDagger(libraryPath: testLibraryPath(backend: backend))
             try lib.initialize(profile: .cnsa2Strict, requireFipsPost: false, simulatePostFailure: false)
             let client = try lib.openClient(engineURI: "http://127.0.0.1:\(portStr)/query")
 
@@ -470,7 +478,7 @@ final class DaggerClientTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tamperedURL) }
 
         for backend in BackendKind.allCases {
-            let lib = try LibDagger(libraryPath: LibDagger.defaultLibraryPath(backend: backend))
+            let lib = try LibDagger(libraryPath: testLibraryPath(backend: backend))
             try lib.initialize(profile: .cnsa2Strict, requireFipsPost: false, simulatePostFailure: false)
             let client = try lib.openClient(engineURI: "http://127.0.0.1:9/query")
 
