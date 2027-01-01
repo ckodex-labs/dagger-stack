@@ -4,8 +4,8 @@
 
 | Version | Supported | Assurance Profile |
 | :--- | :--- | :--- |
-| `1.0.1-rc.2` | Yes (pre-GA) | CNSA 2.0 Sovereign Strict / AWS-LC FIPS 4.3.0 (CMVP #5596 OE under audit) / SLSA Source L2 Bootstrap (Target: L3) |
-| `<= 1.0.1-rc.1` | No | Superseded, see `CHANGELOG.md` |
+| `1.0.1-rc.3` | Yes (pre-GA) | CNSA 2.0 Sovereign Strict / AWS-LC FIPS 4.3.0 (CMVP #5596 OE under audit) / SLSA Source L2 Bootstrap (Target: L3) |
+| `<= 1.0.1-rc.2` | No | Superseded, see `CHANGELOG.md` |
 
 ## Reporting a Vulnerability
 
@@ -32,7 +32,7 @@ Include:
 
 The repository enforces a five-zone trust architecture defined in [compliance/repo-manifest.yaml](compliance/repo-manifest.yaml) and [CODEOWNERS](CODEOWNERS):
 
-- **Z0 (`specs/`):** Normative C11 ABI (`LIBDAGGER_1.2`), Protobufs, Lean 4 (`66/66`), Z3 (`12/12`), and OPA/Rego (`27/27`) policies.
+- **Z0 (`specs/`):** Normative C11 ABI (`LIBDAGGER_1.2`), Protobufs, Lean 4 (`66/66`), Z3 (`12/12`), and OPA/Rego (`28/28`) policies.
 - **Z1 (`runtime/`):** Privileged OCI runtime and Zygote daemon (`kata-clh` microVM isolation, zero capabilities).
 - **Z2 (`client-core/`):** AWS-LC FIPS 4.3.0 (`aws-lc-rs`, NIST CMVP #5596 static reference, OE applicability under audit via `POAM-2026-06`) and CNSA 2.0 Strict TLS 1.3 (`TLS_AES_256_GCM_SHA384`, `ML-KEM-1024`, `ML-DSA-87`, `SHA-384`).
 - **Z3 (`sdks/`, `services/`):** Thin zero-crypto polyglot SDKs and hardened L7 proxies.

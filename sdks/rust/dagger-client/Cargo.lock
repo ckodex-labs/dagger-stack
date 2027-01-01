@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "dagger-client"
-version = "1.0.1-rc.2"
+version = "1.0.1-rc.3"
 dependencies = [
  "libdagger-adapters",
  "libdagger-domain",
@@ -303,7 +303,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libdagger-adapters"
-version = "1.0.1-rc.2"
+version = "1.0.1-rc.3"
 dependencies = [
  "aws-lc-rs",
  "hex",
@@ -319,11 +319,11 @@ dependencies = [
 
 [[package]]
 name = "libdagger-domain"
-version = "1.0.1-rc.2"
+version = "1.0.1-rc.3"
 
 [[package]]
 name = "libdagger-ffi"
-version = "1.0.1-rc.2"
+version = "1.0.1-rc.3"
 dependencies = [
  "hex",
  "libdagger-adapters",

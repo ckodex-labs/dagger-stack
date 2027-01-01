@@ -1,6 +1,6 @@
 # SSDLC, SLSA, NIST SSDF & OWASP 2025 Assurance Matrix
 
-**Platform:** `ckodex-dagger-platform` (`v1.0.1-rc.2`)  
+**Platform:** `ckodex-dagger-platform` (`v1.0.1-rc.3`)  
 **Assurance Profile:** CNSA 2.0 Sovereign Strict / AWS-LC FIPS 4.3.0 (CMVP #5596 OE under audit) / OSCAL `1.2.3` / CycloneDX `1.7`  
 **Primary Gate:** `make publish-audit` & `make release-gates`
 

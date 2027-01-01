@@ -1,6 +1,6 @@
 # ckodex-dagger-platform
 
-> **Maturity Status:** `v1.0.1-rc.2`, **Pre-GA Release Candidate** (not yet GA-authorized).
+> **Maturity Status:** `v1.0.1-rc.3`, **Pre-GA Release Candidate** (not yet GA-authorized).
 > Production Rust baseline is pinned to **`1.100.1`** (`rust-toolchain.toml`), Go to **`1.27`**, and upstream Dagger to official **`v1.0.1`** (`161` types / `1058` fields).
 
 Trust-zone partitioned monorepo for air-gapped, high-compliance Dagger `v1.0.1` execution (`libdagger` C ABI in Rust & Zig, self-contained `ckx-oci-contract` + `ckx-zygote`, L7 session-affine `dagger-lb-rs` / `dagger-lb-zig`, and Kata/Cloud Hypervisor GitOps).
@@ -14,7 +14,7 @@ Trust-zone partitioned monorepo for air-gapped, high-compliance Dagger `v1.0.1` 
 
 ```mermaid
 flowchart LR
-    Z0["Z0: specs/\nC11 ABI · Lean 4 (66/66)\nZ3 (12/12) · OPA/Rego (27/27)"]
+    Z0["Z0: specs/\nC11 ABI · Lean 4 (66/66)\nZ3 (12/12) · OPA/Rego (28/28)"]
     Z1["Z1: runtime/rust/\nckx-oci-contract\nckx-zygote"]
     Z2["Z2: client-core/\nlibdagger-domain/adapters/ffi\nlibdagger-zig · dagger-cabi-gen"]
     Z3["Z3: sdks/ & services/\n8 Polyglot SDKs · ckodex-gate\ndagger-lb-{rs,zig} · cas-proxy · sandbox"]
@@ -32,11 +32,11 @@ flowchart LR
 
 | Zone | Path | Responsibility | Deps |
 | :--- | :--- | :--- | :--- |
-| **Z0** | `specs/` | C11 ABI (`LIBDAGGER_1.2`), Protobufs, Lean 4 (`66/66`), Z3 (`12/12`), Rego (`27/27`), conformance | None |
+| **Z0** | `specs/` | C11 ABI (`LIBDAGGER_1.2`), Protobufs, Lean 4 (`66/66`), Z3 (`12/12`), Rego (`28/28`), conformance | None |
 | **Z1** | `runtime/rust/` | Standalone `ckx-oci-contract` + `ckx-zygote` UDS hardening compiler & FSM | `Z0` |
 | **Z2** | `client-core/` | `libdagger-domain`, `libdagger-adapters` (FIPS, SPIFFE, OIDC, `ML-DSA-87`), `libdagger-ffi`, `libdagger-zig`, `dagger-cabi-gen` | `Z0` |
 | **Z3** | `sdks/`, `services/` | 8 polyglot SDKs + `dagger-lb-{rs,zig}`, `ckodex-gate`, `cas-proxy`, `agent-sandbox`, `ckx-dagger` | `Z0`, `Z2` |
-| **Z4** | `ci/`, `deploy/`, `compliance/`, `docs/` | `ckx-verify` (`SC-01..SC-12`), Rust SDK-only CI (`ci/ssdlc-pipeline`, `ADR-0013`), containers (`1.0.1-rc.2`), OSCAL `1.2.3`, ADRs | `Z0`–`Z3` |
+| **Z4** | `ci/`, `deploy/`, `compliance/`, `docs/` | `ckx-verify` (`SC-01..SC-13`), Rust SDK-only CI (`ci/ssdlc-pipeline`, `ADR-0013`), containers (`1.0.1-rc.3`), OSCAL `1.2.3`, ADRs | `Z0`–`Z3` |
 
 ## Cryptographic Posture (CNSA 2.0 + FIPS 140-3)
 
@@ -57,7 +57,7 @@ Default `make` targets run online with `--locked` lockfile pinning (no vendored 
 # 1. Verify pinned toolchains (Rust 1.100.1 via rust-toolchain.toml, Go 1.27)
 rustc --version && go version
 
-# 2. Full governance, formal (Lean 4 / Z3 / OPA), zero-debt, CNSA 2.0 & SC-01..SC-12 sanity gates
+# 2. Full governance, formal (Lean 4 / Z3 / OPA), zero-debt, CNSA 2.0 & SC-01..SC-13 sanity gates
 make verify
 
 # 3. Formatting, strict clippy (-D warnings), cargo-deny, Go vet, Zig fmt, JS/C# checks

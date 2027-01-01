@@ -3,6 +3,21 @@
 All notable changes to `ckodex-dagger-platform` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1-rc.3] - 2026-12-31
+
+Release candidate packaging full Dagger `v1.0.1` Rust SDK parity, full `v1.0.1` introspection capture, `spdx-2.3` retirement, and ruleset alignment (PR #9).
+
+### Added
+
+- **Full Dagger `v1.0.1` Rust SDK parity (`sdks/rust/dagger-client`).** Re-captured `specs/upstream/dagger-v1.0.1-introspection.json` with full `v1.0.1` metadata (`161` types, `103` public objects, `30` enums, `5` inputs, `1006` fields, `4` interfaces, `145` field directives, `123` arg directives). Regenerated `sdks/rust/dagger-client/src/schema.rs` (`20,470` lines, `107` `Loadable`, `107` `IntoId`, `5` `Exportable`, `104` `Node`, `1` `SocketServer`, `10` `Syncer`, zero `#[allow]`, zero `.unwrap()`, zero `.expect()`). Added Rust-only in-memory `set_client_session_token` and `set_client_timeout` setters in `libdagger-ffi` (exact `34` C ABI exports preserved), structured `GraphQlExecError` parsing, and air-gap-safe `SessionConfig` / `DaggerSession`.
+- **Anti-spdx sanity gate (`SC-13`).** Expanded `SC-13` across `ci`, `services`, `client-core`, and `sdks`, and added an explicit `PROHIBITED_SBOM_FORMAT` deny rule in `specs/policy/supply_chain.rego` (`28/28` OPA tests).
+
+### Changed
+
+- **Retired `spdx-2.3` emission.** Removed `SPDX_ARTIFACT_TYPE` and `sbom.spdx.json` emission across `libdagger-adapters`, `ci/ssdlc-pipeline` (now `3` verified OCI manifests), `services/`, `sdks/wasm-browser`, and active OSCAL/docs.
+- **GitHub ruleset `30537562` alignment.** Updated the required status check name to `Public Standalone Gate (Rust 1.100.1, Go 1.27, C11 ABI, C#, WASM, FIPS, Sanity)` to match `compliance/slsa-source-policy.json` and `.github/workflows/ssdlc-slsa-release-gate.yml`.
+- **Documentation and visual count sync.** Updated `README.md`, `SECURITY.md`, `docs/`, and architecture HTML visuals to `1.0.1-rc.3`, `OPA/Rego 28/28`, and `SC-01..SC-13`.
+
 ## [1.0.1-rc.2] - 2026-12-31
 
 Pre-adoption closure release candidate addressing runtime qualification, Rust SDK-only active CI, durable `ML-DSA-87` manifest custody, standalone SDK tarball verification, and AWS-LC FIPS `4.3.0` / NIST CMVP `#5596` applicability.

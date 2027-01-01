@@ -1,9 +1,9 @@
 # Cyber Security Scrutiny & Red-Team Readiness Package
 
-> **Version Banner:** `1.0.1-rc.2 (Pre-GA)`. Offline, CI, and bare-metal Linux `v1.0.0` / `v1.0.1` verified release candidate aligned with Dagger `v1.0.1` (`POAM-2026-05` closed 2026-12-31; `POAM-2026-01..04` and `POAM-2026-06` remain open).
+> **Version Banner:** `1.0.1-rc.3 (Pre-GA)`. Offline, CI, and bare-metal Linux `v1.0.0` / `v1.0.1` verified release candidate aligned with Dagger `v1.0.1` (`POAM-2026-05` closed 2026-12-31; `POAM-2026-01..04` and `POAM-2026-06` remain open).
 
 **Platform:** `ckodex-dagger-platform` (`dagger-stack`)
-**Version:** `1.0.1-rc.2` (Pre-GA)
+**Version:** `1.0.1-rc.3` (Pre-GA)
 **Assurance Profile:** CNSA 2.0 Sovereign Strict / FedRAMP High / NIST SP 800-53 Rev. 5 / SLSA Level 3 (target; `SLSA_SOURCE_LEVEL_2_BOOTSTRAP` currently enforced)
 **ABI Version:** `LIBDAGGER_1.2` (`0x00010200`, 34 C11 exports)
 **Date:** 2026-12-31
@@ -101,7 +101,7 @@ Every SDK consumes the identical `LIBDAGGER_1.2` C11 ABI (`specs/abi/dagger.h`) 
 | **SLSA L3 Offline Supply-Chain Tampering** | Missing bundle, wrong `artifact_digest_ref`, mutated signature hex, `Ed25519` downgrade bundle (`ckx-verify negative-tamper` + C#/Python/Swift tests) | `CM-14`, `SI-7`, `SR-11` |
 | **Leased Scope `I1–I12` Adversarial Suite** | `I1` pool/network escalation, `I2` deadline extension, `I3` budget over-carve, `I4` derive-while-draining/closed, `I5` `heartbeat_missed > 3` & push revoke, `I6` first-cause + Quarantine severity escalation (no downgrade), `I9` Quarantine reboot without reset evidence & forged reset evidence, `I11` signed shutdown receipt | `AC-6`, `AU-12`, `SC-39` |
 | **FFI Boundary, Injection & Lifetime** | Corrupted `struct_size`, unknown `flags`, `NULL` pointers, embedded `\0` rejected before FFI, GraphQL injection escaping (`\r\n\u0007`, quotes), use-after-dispose (`ObjectDisposedException`), double-dispose idempotency, 16-task concurrency stress | `SI-10`, `SI-16` |
-| **Formal & Policy Proofs** | Lean 4 (`66/66` theorems), Z3 (`12/12` SMT checks), OPA/Rego (`27/27` policy tests), `buf lint` | `SA-11`, `SC-13`, `CM-7` |
+| **Formal & Policy Proofs** | Lean 4 (`66/66` theorems), Z3 (`12/12` SMT checks), OPA/Rego (`28/28` policy tests), `buf lint` | `SA-11`, `SC-13`, `CM-7` |
 | **SDK Resilience & Sandbox Containment (`CKX-SBX-001`)** | `ckx-verify sdk-audit` (`57` checks across all 8 SDKs); `RetryPolicy` (`DAGGER_ERR_IO=12` only) + `CircuitBreaker`; `CKX-SBX-001` process containment regression verified on both Rust `1.100.1` and `1.101.0` | `SC-39`, `SI-16`, `CM-7` |
 | **Toolchain Qualification (`CKX-TSC-001` / `ADR-0011`)** | Side-by-side Rust `1.100.1` vs `1.101.0` across 12/12 workspaces (`+0` clippy warning delta), `git-fetch-with-cli = false`, dual-path `trim-paths = "object"` scan, standalone Go stdlib custodian verdict (`QUALIFIED_CANDIDATE`) | `CM-2`, `CM-14`, `SA-11` |
 | **Bare-Metal Linux Runtime Proof (GA `v1.0.0`)** | `POAM-2026-05` closed 2026-12-31: Ubuntu 24.04.5 LTS (`kernel 7.0.0-44-generic`, `x86_64`) live `registry.dagger.io/engine:v1.0.0` with `ckx-oci 0.2.0` via `ckx-dagger-shim` and `AWS-LC FIPS 4.3.0` (historical v1.0.0 record printed CMVP #5314 prior to the `awslcfips4` / `#5596` correction tracked by `POAM-2026-06`): `runtime/rust` `19/19`, default Dagger-in-Dagger mount denied, `--insecure-root-capabilities` denied, `NoNewPrivs=1`, `Seccomp=2`, `CapEff=0`, `CapBnd=0`, `PR_GET_MDWE=1`, `RWX_MMAP=BLOCKED`, `209/209` Rust FIPS workspace tests, `64/64` `MLKEM1024` mTLS, `64/64` sandbox steps + `8/8` breakout `403`s + `16/16` revoke `403`s, live `v1.0.0` parity (`Rust 18/18`, `Zig 18/18`, `Go 2/2`, `Python 2/2`, `C# 2/2`, `Blood 9/9`), `3/3` `ssdlc-pipeline` FIPS tests, `7` dogfood stage receipts, `101/101` `ML-DSA-87` receipts verified | `AC-6(4)`, `SC-39`, `AU-12` |
