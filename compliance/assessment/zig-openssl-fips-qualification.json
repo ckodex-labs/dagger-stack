@@ -1,0 +1,53 @@
+{
+  "schema": "ckodex.compliance.zig-openssl-fips-qualification.v1",
+  "recorded_at_utc": "2026-12-31T00:17:14Z",
+  "poam_id": "POAM-2026-03",
+  "status": "PARTIAL_LIVE_LINUX_VERIFIED_IMAGE_ROLLOUT_OPEN",
+  "platform": {
+    "os": "Ubuntu 24.04.5 LTS (Noble Numbat)",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64"
+  },
+  "openssl_fips_provider": {
+    "version": "3.5.9",
+    "cmvp_certificate_reference": "5586",
+    "cmvp_oe_applicability_status": "UNVERIFIED_ON_UBUNTU_24_04_5_LTS",
+    "build_flags": "./Configure enable-fips --libdir=lib",
+    "fipsinstall_result": "INSTALL PASSED",
+    "active_providers": [
+      "base (3.5.9, active)",
+      "fips (3.5.9, active)"
+    ],
+    "legacy_provider_enabled": false,
+    "default_properties": "fips=yes",
+    "config_template": "deploy/openssl-fips/openssl-fips.cnf",
+    "dockerfile": "deploy/Dockerfile.ckx-zig-fips",
+    "pqc_kats_passed": [
+      "ML-KEM (KAT_AsymmetricKeyGeneration)",
+      "ML-DSA (KAT_AsymmetricKeyGeneration, KAT_Signature)",
+      "SLH-DSA (KAT_AsymmetricKeyGeneration, KAT_Signature)",
+      "KEM_Encap",
+      "KEM_Decap",
+      "KEM_Decap_Reject"
+    ]
+  },
+  "zig_results": {
+    "libdagger_zig_fips_tests": {
+      "command": "zig build -Dfips=true test --summary all",
+      "passed": 38,
+      "total": 38,
+      "duration": "49s"
+    },
+    "dagger_lb_zig_fips_self_check_positive": {
+      "command": "zig build -Dfips=true && ./zig-out/bin/dagger-lb-zig --self-check",
+      "exit_code": 0,
+      "output": "dagger-lb-zig: CNSA 2.0 (TLSv1.3 + TLS_AES_256_GCM_SHA384 + MLKEM1024/SecP384r1MLKEM1024) L7 HTTP/1.1+H2 gRPC mirror ready"
+    },
+    "dagger_lb_zig_fips_self_check_negative_no_conf": {
+      "command": "OPENSSL_CONF=/dev/null ./zig-out/bin/dagger-lb-zig --self-check",
+      "exit_code": 1,
+      "output": "error: FipsPostFailed"
+    }
+  },
+  "remaining_open_gap": "POAM-2026-03 remains open until the production enclave container image built from deploy/Dockerfile.ckx-zig-fips is promoted into the operator registry and CMVP #5586 OE applicability is confirmed."
+}

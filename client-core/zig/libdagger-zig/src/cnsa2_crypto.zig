@@ -131,6 +131,8 @@ pub const ossl = struct {
 
     pub extern "c" fn CRYPTO_free(ptr: ?*anyopaque, file: [*:0]const u8, line: c_int) void;
 
+    pub const OPENSSL_INIT_LOAD_CONFIG: u64 = 0x00000040;
+    pub extern "c" fn OPENSSL_init_crypto(opts: u64, settings: ?*const anyopaque) c_int;
     pub extern "c" fn EVP_default_properties_is_fips_enabled(libctx: ?*OSSL_LIB_CTX) c_int;
     pub extern "c" fn EVP_PKEY_CTX_new_from_name(libctx: ?*OSSL_LIB_CTX, name: [*:0]const u8, propquery: ?[*:0]const u8) ?*EVP_PKEY_CTX;
     pub extern "c" fn EVP_PKEY_CTX_new_from_pkey(libctx: ?*OSSL_LIB_CTX, pkey: *EVP_PKEY, propquery: ?[*:0]const u8) ?*EVP_PKEY_CTX;
@@ -266,6 +268,7 @@ pub const Cnsa2Profile = enum {
 /// Verifies OpenSSL FIPS provider state when compiled with `-Dfips=true`.
 pub fn assertFipsPostIfRequired(require_fips: bool) CryptoError!void {
     if (!require_fips) return;
+    _ = ossl.OPENSSL_init_crypto(ossl.OPENSSL_INIT_LOAD_CONFIG, null);
     if (ossl.EVP_default_properties_is_fips_enabled(null) != 1) {
         return CryptoError.FipsPostFailed;
     }

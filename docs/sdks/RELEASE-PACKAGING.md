@@ -84,7 +84,7 @@ artifacts/sdk-packages/
 
 SDK packaging complements the full self-hosting SSDLC pipeline (`make release-dogfood` via `ci/ssdlc-pipeline`):
 
-- **Dual SBOM + CBOM:** `CycloneDX 1.7` (including Cryptographic Bill of Materials) and `SPDX 2.3`, validated offline via `sbom-tools --offline validate --standard cnsa2,pqc,cisa-2026,ntia,ssdf -o oscal-json` (emitting `OSCAL 1.2.3` `assessment-results`).
+- **SBOM + CBOM:** `CycloneDX 1.7` (including Cryptographic Bill of Materials), validated offline via `sbom-tools --offline validate --standard cnsa2,pqc,cisa-2026,ntia,ssdf -o oscal-json` (emitting `OSCAL 1.2.3` `assessment-results`).
 - **SBOM & OSCAL Verification:** `make sbom-audit` runs `sbom-tools` quality (`standard >= 80`, `cbom >= 85`) and compliance checks plus `ckx-verify oscal-check` offline.
 - **Provenance:** SLSA v1.0 DSSE attestation signed with `ML-DSA-87` (`ml-dsa 0.1.3`, zeroized seed).
 - **Transparency Log:** `RFC 9162` SHA-384 Merkle inclusion proof verified offline by `ckx-verify`, C#, Swift 6, and Browser WASM (`sdks/wasm-browser/web/test_wasm_browser.mjs --verify-release`).

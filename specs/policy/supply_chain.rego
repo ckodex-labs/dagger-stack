@@ -29,7 +29,7 @@ copyleft_prefixes := {
 
 copyleft_exact := {"gpl", "lgpl", "agpl"}
 
-required_sbom_formats := {"spdx-2.3", "cyclonedx-1.7"}
+required_sbom_formats := {"cyclonedx-1.7"}
 
 zero_sha256_digest := "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
@@ -125,6 +125,17 @@ deny contains msg if {
 	some fmt in required_sbom_formats
 	not fmt in formats
 	msg := sprintf("MISSING_SBOM_FORMAT: %s is mandatory", [fmt])
+}
+
+deny contains msg if {
+	sbom := object.get(input, "sbom", null)
+	is_object(sbom)
+	formats := object.get(sbom, "formats", null)
+	is_array(formats)
+	some fmt in formats
+	is_string(fmt)
+	startswith(lower(trim_space(fmt)), "spdx")
+	msg := sprintf("PROHIBITED_SBOM_FORMAT: %s is retired; use cyclonedx-1.7", [fmt])
 }
 
 deny contains msg if {

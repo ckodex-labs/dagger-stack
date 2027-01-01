@@ -421,6 +421,7 @@ impl TypeRef {
 pub struct SchemaArg {
     pub name: String,
     pub type_ref: TypeRef,
+    pub expected_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,6 +429,7 @@ pub struct ModuleField {
     pub name: String,
     pub args: Vec<SchemaArg>,
     pub return_type: Option<TypeRef>,
+    pub expected_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -561,6 +563,7 @@ pub fn parse_module_schema(
                 args.push(SchemaArg {
                     name: aname.to_string(),
                     type_ref,
+                    expected_type: None,
                 });
             }
         }
@@ -568,6 +571,7 @@ pub fn parse_module_schema(
             name: fname.to_string(),
             args,
             return_type,
+            expected_type: None,
         });
     }
 
@@ -991,9 +995,100 @@ fn rust_required_param_type(t: &TypeRef) -> (String, String) {
     }
 }
 
+fn extract_expected_type_directive(obj: &BTreeMap<String, JsonValue>) -> Option<String> {
+    let dirs = obj.get("directives").and_then(JsonValue::as_arr)?;
+    for d in dirs {
+        let Some(dobj) = d.as_obj() else { continue };
+        if dobj.get("name").and_then(JsonValue::as_str) != Some("expectedType") {
+            continue;
+        }
+        let Some(args) = dobj.get("args").and_then(JsonValue::as_arr) else {
+            continue;
+        };
+        for a in args {
+            let Some(aobj) = a.as_obj() else { continue };
+            if aobj.get("name").and_then(JsonValue::as_str) != Some("name") {
+                continue;
+            }
+            let Some(raw) = aobj.get("value").and_then(JsonValue::as_str) else {
+                continue;
+            };
+            if let Ok(JsonValue::Str(unquoted)) = parse_json(raw) {
+                return Some(unquoted);
+            }
+            return Some(raw.trim_matches('"').to_string());
+        }
+    }
+    None
+}
+
+fn parse_schema_fields(
+    raw_fields: Option<&[JsonValue]>,
+) -> Result<(Vec<ModuleField>, Option<String>, bool), CodegenError> {
+    let mut fields = Vec::new();
+    let mut first_scalar: Option<String> = None;
+    let mut has_id = false;
+    if let Some(raw_fields) = raw_fields {
+        for rf in raw_fields {
+            let Some(fobj) = rf.as_obj() else { continue };
+            let Some(fname) = fobj.get("name").and_then(JsonValue::as_str) else {
+                continue;
+            };
+            if fname.starts_with('_') {
+                continue;
+            }
+            validate_ident(fname)?;
+            let mut args = Vec::new();
+            if let Some(raw_args) = fobj.get("args").and_then(JsonValue::as_arr) {
+                for ra in raw_args {
+                    let Some(aobj) = ra.as_obj() else { continue };
+                    let Some(aname) = aobj.get("name").and_then(JsonValue::as_str) else {
+                        continue;
+                    };
+                    validate_ident(aname)?;
+                    let aty = aobj
+                        .get("type")
+                        .ok_or_else(|| CodegenError::Parse("arg missing type".to_string()))?;
+                    args.push(SchemaArg {
+                        name: aname.to_string(),
+                        type_ref: TypeRef::from_json(aty)?,
+                        expected_type: extract_expected_type_directive(aobj),
+                    });
+                }
+            }
+            let rt = fobj.get("type").map(TypeRef::from_json).transpose()?;
+            if fname == "id" {
+                has_id = true;
+            }
+            if first_scalar.is_none()
+                && args.is_empty()
+                && let Some(ref ret) = rt
+                && let TypeRef::Named { kind: rk, .. } = unwrap_non_null(ret)
+                && matches!(rk.as_str(), "SCALAR" | "ENUM")
+            {
+                first_scalar = Some(fname.to_string());
+            }
+            fields.push(ModuleField {
+                name: fname.to_string(),
+                args,
+                return_type: rt,
+                expected_type: extract_expected_type_directive(fobj),
+            });
+        }
+    }
+    Ok((fields, first_scalar, has_id))
+}
+
 struct ObjectDef {
     name: String,
     fields: Vec<ModuleField>,
+    interfaces: Vec<String>,
+}
+
+struct InterfaceDef {
+    name: String,
+    fields: Vec<ModuleField>,
+    possible_types: Vec<String>,
 }
 
 struct InputFieldDef {
@@ -1007,11 +1102,14 @@ struct InputObjectDef {
 }
 
 struct FullSchemaCatalog {
+    scalars: Vec<String>,
     enums: Vec<EnumDef>,
     input_objects: Vec<InputObjectDef>,
+    interfaces: Vec<InterfaceDef>,
     objects: Vec<ObjectDef>,
     object_scalar_subsel: BTreeMap<String, String>,
     public_object_names: std::collections::BTreeSet<String>,
+    public_interface_names: std::collections::BTreeSet<String>,
 }
 
 fn parse_full_schema_catalog(json_str: &str) -> Result<FullSchemaCatalog, CodegenError> {
@@ -1028,8 +1126,10 @@ fn parse_full_schema_catalog(json_str: &str) -> Result<FullSchemaCatalog, Codege
         .and_then(JsonValue::as_arr)
         .ok_or_else(|| CodegenError::Parse("missing __schema.types".to_string()))?;
 
+    let mut scalars: Vec<String> = Vec::new();
     let mut enums: Vec<EnumDef> = Vec::new();
     let mut input_objects: Vec<InputObjectDef> = Vec::new();
+    let mut interfaces: Vec<InterfaceDef> = Vec::new();
     let mut objects: Vec<ObjectDef> = Vec::new();
     let mut object_scalar_subsel: BTreeMap<String, String> = BTreeMap::new();
 
@@ -1044,6 +1144,11 @@ fn parse_full_schema_catalog(json_str: &str) -> Result<FullSchemaCatalog, Codege
         validate_ident(name)?;
         let kind = obj.get("kind").and_then(JsonValue::as_str).unwrap_or("");
         match kind {
+            "SCALAR" => {
+                if !matches!(name, "String" | "Int" | "Float" | "Boolean") {
+                    scalars.push(name.to_string());
+                }
+            }
             "ENUM" => {
                 let mut values = Vec::new();
                 if let Some(evs) = obj.get("enumValues").and_then(JsonValue::as_arr) {
@@ -1087,54 +1192,19 @@ fn parse_full_schema_catalog(json_str: &str) -> Result<FullSchemaCatalog, Codege
                 });
             }
             "OBJECT" => {
-                let mut fields = Vec::new();
-                let mut first_scalar: Option<String> = None;
-                let mut has_id = false;
-                if let Some(raw_fields) = obj.get("fields").and_then(JsonValue::as_arr) {
-                    for rf in raw_fields {
-                        let Some(fobj) = rf.as_obj() else { continue };
-                        let Some(fname) = fobj.get("name").and_then(JsonValue::as_str) else {
-                            continue;
-                        };
-                        if fname.starts_with('_') {
-                            continue;
-                        }
-                        validate_ident(fname)?;
-                        let mut args = Vec::new();
-                        if let Some(raw_args) = fobj.get("args").and_then(JsonValue::as_arr) {
-                            for ra in raw_args {
-                                let Some(aobj) = ra.as_obj() else { continue };
-                                let Some(aname) = aobj.get("name").and_then(JsonValue::as_str)
-                                else {
-                                    continue;
-                                };
-                                validate_ident(aname)?;
-                                let aty = aobj.get("type").ok_or_else(|| {
-                                    CodegenError::Parse("arg missing type".to_string())
-                                })?;
-                                args.push(SchemaArg {
-                                    name: aname.to_string(),
-                                    type_ref: TypeRef::from_json(aty)?,
-                                });
-                            }
-                        }
-                        let rt = fobj.get("type").map(TypeRef::from_json).transpose()?;
-                        if fname == "id" {
-                            has_id = true;
-                        }
-                        if first_scalar.is_none()
-                            && args.is_empty()
-                            && let Some(ref ret) = rt
-                            && let TypeRef::Named { kind: rk, .. } = unwrap_non_null(ret)
-                            && matches!(rk.as_str(), "SCALAR" | "ENUM")
+                let (fields, first_scalar, has_id) =
+                    parse_schema_fields(obj.get("fields").and_then(JsonValue::as_arr))?;
+                let mut obj_ifaces = Vec::new();
+                if let Some(raw_ifaces) = obj.get("interfaces").and_then(JsonValue::as_arr) {
+                    for iface in raw_ifaces {
+                        if let Some(iname) = iface
+                            .as_obj()
+                            .and_then(|m| m.get("name"))
+                            .and_then(JsonValue::as_str)
+                            && !iname.starts_with('_')
                         {
-                            first_scalar = Some(fname.to_string());
+                            obj_ifaces.push(iname.to_string());
                         }
-                        fields.push(ModuleField {
-                            name: fname.to_string(),
-                            args,
-                            return_type: rt,
-                        });
                     }
                 }
                 let subsel = if has_id {
@@ -1146,49 +1216,161 @@ fn parse_full_schema_catalog(json_str: &str) -> Result<FullSchemaCatalog, Codege
                 objects.push(ObjectDef {
                     name: name.to_string(),
                     fields,
+                    interfaces: obj_ifaces,
                 });
             }
             "INTERFACE" => {
+                let (fields, _, _) =
+                    parse_schema_fields(obj.get("fields").and_then(JsonValue::as_arr))?;
+                let mut possible_types = Vec::new();
+                if let Some(raw_pt) = obj.get("possibleTypes").and_then(JsonValue::as_arr) {
+                    for pt in raw_pt {
+                        if let Some(pt_name) = pt
+                            .as_obj()
+                            .and_then(|m| m.get("name"))
+                            .and_then(JsonValue::as_str)
+                            && !pt_name.starts_with('_')
+                        {
+                            possible_types.push(pt_name.to_string());
+                        }
+                    }
+                }
                 object_scalar_subsel.insert(name.to_string(), "id".to_string());
+                interfaces.push(InterfaceDef {
+                    name: name.to_string(),
+                    fields,
+                    possible_types,
+                });
             }
             _ => {}
         }
     }
 
+    scalars.sort();
+    scalars.dedup();
     enums.sort_by(|a, b| a.name.cmp(&b.name));
     input_objects.sort_by(|a, b| a.name.cmp(&b.name));
+    interfaces.sort_by(|a, b| a.name.cmp(&b.name));
     objects.sort_by(|a, b| a.name.cmp(&b.name));
 
     let public_object_names: std::collections::BTreeSet<String> =
         objects.iter().map(|o| o.name.clone()).collect();
+    let public_interface_names: std::collections::BTreeSet<String> =
+        interfaces.iter().map(|i| i.name.clone()).collect();
 
     Ok(FullSchemaCatalog {
+        scalars,
         enums,
         input_objects,
+        interfaces,
         objects,
         object_scalar_subsel,
         public_object_names,
+        public_interface_names,
     })
+}
+
+fn is_id_scalar_type(t: &TypeRef) -> bool {
+    matches!(
+        unwrap_non_null(t),
+        TypeRef::Named { kind, name } if kind == "SCALAR" && name == "ID"
+    )
+}
+
+fn rust_custom_scalar_type(name: &str) -> &'static str {
+    match name {
+        "ID" => "Id",
+        "Bytes" => "Bytes",
+        "JSON" => "Json",
+        "Platform" => "Platform",
+        "Void" => "Void",
+        _ => "String",
+    }
+}
+
+fn rust_scalar_leaf_type(t: &TypeRef) -> String {
+    match unwrap_non_null(t) {
+        TypeRef::List(elem) => format!("Vec<{}>", rust_scalar_leaf_type(elem)),
+        TypeRef::Named { kind, name } => match kind.as_str() {
+            "ENUM" | "INPUT_OBJECT" => name.clone(),
+            "SCALAR" => match name.as_str() {
+                "Int" => "i64".to_string(),
+                "Float" => "f64".to_string(),
+                "Boolean" => "bool".to_string(),
+                "String" => "String".to_string(),
+                other => rust_custom_scalar_type(other).to_string(),
+            },
+            _ => "String".to_string(),
+        },
+        TypeRef::NonNull(_) => "String".to_string(),
+    }
+}
+
+fn rust_type_for_target(
+    target: &str,
+    public_object_names: &std::collections::BTreeSet<String>,
+    public_interface_names: &std::collections::BTreeSet<String>,
+) -> Option<String> {
+    if public_interface_names.contains(target) {
+        Some(format!("{target}Client"))
+    } else if public_object_names.contains(target) {
+        Some(target.to_string())
+    } else {
+        None
+    }
 }
 
 /// Generates a complete, 100%-schema-covering `#![forbid(unsafe_code)]` Rust SDK module (`schema.rs`)
 /// backed strictly by `crate::DaggerClient` and `crate::SdkError`.
 pub fn render_rust_sdk_module(json_str: &str) -> Result<String, CodegenError> {
     let catalog = parse_full_schema_catalog(json_str)?;
+    let scalars = catalog.scalars;
     let enums = catalog.enums;
     let input_objects = catalog.input_objects;
+    let interfaces = catalog.interfaces;
     let objects = catalog.objects;
-    let object_scalar_subsel = catalog.object_scalar_subsel;
     let public_object_names = catalog.public_object_names;
+    let public_interface_names = catalog.public_interface_names;
 
-    let mut out = String::with_capacity(256 * 1024);
+    let mut out = String::with_capacity(512 * 1024);
     out.push_str("#![forbid(unsafe_code)]\n");
     out.push_str("// @generated by dagger-cabi-gen from upstream Dagger v1.0.1 introspection.\n");
     out.push_str("// Zero direct network or cryptography code exists here: executes strictly through `crate::DaggerClient`.\n\n");
-    out.push_str("use std::fmt::Write as _;\n\n");
-    out.push_str("use crate::{DaggerClient, SdkError};\n\n");
+    out.push_str("use std::fmt::{self, Write as _};\n\n");
+    out.push_str(
+        "use crate::{\n    DaggerClient, GraphQlErrorLocation, GraphQlErrorMessage, GraphQlExecError, GraphQlExtension,\n    GraphQlPathSegment, SdkError,\n};\n\n",
+    );
 
-    // Runtime GraphQL literal serialization + SelectionChain helpers
+    // Emit custom scalars + IntoId
+    for sc in &scalars {
+        let ty = rust_custom_scalar_type(sc);
+        out.push_str(&format!(
+            "#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]\npub struct {ty}(pub String);\n\n"
+        ));
+        out.push_str(&format!(
+            "impl From<&str> for {ty} {{\n    fn from(value: &str) -> Self {{\n        Self(value.to_string())\n    }}\n}}\n\n"
+        ));
+        out.push_str(&format!(
+            "impl From<String> for {ty} {{\n    fn from(value: String) -> Self {{\n        Self(value)\n    }}\n}}\n\n"
+        ));
+        out.push_str(&format!(
+            "impl From<{ty}> for String {{\n    fn from(value: {ty}) -> Self {{\n        value.0\n    }}\n}}\n\n"
+        ));
+        out.push_str(&format!(
+            "impl AsRef<str> for {ty} {{\n    fn as_ref(&self) -> &str {{\n        &self.0\n    }}\n}}\n\n"
+        ));
+        out.push_str(&format!(
+            "impl fmt::Display for {ty} {{\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {{\n        f.write_str(&self.0)\n    }}\n}}\n\n"
+        ));
+        out.push_str(&format!(
+            "impl PartialEq<&str> for {ty} {{\n    fn eq(&self, other: &&str) -> bool {{\n        self.0 == *other\n    }}\n}}\n\n"
+        ));
+        out.push_str(&format!(
+            "impl PartialEq<String> for {ty} {{\n    fn eq(&self, other: &String) -> bool {{\n        self.0 == *other\n    }}\n}}\n\n"
+        ));
+    }
+
+    // Core runtime: GqlLit, GqlArg, SelectionChain, GqlJsonParser, FromGqlJson, IntoId, Loadable
     out.push_str(
         r#"#[derive(Debug, Clone)]
 enum GqlLit {
@@ -1199,6 +1381,12 @@ enum GqlLit {
     Enum(&'static str),
     List(Vec<GqlLit>),
     InputObj(Vec<(&'static str, GqlLit)>),
+}
+
+#[derive(Debug, Clone)]
+enum GqlArg {
+    Lit(GqlLit),
+    Err(SdkError),
 }
 
 fn write_gql_str(out: &mut String, s: &str) {
@@ -1228,10 +1416,7 @@ impl GqlLit {
             }
             Self::Float(f) => {
                 if !f.is_finite() {
-                    return Err(SdkError {
-                        code: 1,
-                        message: "GraphQL float argument must be finite".to_string(),
-                    });
+                    return Err(SdkError::new(1, "GraphQL float argument must be finite"));
                 }
                 let _ = write!(out, "{f}");
             }
@@ -1297,15 +1482,59 @@ impl<T: ToGqlLit> ToGqlLit for Vec<T> {
     }
 }
 
+/// Converts a raw ID string or typed GraphQL object/interface handle into an [`Id`].
+pub trait IntoId {
+    fn into_id(self) -> Result<Id, SdkError>;
+}
+
+impl IntoId for Id {
+    fn into_id(self) -> Result<Id, SdkError> {
+        Ok(self)
+    }
+}
+
+impl IntoId for &Id {
+    fn into_id(self) -> Result<Id, SdkError> {
+        Ok(self.clone())
+    }
+}
+
+impl IntoId for String {
+    fn into_id(self) -> Result<Id, SdkError> {
+        Ok(Id(self))
+    }
+}
+
+impl IntoId for &String {
+    fn into_id(self) -> Result<Id, SdkError> {
+        Ok(Id(self.clone()))
+    }
+}
+
+impl IntoId for &str {
+    fn into_id(self) -> Result<Id, SdkError> {
+        Ok(Id(self.to_string()))
+    }
+}
+
+fn id_arg_from_into<T: IntoId>(val: T) -> GqlArg {
+    match val.into_id() {
+        Ok(id) => GqlArg::Lit(GqlLit::Str(id.0)),
+        Err(e) => GqlArg::Err(e),
+    }
+}
+
 #[derive(Debug, Clone)]
 struct SelectionStep {
     field: &'static str,
-    args: Vec<(&'static str, GqlLit)>,
+    alias: Option<String>,
+    is_inline_fragment: bool,
+    args: Vec<(&'static str, GqlArg)>,
     sub_fields: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Default)]
-struct SelectionChain {
+pub struct SelectionChain {
     steps: Vec<SelectionStep>,
 }
 
@@ -1313,16 +1542,55 @@ impl SelectionChain {
     fn push(
         &self,
         field: &'static str,
-        args: Vec<(&'static str, GqlLit)>,
+        args: Vec<(&'static str, GqlArg)>,
         sub_fields: Option<&'static str>,
     ) -> Self {
         let mut next = self.clone();
         next.steps.push(SelectionStep {
             field,
+            alias: None,
+            is_inline_fragment: false,
             args,
             sub_fields,
         });
         next
+    }
+
+    #[must_use]
+    pub fn select_with_alias(&self, alias: &str, field: &'static str) -> Self {
+        let mut next = self.clone();
+        next.steps.push(SelectionStep {
+            field,
+            alias: Some(alias.to_string()),
+            is_inline_fragment: false,
+            args: Vec::new(),
+            sub_fields: None,
+        });
+        next
+    }
+
+    #[must_use]
+    pub fn inline_fragment(&self, type_name: &'static str) -> Self {
+        let mut next = self.clone();
+        next.steps.push(SelectionStep {
+            field: type_name,
+            alias: None,
+            is_inline_fragment: true,
+            args: Vec::new(),
+            sub_fields: None,
+        });
+        next
+    }
+
+    #[must_use]
+    pub fn node_ref(id: &str, type_name: &'static str) -> Self {
+        Self::default()
+            .push(
+                "node",
+                vec![("id", GqlArg::Lit(GqlLit::Str(id.to_string())))],
+                None,
+            )
+            .inline_fragment(type_name)
     }
 
     fn build_gql(&self) -> Result<String, SdkError> {
@@ -1331,17 +1599,27 @@ impl SelectionChain {
             if i > 0 {
                 out.push('{');
             }
-            out.push_str(step.field);
-            if !step.args.is_empty() {
-                out.push('(');
-                for (j, (k, v)) in step.args.iter().enumerate() {
-                    if j > 0 {
-                        out.push(',');
-                    }
-                    let _ = write!(&mut out, "{k}:");
-                    v.format_gql(&mut out)?;
+            if step.is_inline_fragment {
+                let _ = write!(&mut out, "... on {}", step.field);
+            } else {
+                if let Some(ref alias) = step.alias {
+                    let _ = write!(&mut out, "{alias}:");
                 }
-                out.push(')');
+                out.push_str(step.field);
+                if !step.args.is_empty() {
+                    out.push('(');
+                    for (j, (k, v)) in step.args.iter().enumerate() {
+                        if j > 0 {
+                            out.push(',');
+                        }
+                        let _ = write!(&mut out, "{k}:");
+                        match v {
+                            GqlArg::Lit(lit) => lit.format_gql(&mut out)?,
+                            GqlArg::Err(err) => return Err(err.clone()),
+                        }
+                    }
+                    out.push(')');
+                }
             }
             if let Some(sub) = step.sub_fields {
                 let _ = write!(&mut out, "{{{sub}}}");
@@ -1368,12 +1646,9 @@ struct GqlJsonParser<'a> {
     pos: usize,
 }
 
-impl<'a> GqlJsonParser<'a> {
+impl GqlJsonParser<'_> {
     fn err(msg: impl Into<String>) -> SdkError {
-        SdkError {
-            code: 1,
-            message: format!("invalid GraphQL JSON response: {}", msg.into()),
-        }
+        SdkError::new(1, format!("invalid GraphQL JSON response: {}", msg.into()))
     }
 
     fn skip_ws(&mut self) {
@@ -1582,7 +1857,102 @@ impl<'a> GqlJsonParser<'a> {
     }
 }
 
-fn execute_leaf_raw(client: &DaggerClient, chain: &SelectionChain) -> Result<String, SdkError> {
+fn parse_gql_error_entries(val: &GqlJson) -> Vec<GraphQlErrorMessage> {
+    let GqlJson::Array(items) = val else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let GqlJson::Object(fields) = item else {
+            continue;
+        };
+        let mut message = String::new();
+        let mut locations = Vec::new();
+        let mut path = Vec::new();
+        let mut extensions = None;
+        for (fk, fv) in fields {
+            match (fk.as_str(), fv) {
+                ("message", GqlJson::Str(s)) => message.clone_from(s),
+                ("locations", GqlJson::Array(locs)) => {
+                    for loc in locs {
+                        if let GqlJson::Object(lf) = loc {
+                            let mut line = 0u32;
+                            let mut column = 0u32;
+                            for (lk, lv) in lf {
+                                if let GqlJson::Number(n) = lv {
+                                    if lk == "line" {
+                                        line = n.parse().unwrap_or(0);
+                                    } else if lk == "column" {
+                                        column = n.parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            locations.push(GraphQlErrorLocation { line, column });
+                        }
+                    }
+                }
+                ("path", GqlJson::Array(segs)) => {
+                    for seg in segs {
+                        match seg {
+                            GqlJson::Str(s) => path.push(GraphQlPathSegment::Field(s.clone())),
+                            GqlJson::Number(n) => {
+                                if let Ok(idx) = n.parse::<u32>() {
+                                    path.push(GraphQlPathSegment::Index(idx));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ("extensions", GqlJson::Object(ef)) => {
+                    let mut kind = None;
+                    let mut cmd = Vec::new();
+                    let mut exit_code = 0i32;
+                    let mut stdout = String::new();
+                    let mut stderr = String::new();
+                    for (ek, ev) in ef {
+                        match (ek.as_str(), ev) {
+                            ("_type", GqlJson::Str(s)) => kind = Some(s.clone()),
+                            ("cmd", GqlJson::Array(cs)) => {
+                                for c in cs {
+                                    if let GqlJson::Str(s) = c {
+                                        cmd.push(s.clone());
+                                    }
+                                }
+                            }
+                            ("exitCode", GqlJson::Number(n)) => {
+                                exit_code = n.parse().unwrap_or(0);
+                            }
+                            ("stdout", GqlJson::Str(s)) => stdout.clone_from(s),
+                            ("stderr", GqlJson::Str(s)) => stderr.clone_from(s),
+                            _ => {}
+                        }
+                    }
+                    extensions = Some(if kind.as_deref() == Some("EXEC_ERROR") {
+                        GraphQlExtension::ExecError(GraphQlExecError {
+                            cmd,
+                            exit_code,
+                            stdout,
+                            stderr,
+                        })
+                    } else {
+                        GraphQlExtension::Other { kind }
+                    });
+                }
+                _ => {}
+            }
+        }
+        out.push(GraphQlErrorMessage {
+            message,
+            locations,
+            path,
+            extensions,
+        });
+    }
+    out
+}
+
+fn execute_and_navigate(client: &DaggerClient, chain: &SelectionChain) -> Result<GqlJson, SdkError> {
     let gql = chain.build_gql()?;
     let resp = client.execute_graphql(&gql, None)?;
     let mut parser = GqlJsonParser {
@@ -1595,7 +1965,7 @@ fn execute_leaf_raw(client: &DaggerClient, chain: &SelectionChain) -> Result<Str
         return Err(GqlJsonParser::err("trailing data after JSON response"));
     }
     let GqlJson::Object(entries) = root else {
-        return Ok(resp);
+        return Err(GqlJsonParser::err("expected JSON object envelope"));
     };
     let mut data_val: Option<GqlJson> = None;
     for (k, v) in entries {
@@ -1606,34 +1976,157 @@ fn execute_leaf_raw(client: &DaggerClient, chain: &SelectionChain) -> Result<Str
                 _ => true,
             };
             if has_err {
-                return Err(SdkError {
-                    code: 1,
-                    message: format!("GraphQL domain error: {resp}"),
-                });
+                let parsed_errors = parse_gql_error_entries(&v);
+                let msg = parsed_errors
+                    .first()
+                    .map(|e| e.message.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("GraphQL domain error: {resp}"));
+                return Err(SdkError::graphql_domain(msg, parsed_errors));
             }
         } else if k == "data" {
             data_val = Some(v);
         }
     }
-    let mut cur = data_val.ok_or_else(|| SdkError {
-        code: 1,
-        message: format!("GraphQL response missing data field: {resp}"),
-    })?;
-    while let GqlJson::Object(mut obj) = cur {
-        if obj.len() == 1 {
-            let (_, v) = obj.pop().ok_or_else(|| GqlJsonParser::err("empty object"))?;
-            cur = v;
-        } else {
-            return Ok(resp);
+    let mut cur = data_val
+        .ok_or_else(|| SdkError::new(1, format!("GraphQL response missing data field: {resp}")))?;
+    for step in &chain.steps {
+        if step.is_inline_fragment {
+            continue;
+        }
+        let key = step.alias.as_deref().unwrap_or(step.field);
+        match cur {
+            GqlJson::Object(entries) => {
+                cur = entries
+                    .into_iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v)
+                    .unwrap_or(GqlJson::Null);
+            }
+            GqlJson::Null => return Ok(GqlJson::Null),
+            _ => return Err(GqlJsonParser::err(format!("expected object at '{key}'"))),
         }
     }
-    Ok(match cur {
-        GqlJson::Str(s) => s,
-        GqlJson::Bool(b) => if b { "true" } else { "false" }.to_string(),
-        GqlJson::Number(n) => n,
-        GqlJson::Null => String::new(),
-        GqlJson::Array(_) | GqlJson::Object(_) => resp,
-    })
+    Ok(cur)
+}
+
+trait FromGqlJson: Sized {
+    fn from_gql_json(val: GqlJson) -> Result<Self, SdkError>;
+}
+
+impl FromGqlJson for String {
+    fn from_gql_json(val: GqlJson) -> Result<Self, SdkError> {
+        match val {
+            GqlJson::Str(s) => Ok(s),
+            GqlJson::Bool(b) => Ok(if b { "true" } else { "false" }.to_string()),
+            GqlJson::Number(n) => Ok(n),
+            GqlJson::Null => Err(GqlJsonParser::err("expected string, got null")),
+            _ => Err(GqlJsonParser::err("expected string value")),
+        }
+    }
+}
+
+impl FromGqlJson for i64 {
+    fn from_gql_json(val: GqlJson) -> Result<Self, SdkError> {
+        match val {
+            GqlJson::Number(n) | GqlJson::Str(n) => n
+                .parse::<i64>()
+                .map_err(|_| GqlJsonParser::err(format!("expected i64, got '{n}'"))),
+            _ => Err(GqlJsonParser::err("expected integer value")),
+        }
+    }
+}
+
+impl FromGqlJson for f64 {
+    fn from_gql_json(val: GqlJson) -> Result<Self, SdkError> {
+        match val {
+            GqlJson::Number(n) | GqlJson::Str(n) => n
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| GqlJsonParser::err(format!("expected finite f64, got '{n}'"))),
+            _ => Err(GqlJsonParser::err("expected float value")),
+        }
+    }
+}
+
+impl FromGqlJson for bool {
+    fn from_gql_json(val: GqlJson) -> Result<Self, SdkError> {
+        match val {
+            GqlJson::Bool(b) => Ok(b),
+            GqlJson::Str(s) => s
+                .parse::<bool>()
+                .map_err(|_| GqlJsonParser::err(format!("expected bool, got '{s}'"))),
+            _ => Err(GqlJsonParser::err("expected boolean value")),
+        }
+    }
+}
+
+impl<T: FromGqlJson> FromGqlJson for Option<T> {
+    fn from_gql_json(val: GqlJson) -> Result<Self, SdkError> {
+        match val {
+            GqlJson::Null => Ok(None),
+            other => T::from_gql_json(other).map(Some),
+        }
+    }
+}
+
+impl<T: FromGqlJson> FromGqlJson for Vec<T> {
+    fn from_gql_json(val: GqlJson) -> Result<Self, SdkError> {
+        match val {
+            GqlJson::Array(items) => items.into_iter().map(T::from_gql_json).collect(),
+            GqlJson::Null => Ok(Vec::new()),
+            _ => Err(GqlJsonParser::err("expected array value")),
+        }
+    }
+}
+
+fn execute_leaf<T: FromGqlJson>(client: &DaggerClient, chain: &SelectionChain) -> Result<T, SdkError> {
+    let val = execute_and_navigate(client, chain)?;
+    T::from_gql_json(val)
+}
+
+fn extract_object_id(val: GqlJson) -> Result<Option<Id>, SdkError> {
+    match val {
+        GqlJson::Null => Ok(None),
+        GqlJson::Object(entries) => {
+            if entries.is_empty() {
+                return Ok(None);
+            }
+            match entries
+                .into_iter()
+                .find(|(k, _)| k == "id")
+                .map(|(_, v)| v)
+            {
+                Some(GqlJson::Str(s)) => Ok(Some(Id(s))),
+                Some(GqlJson::Null) | None => Ok(None),
+                _ => Err(GqlJsonParser::err("expected string 'id' field")),
+            }
+        }
+        _ => Err(GqlJsonParser::err("expected object or null for node id")),
+    }
+}
+
+fn execute_leaf_opt_id(client: &DaggerClient, chain: &SelectionChain) -> Result<Option<Id>, SdkError> {
+    let val = execute_and_navigate(client, chain)?;
+    extract_object_id(val)
+}
+
+fn execute_leaf_id_list(client: &DaggerClient, chain: &SelectionChain) -> Result<Vec<Id>, SdkError> {
+    let val = execute_and_navigate(client, chain)?;
+    match val {
+        GqlJson::Null => Ok(Vec::new()),
+        GqlJson::Array(items) => {
+            let mut ids = Vec::with_capacity(items.len());
+            for item in items {
+                let id = extract_object_id(item)?
+                    .ok_or_else(|| GqlJsonParser::err("list object entry missing string 'id'"))?;
+                ids.push(id);
+            }
+            Ok(ids)
+        }
+        _ => Err(GqlJsonParser::err("expected array of object ids")),
+    }
 }
 
 /// Entry point for the generated 100%-coverage Dagger `v1.0.1` client.
@@ -1647,6 +2140,23 @@ pub fn query(client: &DaggerClient) -> Query<'_> {
 
 "#,
     );
+
+    // ToGqlLit + FromGqlJson for custom scalars
+    for sc in &scalars {
+        let ty = rust_custom_scalar_type(sc);
+        out.push_str(&format!(
+            "impl ToGqlLit for {ty} {{\n    fn to_gql_lit(&self) -> GqlLit {{\n        GqlLit::Str(self.0.clone())\n    }}\n}}\n\n"
+        ));
+        if ty == "Void" {
+            out.push_str(
+                "impl FromGqlJson for Void {\n    fn from_gql_json(val: GqlJson) -> Result<Self, SdkError> {\n        match val {\n            GqlJson::Null => Ok(Self(String::new())),\n            GqlJson::Str(s) => Ok(Self(s)),\n            _ => Err(GqlJsonParser::err(\"expected Void (null or string)\")),\n        }\n    }\n}\n\n",
+            );
+        } else {
+            out.push_str(&format!(
+                "impl FromGqlJson for {ty} {{\n    fn from_gql_json(val: GqlJson) -> Result<Self, SdkError> {{\n        match val {{\n            GqlJson::Str(s) => Ok(Self(s)),\n            _ => Err(GqlJsonParser::err(\"expected string scalar '{ty}'\")),\n        }}\n    }}\n}}\n\n"
+            ));
+        }
+    }
 
     // Emit all ENUMs
     for e in &enums {
@@ -1666,10 +2176,25 @@ pub fn query(client: &DaggerClient) -> Query<'_> {
             let vident = to_pascal_case(val);
             out.push_str(&format!("            Self::{vident} => \"{val}\",\n"));
         }
-        out.push_str("        }\n    }\n}\n\n");
+        out.push_str("        }\n    }\n\n");
+        out.push_str(
+            "    pub fn from_gql_enum(raw: &str) -> Result<Self, SdkError> {\n        match raw {\n",
+        );
+        for val in &e.values {
+            let vident = to_pascal_case(val);
+            out.push_str(&format!("            \"{val}\" => Ok(Self::{vident}),\n"));
+        }
+        out.push_str(&format!(
+            "            other => Err(GqlJsonParser::err(format!(\"unknown enum value '{{other}}' for {}\"))),\n        }}\n    }}\n}}\n\n",
+            e.name
+        ));
         out.push_str(&format!(
             "impl ToGqlLit for {} {{\n    fn to_gql_lit(&self) -> GqlLit {{\n        GqlLit::Enum(self.as_gql_enum())\n    }}\n}}\n\n",
             e.name
+        ));
+        out.push_str(&format!(
+            "impl FromGqlJson for {} {{\n    fn from_gql_json(val: GqlJson) -> Result<Self, SdkError> {{\n        match val {{\n            GqlJson::Str(s) => Self::from_gql_enum(&s),\n            _ => Err(GqlJsonParser::err(\"expected enum string for {}\")),\n        }}\n    }}\n}}\n\n",
+            e.name, e.name
         ));
     }
 
@@ -1724,228 +2249,1089 @@ pub fn query(client: &DaggerClient) -> Query<'_> {
         out.push_str("        GqlLit::InputObj(fields)\n    }\n}\n\n");
     }
 
-    // Emit all 94 public OBJECT structs + Opts structs + methods
-    for obj in &objects {
-        let pascal_obj = &obj.name;
-        out.push_str("#[derive(Clone)]\n");
-        out.push_str(&format!(
-            "pub struct {pascal_obj}<'a> {{\n    client: &'a DaggerClient,\n    chain: SelectionChain,\n}}\n\n"
+    // Helper closure to emit a struct + Opts + inherent impl (shared by objects and interface *Client structs)
+    let emit_object_struct_and_impl =
+        |out: &mut String, struct_name: &str, graphql_name: &str, fields: &[ModuleField]| {
+            out.push_str("#[derive(Clone)]\n");
+            out.push_str(&format!(
+            "pub struct {struct_name}<'a> {{\n    client: &'a DaggerClient,\n    chain: SelectionChain,\n}}\n\n"
         ));
 
-        // Optional-argument structs for fields with optional parameters
-        for f in &obj.fields {
-            let opt_args: Vec<&SchemaArg> = f
-                .args
-                .iter()
-                .filter(|a| !matches!(a.type_ref, TypeRef::NonNull(_)))
-                .collect();
-            if opt_args.is_empty() {
-                continue;
-            }
-            let opts_struct = format!("{pascal_obj}{}Opts", to_pascal_case(&f.name));
-            out.push_str("#[derive(Debug, Clone, Default, PartialEq)]\n");
-            out.push_str(&format!("pub struct {opts_struct} {{\n"));
-            for a in opt_args {
-                let rname = rust_ident(&a.name);
-                let rty = rust_owned_arg_type(&a.type_ref);
-                out.push_str(&format!("    pub {rname}: Option<{rty}>,\n"));
-            }
-            out.push_str("}\n\n");
-        }
-
-        out.push_str(&format!("impl<'a> {pascal_obj}<'a> {{\n"));
-        for f in &obj.fields {
-            let rfield = rust_ident(&f.name);
-            let req_args: Vec<&SchemaArg> = f
-                .args
-                .iter()
-                .filter(|a| matches!(a.type_ref, TypeRef::NonNull(_)))
-                .collect();
-            let opt_args: Vec<&SchemaArg> = f
-                .args
-                .iter()
-                .filter(|a| !matches!(a.type_ref, TypeRef::NonNull(_)))
-                .collect();
-            let opts_struct = format!("{pascal_obj}{}Opts", to_pascal_case(&f.name));
-
-            let (ret_rust_ty, subsel_lit, is_object_builder, scalar_parse_expr) = match &f
-                .return_type
-            {
-                Some(rt) => {
-                    let bname = rt.base_name();
-                    if !is_list_type(rt) && public_object_names.contains(bname) {
-                        (
-                            format!("{bname}<'a>"),
-                            "None".to_string(),
-                            true,
-                            String::new(),
-                        )
-                    } else if matches!(unwrap_non_null(rt), TypeRef::List(_))
-                        && let Some(sub) = object_scalar_subsel.get(bname)
-                    {
-                        (
-                            "Result<String, SdkError>".to_string(),
-                            format!("Some(\"{sub}\")"),
-                            false,
-                            "execute_leaf_raw(self.client, &chain)".to_string(),
-                        )
-                    } else if matches!(
-                        unwrap_non_null(rt),
-                        TypeRef::Named { kind, .. } if kind == "INTERFACE"
-                    ) {
-                        let sub = object_scalar_subsel
-                            .get(bname)
-                            .map(String::as_str)
-                            .unwrap_or("id");
-                        (
-                            "Result<String, SdkError>".to_string(),
-                            format!("Some(\"{sub}\")"),
-                            false,
-                            "execute_leaf_raw(self.client, &chain)".to_string(),
-                        )
-                    } else if !is_list_type(rt) && bname == "Boolean" {
-                        (
-                            "Result<bool, SdkError>".to_string(),
-                            "None".to_string(),
-                            false,
-                            "execute_leaf_raw(self.client, &chain).and_then(|s| s.parse::<bool>().map_err(|_| SdkError { code: 1, message: format!(\"expected bool, got '{s}'\") }))".to_string(),
-                        )
-                    } else if !is_list_type(rt) && bname == "Int" {
-                        (
-                            "Result<i64, SdkError>".to_string(),
-                            "None".to_string(),
-                            false,
-                            "execute_leaf_raw(self.client, &chain).and_then(|s| s.parse::<i64>().map_err(|_| SdkError { code: 1, message: format!(\"expected i64, got '{s}'\") }))".to_string(),
-                        )
-                    } else if !is_list_type(rt) && bname == "Float" {
-                        (
-                            "Result<f64, SdkError>".to_string(),
-                            "None".to_string(),
-                            false,
-                            "execute_leaf_raw(self.client, &chain).and_then(|s| s.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| SdkError { code: 1, message: format!(\"expected finite f64, got '{s}'\") }))".to_string(),
-                        )
-                    } else {
-                        (
-                            "Result<String, SdkError>".to_string(),
-                            "None".to_string(),
-                            false,
-                            "execute_leaf_raw(self.client, &chain)".to_string(),
-                        )
-                    }
+            for f in fields {
+                let opt_args: Vec<&SchemaArg> = f
+                    .args
+                    .iter()
+                    .filter(|a| !matches!(a.type_ref, TypeRef::NonNull(_)))
+                    .collect();
+                if opt_args.is_empty() {
+                    continue;
                 }
-                None => (
-                    "Result<String, SdkError>".to_string(),
-                    "None".to_string(),
-                    false,
-                    "execute_leaf_raw(self.client, &chain)".to_string(),
-                ),
-            };
-
-            let mut req_sig = String::new();
-            for a in &req_args {
-                let pname = rust_ident(&a.name);
-                let (pty, _) = rust_required_param_type(&a.type_ref);
-                let _ = write!(&mut req_sig, ", {pname}: {pty}");
+                let opts_struct = format!("{struct_name}{}Opts", to_pascal_case(&f.name));
+                out.push_str("#[derive(Debug, Clone, Default, PartialEq)]\n");
+                out.push_str(&format!("pub struct {opts_struct} {{\n"));
+                for a in opt_args {
+                    let rname = rust_ident(&a.name);
+                    let rty = rust_owned_arg_type(&a.type_ref);
+                    out.push_str(&format!("    pub {rname}: Option<{rty}>,\n"));
+                }
+                out.push_str("}\n\n");
             }
 
-            // Primary method (without opts, or only method when no optional args exist)
-            if opt_args.is_empty() {
-                out.push_str(&format!(
-                    "    pub fn {rfield}(&self{req_sig}) -> {ret_rust_ty} {{\n"
-                ));
-                if req_args.is_empty() {
-                    out.push_str("        let gql_args = Vec::new();\n");
-                } else {
-                    out.push_str("        let gql_args = vec![\n");
-                    for a in &req_args {
-                        let pname = rust_ident(&a.name);
-                        let (_, conv) = rust_required_param_type(&a.type_ref);
-                        let expr = if conv.is_empty() {
-                            format!("{pname}.to_gql_lit()")
+            out.push_str(&format!("impl<'a> {struct_name}<'a> {{\n"));
+            for f in fields {
+                let rfield = rust_ident(&f.name);
+                let req_args: Vec<&SchemaArg> = f
+                    .args
+                    .iter()
+                    .filter(|a| matches!(a.type_ref, TypeRef::NonNull(_)))
+                    .collect();
+                let opt_args: Vec<&SchemaArg> = f
+                    .args
+                    .iter()
+                    .filter(|a| !matches!(a.type_ref, TypeRef::NonNull(_)))
+                    .collect();
+                let opts_struct = format!("{struct_name}{}Opts", to_pascal_case(&f.name));
+
+                enum FieldKind {
+                    Builder(String),
+                    ConvertId(String),
+                    NullableObj(String),
+                    ObjList(String),
+                    Leaf(String),
+                }
+
+                let kind = match &f.return_type {
+                    Some(rt) => {
+                        let bname = rt.base_name();
+                        let is_non_null = matches!(rt, TypeRef::NonNull(_));
+                        let is_list = is_list_type(rt);
+                        if f.name != "id"
+                            && !is_list
+                            && is_id_scalar_type(rt)
+                            && let Some(ref target) = f.expected_type
+                            && let Some(target_ty) = rust_type_for_target(
+                                target,
+                                &public_object_names,
+                                &public_interface_names,
+                            )
+                        {
+                            FieldKind::ConvertId(target_ty)
+                        } else if !is_list
+                            && let Some(target_ty) = rust_type_for_target(
+                                bname,
+                                &public_object_names,
+                                &public_interface_names,
+                            )
+                        {
+                            if is_non_null {
+                                FieldKind::Builder(target_ty)
+                            } else {
+                                FieldKind::NullableObj(target_ty)
+                            }
+                        } else if is_list
+                            && let Some(target_ty) = rust_type_for_target(
+                                bname,
+                                &public_object_names,
+                                &public_interface_names,
+                            )
+                        {
+                            FieldKind::ObjList(target_ty)
+                        } else if is_list {
+                            let elem_ty = match unwrap_non_null(rt) {
+                                TypeRef::List(inner) => rust_scalar_leaf_type(inner),
+                                _ => "String".to_string(),
+                            };
+                            FieldKind::Leaf(format!("Vec<{elem_ty}>"))
                         } else {
-                            format!("{pname}.{conv}.to_gql_lit()")
-                        };
-                        out.push_str(&format!("            (\"{}\", {expr}),\n", a.name));
+                            let leaf = rust_scalar_leaf_type(rt);
+                            if is_non_null {
+                                FieldKind::Leaf(leaf)
+                            } else {
+                                FieldKind::Leaf(format!("Option<{leaf}>"))
+                            }
+                        }
                     }
-                    out.push_str("        ];\n");
-                }
-                out.push_str(&format!(
-                    "        let chain = self.chain.push(\"{}\", gql_args, {subsel_lit});\n",
-                    f.name
-                ));
-                if let Some(rt) = f.return_type.as_ref().filter(|_| is_object_builder) {
-                    let bname = rt.base_name();
-                    out.push_str(&format!(
-                        "        {bname} {{ client: self.client, chain }}\n"
-                    ));
-                } else {
-                    out.push_str(&format!("        {scalar_parse_expr}\n"));
-                }
-                out.push_str("    }\n\n");
-            } else {
-                let rfield_opts = format!("{}_opts", rfield.trim_end_matches('_'));
-                // Default-opts delegating convenience method
-                out.push_str(&format!(
-                    "    pub fn {rfield}(&self{req_sig}) -> {ret_rust_ty} {{\n"
-                ));
-                if req_args.is_empty() {
-                    out.push_str(&format!("        self.{rfield_opts}(Default::default())\n"));
-                } else {
-                    let fwd = req_args
-                        .iter()
-                        .map(|a| rust_ident(&a.name))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    out.push_str(&format!(
-                        "        self.{rfield_opts}({fwd}, Default::default())\n"
-                    ));
-                }
-                out.push_str("    }\n\n");
+                    None => FieldKind::Leaf("String".to_string()),
+                };
 
-                // `_opts` variant accepting full optional config struct
-                out.push_str(&format!(
+                let (ret_rust_ty, subsel_lit) = match &kind {
+                    FieldKind::Builder(t) => (format!("{t}<'a>"), "None"),
+                    FieldKind::ConvertId(t) => (format!("Result<{t}<'a>, SdkError>"), "None"),
+                    FieldKind::NullableObj(t) => {
+                        (format!("Result<Option<{t}<'a>>, SdkError>"), "Some(\"id\")")
+                    }
+                    FieldKind::ObjList(t) => {
+                        (format!("Result<Vec<{t}<'a>>, SdkError>"), "Some(\"id\")")
+                    }
+                    FieldKind::Leaf(t) => (format!("Result<{t}, SdkError>"), "None"),
+                };
+
+                let emit_body = |out: &mut String, indent: &str| {
+                    out.push_str(&format!(
+                        "{indent}let chain = self.chain.push(\"{}\", gql_args, {subsel_lit});\n",
+                        f.name
+                    ));
+                    match &kind {
+                        FieldKind::Builder(t) => {
+                            out.push_str(&format!(
+                                "{indent}{t} {{ client: self.client, chain }}\n"
+                            ));
+                        }
+                        FieldKind::ConvertId(t) => {
+                            out.push_str(&format!(
+                                "{indent}let id: Id = execute_leaf(self.client, &chain)?;\n"
+                            ));
+                            out.push_str(&format!(
+                            "{indent}Ok({t}::from_selection(self.client, SelectionChain::node_ref(&id.0, {t}::graphql_type())))\n"
+                        ));
+                        }
+                        FieldKind::NullableObj(t) => {
+                            out.push_str(&format!(
+                                "{indent}let id = execute_leaf_opt_id(self.client, &chain)?;\n"
+                            ));
+                            out.push_str(&format!(
+                            "{indent}Ok(id.map(|id| {t}::from_selection(self.client, SelectionChain::node_ref(&id.0, {t}::graphql_type()))))\n"
+                        ));
+                        }
+                        FieldKind::ObjList(t) => {
+                            out.push_str(&format!(
+                                "{indent}let ids = execute_leaf_id_list(self.client, &chain)?;\n"
+                            ));
+                            out.push_str(&format!(
+                            "{indent}Ok(ids.into_iter().map(|id| {t}::from_selection(self.client, SelectionChain::node_ref(&id.0, {t}::graphql_type()))).collect())\n"
+                        ));
+                        }
+                        FieldKind::Leaf(t) => {
+                            out.push_str(&format!(
+                                "{indent}execute_leaf::<{t}>(self.client, &chain)\n"
+                            ));
+                        }
+                    }
+                };
+
+                let mut req_sig = String::new();
+                for a in &req_args {
+                    let pname = rust_ident(&a.name);
+                    if is_id_scalar_type(&a.type_ref) && !is_list_type(&a.type_ref) {
+                        let _ = write!(&mut req_sig, ", {pname}: impl IntoId");
+                    } else {
+                        let (pty, _) = rust_required_param_type(&a.type_ref);
+                        let _ = write!(&mut req_sig, ", {pname}: {pty}");
+                    }
+                }
+
+                let emit_req_args = |out: &mut String, mutable: bool| {
+                    if req_args.is_empty() {
+                        if mutable {
+                            out.push_str("        let mut gql_args = Vec::new();\n");
+                        } else {
+                            out.push_str("        let gql_args = Vec::new();\n");
+                        }
+                    } else {
+                        let kw = if mutable { "let mut" } else { "let" };
+                        out.push_str(&format!("        {kw} gql_args = vec![\n"));
+                        for a in &req_args {
+                            let pname = rust_ident(&a.name);
+                            let expr =
+                                if is_id_scalar_type(&a.type_ref) && !is_list_type(&a.type_ref) {
+                                    format!("id_arg_from_into({pname})")
+                                } else {
+                                    let (_, conv) = rust_required_param_type(&a.type_ref);
+                                    if conv.is_empty() {
+                                        format!("GqlArg::Lit({pname}.to_gql_lit())")
+                                    } else {
+                                        format!("GqlArg::Lit({pname}.{conv}.to_gql_lit())")
+                                    }
+                                };
+                            out.push_str(&format!("            (\"{}\", {expr}),\n", a.name));
+                        }
+                        out.push_str("        ];\n");
+                    }
+                };
+
+                if opt_args.is_empty() {
+                    out.push_str(&format!(
+                        "    pub fn {rfield}(&self{req_sig}) -> {ret_rust_ty} {{\n"
+                    ));
+                    emit_req_args(out, false);
+                    emit_body(out, "        ");
+                    out.push_str("    }\n\n");
+                } else {
+                    let rfield_opts = format!("{}_opts", rfield.trim_end_matches('_'));
+                    out.push_str(&format!(
+                        "    pub fn {rfield}(&self{req_sig}) -> {ret_rust_ty} {{\n"
+                    ));
+                    if req_args.is_empty() {
+                        out.push_str(&format!("        self.{rfield_opts}(Default::default())\n"));
+                    } else {
+                        let fwd = req_args
+                            .iter()
+                            .map(|a| rust_ident(&a.name))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        out.push_str(&format!(
+                            "        self.{rfield_opts}({fwd}, Default::default())\n"
+                        ));
+                    }
+                    out.push_str("    }\n\n");
+
+                    out.push_str(&format!(
                     "    pub fn {rfield_opts}(&self{req_sig}, opts: {opts_struct}) -> {ret_rust_ty} {{\n"
                 ));
-                if req_args.is_empty() {
-                    out.push_str("        let mut gql_args = Vec::new();\n");
-                } else {
-                    out.push_str("        let mut gql_args = vec![\n");
-                    for a in &req_args {
+                    emit_req_args(out, true);
+                    for a in &opt_args {
                         let pname = rust_ident(&a.name);
-                        let (_, conv) = rust_required_param_type(&a.type_ref);
-                        let expr = if conv.is_empty() {
-                            format!("{pname}.to_gql_lit()")
-                        } else {
-                            format!("{pname}.{conv}.to_gql_lit()")
-                        };
-                        out.push_str(&format!("            (\"{}\", {expr}),\n", a.name));
-                    }
-                    out.push_str("        ];\n");
-                }
-                for a in &opt_args {
-                    let pname = rust_ident(&a.name);
-                    out.push_str(&format!(
-                        "        if let Some(ref v) = opts.{pname} {{\n            gql_args.push((\"{}\", v.to_gql_lit()));\n        }}\n",
+                        out.push_str(&format!(
+                        "        if let Some(ref v) = opts.{pname} {{\n            gql_args.push((\"{}\", GqlArg::Lit(v.to_gql_lit())));\n        }}\n",
                         a.name
                     ));
+                    }
+                    emit_body(out, "        ");
+                    out.push_str("    }\n\n");
                 }
+            }
+            out.push_str("}\n\n");
+
+            let has_id = fields.iter().any(|f| f.name == "id");
+            if has_id {
                 out.push_str(&format!(
-                    "        let chain = self.chain.push(\"{}\", gql_args, {subsel_lit});\n",
-                    f.name
-                ));
-                if let Some(rt) = f.return_type.as_ref().filter(|_| is_object_builder) {
-                    let bname = rt.base_name();
-                    out.push_str(&format!(
-                        "        {bname} {{ client: self.client, chain }}\n"
-                    ));
+                "impl<'a> Loadable<'a> for {struct_name}<'a> {{\n    fn graphql_type() -> &'static str {{\n        \"{graphql_name}\"\n    }}\n\n    fn inline_fragment() -> &'static str {{\n        \"... on {graphql_name}\"\n    }}\n\n    fn from_selection(client: &'a DaggerClient, chain: SelectionChain) -> Self {{\n        Self {{ client, chain }}\n    }}\n}}\n\n"
+            ));
+                out.push_str(&format!(
+                "impl<'a> IntoId for {struct_name}<'a> {{\n    fn into_id(self) -> Result<Id, SdkError> {{\n        self.id()\n    }}\n}}\n\n"
+            ));
+                out.push_str(&format!(
+                "impl<'a> IntoId for &{struct_name}<'a> {{\n    fn into_id(self) -> Result<Id, SdkError> {{\n        self.id()\n    }}\n}}\n\n"
+            ));
+            }
+        };
+
+    // Emit Loadable trait and Query::{r#ref, ref_node, load}
+    out.push_str(
+        r#"/// GraphQL object or interface types that can be addressed by ID via `node(id:) { ... on Type }`.
+pub trait Loadable<'a>: Sized {
+    /// GraphQL type name (for example `"Container"` or `"Node"`).
+    fn graphql_type() -> &'static str;
+
+    /// Inline GraphQL fragment selector (for example `"... on Container"`).
+    fn inline_fragment() -> &'static str;
+
+    /// Constructs a handle from the owning client and selection chain.
+    fn from_selection(client: &'a DaggerClient, chain: SelectionChain) -> Self;
+}
+
+impl<'a> Query<'a> {
+    /// Returns a lazy typed handle for a GraphQL node ID using an inline fragment.
+    #[must_use]
+    pub fn r#ref<T: Loadable<'a>>(&self, id: impl IntoId) -> T {
+        let chain = match id.into_id() {
+            Ok(resolved) => SelectionChain::node_ref(&resolved.0, T::graphql_type()),
+            Err(err) => self
+                .chain
+                .push("node", vec![("id", GqlArg::Err(err))], None)
+                .inline_fragment(T::graphql_type()),
+        };
+        T::from_selection(self.client, chain)
+    }
+
+    /// Alias for [`Self::r#ref`] without raw identifier syntax.
+    #[must_use]
+    pub fn ref_node<T: Loadable<'a>>(&self, id: impl IntoId) -> T {
+        self.r#ref(id)
+    }
+
+    /// Verifies that `id` resolves to concrete GraphQL type `T` before returning a handle.
+    pub fn load<T: Loadable<'a>>(&self, id: impl IntoId) -> Result<T, SdkError> {
+        let resolved = id.into_id()?;
+        let check_chain = SelectionChain::node_ref(&resolved.0, T::graphql_type())
+            .push(
+                "id",
+                Vec::new(),
+                None,
+            );
+        // Strip the extra `{id}` step into `sub_fields` on the inline fragment so JSON stays flat under `node`.
+        let mut steps = check_chain.steps;
+        let _ = steps.pop();
+        if let Some(last) = steps.last_mut() {
+            last.sub_fields = Some("id");
+        }
+        let query_chain = SelectionChain { steps };
+        match execute_leaf_opt_id(self.client, &query_chain)? {
+            Some(_) => Ok(self.r#ref::<T>(resolved)),
+            None => Err(SdkError::new(
+                1,
+                format!(
+                    "node did not match expected GraphQL type '{}'",
+                    T::graphql_type()
+                ),
+            )),
+        }
+    }
+}
+
+"#,
+    );
+
+    // Helper to compute trait method return type & signature
+    let format_trait_sig = |iface_name: &str, f: &ModuleField| -> (String, String, bool) {
+        let rfield = rust_ident(&f.name);
+        let req_args: Vec<&SchemaArg> = f
+            .args
+            .iter()
+            .filter(|a| matches!(a.type_ref, TypeRef::NonNull(_)))
+            .collect();
+        let mut sig = String::new();
+        for a in &req_args {
+            let pname = rust_ident(&a.name);
+            if is_id_scalar_type(&a.type_ref) && !is_list_type(&a.type_ref) {
+                let _ = write!(&mut sig, ", {pname}: impl IntoId");
+            } else {
+                let (pty, _) = rust_required_param_type(&a.type_ref);
+                let _ = write!(&mut sig, ", {pname}: {pty}");
+            }
+        }
+        let mut needs_sized = false;
+        let ret = match &f.return_type {
+            Some(rt) => {
+                let bname = rt.base_name();
+                let is_non_null = matches!(rt, TypeRef::NonNull(_));
+                let is_list = is_list_type(rt);
+                if f.name != "id"
+                    && !is_list
+                    && is_id_scalar_type(rt)
+                    && let Some(ref target) = f.expected_type
+                {
+                    if target == iface_name {
+                        needs_sized = true;
+                        "Result<Self, SdkError>".to_string()
+                    } else if let Some(target_ty) =
+                        rust_type_for_target(target, &public_object_names, &public_interface_names)
+                    {
+                        format!("Result<{target_ty}<'a>, SdkError>")
+                    } else {
+                        "Result<Id, SdkError>".to_string()
+                    }
+                } else if !is_list
+                    && let Some(target_ty) =
+                        rust_type_for_target(bname, &public_object_names, &public_interface_names)
+                {
+                    if is_non_null {
+                        format!("{target_ty}<'a>")
+                    } else {
+                        format!("Result<Option<{target_ty}<'a>>, SdkError>")
+                    }
+                } else if is_list
+                    && let Some(target_ty) =
+                        rust_type_for_target(bname, &public_object_names, &public_interface_names)
+                {
+                    format!("Result<Vec<{target_ty}<'a>>, SdkError>")
+                } else if is_list {
+                    let elem_ty = match unwrap_non_null(rt) {
+                        TypeRef::List(inner) => rust_scalar_leaf_type(inner),
+                        _ => "String".to_string(),
+                    };
+                    format!("Result<Vec<{elem_ty}>, SdkError>")
                 } else {
-                    out.push_str(&format!("        {scalar_parse_expr}\n"));
+                    let leaf = rust_scalar_leaf_type(rt);
+                    if is_non_null {
+                        format!("Result<{leaf}, SdkError>")
+                    } else {
+                        format!("Result<Option<{leaf}>, SdkError>")
+                    }
                 }
-                out.push_str("    }\n\n");
+            }
+            None => "Result<String, SdkError>".to_string(),
+        };
+        (
+            format!("fn {rfield}(&self{sig}) -> {ret}"),
+            {
+                let fwd = req_args
+                    .iter()
+                    .map(|a| rust_ident(&a.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("self.{rfield}({fwd})")
+            },
+            needs_sized,
+        )
+    };
+
+    // Emit all 4 INTERFACE traits + *Client structs + impl Iface for IfaceClient
+    for iface in &interfaces {
+        let iname = &iface.name;
+        let client_name = format!("{iname}Client");
+        out.push_str(&format!("pub trait {iname}<'a> {{\n"));
+        for f in &iface.fields {
+            let (sig, _, needs_sized) = format_trait_sig(iname, f);
+            if needs_sized {
+                out.push_str(&format!("    {sig}\n    where\n        Self: Sized;\n"));
+            } else {
+                out.push_str(&format!("    {sig};\n"));
             }
         }
         out.push_str("}\n\n");
+
+        emit_object_struct_and_impl(&mut out, &client_name, iname, &iface.fields);
+
+        out.push_str(&format!("impl<'a> {iname}<'a> for {client_name}<'a> {{\n"));
+        for f in &iface.fields {
+            let (sig, call, _) = format_trait_sig(iname, f);
+            out.push_str(&format!("    {sig} {{\n        {call}\n    }}\n\n"));
+        }
+        out.push_str("}\n\n");
     }
+
+    // Build reverse lookup for interface possibleTypes so we emit impl Iface for Object reliably
+    let iface_by_name: BTreeMap<&str, &InterfaceDef> =
+        interfaces.iter().map(|i| (i.name.as_str(), i)).collect();
+
+    // Emit all 103 public OBJECT structs + Opts + methods + Loadable + IntoId + interface impls
+    for obj in &objects {
+        emit_object_struct_and_impl(&mut out, &obj.name, &obj.name, &obj.fields);
+
+        let mut impl_ifaces: std::collections::BTreeSet<&str> =
+            obj.interfaces.iter().map(String::as_str).collect();
+        for iface in &interfaces {
+            if iface.possible_types.iter().any(|pt| pt == &obj.name) {
+                impl_ifaces.insert(iface.name.as_str());
+            }
+        }
+        for iname in impl_ifaces {
+            let Some(iface) = iface_by_name.get(iname) else {
+                continue;
+            };
+            out.push_str(&format!("impl<'a> {iname}<'a> for {}<'a> {{\n", obj.name));
+            for f in &iface.fields {
+                let (sig, call, _) = format_trait_sig(iname, f);
+                out.push_str(&format!("    {sig} {{\n        {call}\n    }}\n\n"));
+            }
+            out.push_str("}\n\n");
+        }
+    }
+
+    Ok(out)
+}
+
+fn zig_ident(name: &str) -> String {
+    match name {
+        "align" | "allowzero" | "and" | "anyerror" | "anyframe" | "anyopaque" | "anytype"
+        | "asm" | "async" | "await" | "break" | "callconv" | "catch" | "comptime" | "const"
+        | "continue" | "defer" | "else" | "enum" | "errdefer" | "error" | "export" | "extern"
+        | "false" | "fn" | "for" | "if" | "inline" | "linksection" | "noalias" | "noinline"
+        | "nosuspend" | "null" | "opaque" | "or" | "orelse" | "packed" | "pub" | "resume"
+        | "return" | "struct" | "suspend" | "switch" | "test" | "threadlocal" | "true" | "try"
+        | "type" | "undefined" | "union" | "unreachable" | "usingnamespace" | "var"
+        | "volatile" | "while" => format!("@\"{name}\""),
+        _ => name.to_string(),
+    }
+}
+
+fn zig_arg_type(ty: &TypeRef, is_optional: bool) -> String {
+    let base = match unwrap_non_null(ty) {
+        TypeRef::List(inner) => format!("[]const {}", zig_arg_type(inner, false)),
+        TypeRef::Named { kind, name } => match kind.as_str() {
+            "ENUM" | "INPUT_OBJECT" => name.clone(),
+            _ => match name.as_str() {
+                "Int" => "i64".to_string(),
+                "Float" => "f64".to_string(),
+                "Boolean" => "bool".to_string(),
+                _ => "[]const u8".to_string(),
+            },
+        },
+        TypeRef::NonNull(_) => "[]const u8".to_string(),
+    };
+    if is_optional {
+        format!("?{base}")
+    } else {
+        base
+    }
+}
+
+fn zig_input_field_type(ty: &TypeRef) -> String {
+    let required = matches!(ty, TypeRef::NonNull(_));
+    zig_arg_type(ty, !required)
+}
+
+fn zig_arg_serialize_expr(ty: &TypeRef, val_expr: &str) -> (&'static str, String) {
+    match unwrap_non_null(ty) {
+        TypeRef::List(inner) => match unwrap_non_null(inner) {
+            TypeRef::Named { kind, name }
+                if kind != "ENUM"
+                    && kind != "INPUT_OBJECT"
+                    && !matches!(name.as_str(), "Int" | "Float" | "Boolean") =>
+            {
+                (
+                    "eager",
+                    format!("try qb.serializeStringList(self.arena, {val_expr})"),
+                )
+            }
+            _ => (
+                "eager",
+                format!("try qb.serializeInputList(self.arena, {val_expr})"),
+            ),
+        },
+        TypeRef::Named { kind, name } => match kind.as_str() {
+            "ENUM" => (
+                "eager",
+                format!("try qb.serializeEnum(self.arena, @tagName({val_expr}))"),
+            ),
+            "INPUT_OBJECT" => (
+                "eager",
+                format!("try qb.serializeInputList(self.arena, {val_expr})"),
+            ),
+            _ => match name.as_str() {
+                "Int" => (
+                    "eager",
+                    format!("try std.fmt.allocPrint(self.arena, \"{{d}}\", .{{{val_expr}}})"),
+                ),
+                "Float" => (
+                    "eager",
+                    format!("try qb.serializeInputList(self.arena, {val_expr})"),
+                ),
+                "Boolean" => ("eager", format!("if ({val_expr}) \"true\" else \"false\"")),
+                _ => ("str", val_expr.to_string()),
+            },
+        },
+        TypeRef::NonNull(_) => ("str", val_expr.to_string()),
+    }
+}
+
+/// Generates a complete, 100%-schema-covering Zig SDK module (`gen.zig`)
+/// backed strictly by `sdk_core.zig` (`GraphQLClient` / `Selection`).
+pub fn render_zig_sdk_module(json_str: &str) -> Result<String, CodegenError> {
+    let catalog = parse_full_schema_catalog(json_str)?;
+    let enums = catalog.enums;
+    let input_objects = catalog.input_objects;
+    let objects = catalog.objects;
+    let public_object_names = catalog.public_object_names;
+    let enum_names: std::collections::BTreeSet<&str> =
+        enums.iter().map(|e| e.name.as_str()).collect();
+
+    let mut out = String::with_capacity(256 * 1024);
+    out.push_str(
+        "// @generated by dagger-cabi-gen --emit-zig from upstream Dagger v1.0.1 introspection.\n",
+    );
+    out.push_str("// DO NOT EDIT — regenerate with:\n");
+    out.push_str("//   cargo run --locked --manifest-path client-core/codegen/dagger-cabi-gen/Cargo.toml -- \\\n");
+    out.push_str("//     --emit-zig specs/upstream/dagger-v1.0.1-introspection.json --out-dir sdks/zig/src\n\n");
+    out.push_str("const std = @import(\"std\");\n");
+    out.push_str("const sdk = @import(\"sdk_core.zig\");\n");
+    out.push_str("const qb = sdk.querybuilder;\n\n");
+    out.push_str("const Selection = qb.Selection;\n");
+    out.push_str("const GraphQLClient = sdk.GraphQLClient;\n\n");
+
+    out.push_str("pub const ID = struct {\n");
+    out.push_str("    value: []const u8,\n\n");
+    out.push_str("    pub fn deinit(self: *ID, allocator: std.mem.Allocator) void {\n");
+    out.push_str("        allocator.free(self.value);\n");
+    out.push_str("    }\n");
+    out.push_str("};\n\n");
+    out.push_str("pub const Platform = struct { value: []const u8 };\n\n");
+
+    for en in &enums {
+        out.push_str(&format!("pub const {} = enum {{\n", en.name));
+        for v in &en.values {
+            out.push_str(&format!("    {},\n", zig_ident(v)));
+        }
+        out.push_str("};\n\n");
+    }
+
+    for inp in &input_objects {
+        out.push_str(&format!("pub const {} = struct {{\n", inp.name));
+        for f in &inp.fields {
+            let zname = zig_ident(&f.name);
+            let zty = zig_input_field_type(&f.type_ref);
+            if matches!(f.type_ref, TypeRef::NonNull(_)) {
+                out.push_str(&format!("    {zname}: {zty},\n"));
+            } else {
+                out.push_str(&format!("    {zname}: {zty} = null,\n"));
+            }
+        }
+        out.push_str("};\n\n");
+    }
+
+    for obj in &objects {
+        let oname = &obj.name;
+        out.push_str(&format!("pub const {oname} = struct {{\n"));
+        out.push_str("    allocator: std.mem.Allocator,\n");
+        out.push_str("    arena: std.mem.Allocator,\n");
+        out.push_str("    selection: *const Selection,\n");
+        out.push_str("    gql: *GraphQLClient,\n\n");
+
+        let obj_field_names: std::collections::BTreeSet<&str> =
+            obj.fields.iter().map(|ff| ff.name.as_str()).collect();
+        for f in &obj.fields {
+            let zfield = zig_ident(&f.name);
+            let mut params = vec![format!("self: {oname}")];
+            for a in &f.args {
+                let is_opt = !matches!(a.type_ref, TypeRef::NonNull(_));
+                let zarg = if obj_field_names.contains(a.name.as_str()) {
+                    format!("{}_arg", a.name)
+                } else {
+                    zig_ident(&a.name)
+                };
+                params.push(format!("{zarg}: {}", zig_arg_type(&a.type_ref, is_opt)));
+            }
+            let sig_params = params.join(", ");
+
+            let (ret_zig_ty, call_kind, target_name) = match &f.return_type {
+                Some(rt) => {
+                    let bname = rt.base_name();
+                    let is_list = is_list_type(rt);
+                    if !is_list && public_object_names.contains(bname) {
+                        (format!("!{bname}"), "object", bname.to_string())
+                    } else if is_list && public_object_names.contains(bname) {
+                        (format!("![]{bname}"), "object_list", bname.to_string())
+                    } else if !is_list && enum_names.contains(bname) {
+                        (format!("!{bname}"), "enum", bname.to_string())
+                    } else if is_list {
+                        match bname {
+                            "Int" => ("![]i64".to_string(), "int_list", String::new()),
+                            "Float" => ("![]f64".to_string(), "float_list", String::new()),
+                            "Boolean" => ("![]bool".to_string(), "bool_list", String::new()),
+                            _ => ("![][]u8".to_string(), "str_list", String::new()),
+                        }
+                    } else {
+                        match bname {
+                            "Int" => ("!i64".to_string(), "int", String::new()),
+                            "Float" => ("!f64".to_string(), "float", String::new()),
+                            "Boolean" => ("!bool".to_string(), "bool", String::new()),
+                            _ => ("![]u8".to_string(), "str", String::new()),
+                        }
+                    }
+                }
+                None => ("![]u8".to_string(), "str", String::new()),
+            };
+
+            out.push_str(&format!(
+                "    pub fn {zfield}({sig_params}) {ret_zig_ty} {{\n"
+            ));
+            if f.args.is_empty() {
+                out.push_str(&format!(
+                    "        const cur = try self.selection.select(self.arena, \"{}\");\n",
+                    f.name
+                ));
+            } else {
+                out.push_str(&format!(
+                    "        var cur = try self.selection.select(self.arena, \"{}\");\n",
+                    f.name
+                ));
+                for a in &f.args {
+                    let zarg = if obj_field_names.contains(a.name.as_str()) {
+                        format!("{}_arg", a.name)
+                    } else {
+                        zig_ident(&a.name)
+                    };
+                    let is_opt = !matches!(a.type_ref, TypeRef::NonNull(_));
+                    if is_opt {
+                        let tmp = format!("_arg_{}_val", to_snake_case(&a.name));
+                        let (kind, expr) = zig_arg_serialize_expr(&a.type_ref, &tmp);
+                        out.push_str(&format!("        if ({zarg}) |{tmp}| {{\n"));
+                        if kind == "str" {
+                            out.push_str(&format!(
+                                "            cur = try cur.argStr(self.arena, \"{}\", {expr});\n",
+                                a.name
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                "            cur = try cur.arg(self.arena, \"{}\", .{{ .eager = {expr} }});\n",
+                                a.name
+                            ));
+                        }
+                        out.push_str("        }\n");
+                    } else {
+                        let (kind, expr) = zig_arg_serialize_expr(&a.type_ref, &zarg);
+                        if kind == "str" {
+                            out.push_str(&format!(
+                                "        cur = try cur.argStr(self.arena, \"{}\", {expr});\n",
+                                a.name
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                "        cur = try cur.arg(self.arena, \"{}\", .{{ .eager = {expr} }});\n",
+                                a.name
+                            ));
+                        }
+                    }
+                }
+            }
+
+            match call_kind {
+                "object" => {
+                    out.push_str("        return .{\n");
+                    out.push_str("            .allocator = self.allocator,\n");
+                    out.push_str("            .arena = self.arena,\n");
+                    out.push_str("            .selection = cur,\n");
+                    out.push_str("            .gql = self.gql,\n");
+                    out.push_str("        };\n");
+                }
+                "object_list" => out.push_str(&format!(
+                    "        return executeObjectList({target_name}, self.allocator, self.arena, cur, self.gql);\n"
+                )),
+                "enum" => out.push_str(&format!(
+                    "        return executeEnum({target_name}, self.allocator, cur, self.gql);\n"
+                )),
+                "int" => out.push_str(
+                    "        return executeScalarInt(self.allocator, cur, self.gql);\n",
+                ),
+                "float" => out.push_str(
+                    "        return executeScalarFloat(self.allocator, cur, self.gql);\n",
+                ),
+                "bool" => out.push_str(
+                    "        return executeScalarBool(self.allocator, cur, self.gql);\n",
+                ),
+                "int_list" => out.push_str(
+                    "        return executeScalarIntList(self.allocator, cur, self.gql);\n",
+                ),
+                "float_list" => out.push_str(
+                    "        return executeScalarFloatList(self.allocator, cur, self.gql);\n",
+                ),
+                "bool_list" => out.push_str(
+                    "        return executeScalarBoolList(self.allocator, cur, self.gql);\n",
+                ),
+                "str_list" => out.push_str(
+                    "        return executeScalarStringList(self.allocator, cur, self.gql);\n",
+                ),
+                _ => out.push_str(
+                    "        return executeScalarString(self.allocator, cur, self.gql);\n",
+                ),
+            }
+            out.push_str("    }\n\n");
+        }
+        out.push_str("};\n\n");
+    }
+
+    out.push_str(
+        r#"fn executeEnum(
+    comptime E: type,
+    allocator: std.mem.Allocator,
+    sel: *const Selection,
+    client: *GraphQLClient,
+) !E {
+    const s = try executeScalarString(allocator, sel, client);
+    defer allocator.free(s);
+    return std.meta.stringToEnum(E, s) orelse error.InvalidEnvelope;
+}
+
+fn executeScalarString(
+    allocator: std.mem.Allocator,
+    sel: *const Selection,
+    client: *GraphQLClient,
+) ![]u8 {
+    const query_str = try sel.build(allocator);
+    defer allocator.free(query_str);
+    const body = try client.query(query_str);
+    defer allocator.free(body);
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, body, .{}) catch
+        return error.MalformedResponse;
+    defer parsed.deinit();
+    const root = parsed.value.object.get("data") orelse return error.InvalidEnvelope;
+    const leaf = walkToStringLeaf(root) orelse return error.InvalidEnvelope;
+    return allocator.dupe(u8, leaf);
+}
+
+fn executeScalarInt(
+    allocator: std.mem.Allocator,
+    sel: *const Selection,
+    client: *GraphQLClient,
+) !i64 {
+    const query_str = try sel.build(allocator);
+    defer allocator.free(query_str);
+    const body = try client.query(query_str);
+    defer allocator.free(body);
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, body, .{}) catch
+        return error.MalformedResponse;
+    defer parsed.deinit();
+    const root = parsed.value.object.get("data") orelse return error.InvalidEnvelope;
+    const leaf = walkToLeaf(root) orelse return error.InvalidEnvelope;
+    return switch (leaf) {
+        .integer => |n| n,
+        .string => |s| std.fmt.parseInt(i64, s, 10) catch return error.MalformedResponse,
+        else => error.MalformedResponse,
+    };
+}
+
+fn executeScalarBool(
+    allocator: std.mem.Allocator,
+    sel: *const Selection,
+    client: *GraphQLClient,
+) !bool {
+    const query_str = try sel.build(allocator);
+    defer allocator.free(query_str);
+    const body = try client.query(query_str);
+    defer allocator.free(body);
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, body, .{}) catch
+        return error.MalformedResponse;
+    defer parsed.deinit();
+    const root = parsed.value.object.get("data") orelse return error.InvalidEnvelope;
+    const leaf = walkToLeaf(root) orelse return error.InvalidEnvelope;
+    return switch (leaf) {
+        .bool => |b| b,
+        .string => |s| if (std.mem.eql(u8, s, "true")) true else if (std.mem.eql(u8, s, "false")) false else error.MalformedResponse,
+        else => error.MalformedResponse,
+    };
+}
+
+fn executeScalarFloat(
+    allocator: std.mem.Allocator,
+    sel: *const Selection,
+    client: *GraphQLClient,
+) !f64 {
+    const query_str = try sel.build(allocator);
+    defer allocator.free(query_str);
+    const body = try client.query(query_str);
+    defer allocator.free(body);
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, body, .{}) catch
+        return error.MalformedResponse;
+    defer parsed.deinit();
+    const root = parsed.value.object.get("data") orelse return error.InvalidEnvelope;
+    const leaf = walkToLeaf(root) orelse return error.InvalidEnvelope;
+    return switch (leaf) {
+        .float => |f| f,
+        .integer => |n| @as(f64, @floatFromInt(n)),
+        .string => |s| std.fmt.parseFloat(f64, s) catch return error.MalformedResponse,
+        else => error.MalformedResponse,
+    };
+}
+
+fn executeScalarStringList(
+    allocator: std.mem.Allocator,
+    sel: *const Selection,
+    client: *GraphQLClient,
+) ![][]u8 {
+    const query_str = try sel.build(allocator);
+    defer allocator.free(query_str);
+    const body = try client.query(query_str);
+    defer allocator.free(body);
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, body, .{}) catch
+        return error.MalformedResponse;
+    defer parsed.deinit();
+    const root = parsed.value.object.get("data") orelse return error.InvalidEnvelope;
+    const arr = walkToArrayLeaf(root) orelse return error.InvalidEnvelope;
+    var out = try allocator.alloc([]u8, arr.items.len);
+    errdefer allocator.free(out);
+    for (arr.items, 0..) |item, i| {
+        const s = switch (item) {
+            .string => |s| s,
+            else => return error.InvalidEnvelope,
+        };
+        out[i] = try allocator.dupe(u8, s);
+    }
+    return out;
+}
+
+fn executeScalarIntList(
+    allocator: std.mem.Allocator,
+    sel: *const Selection,
+    client: *GraphQLClient,
+) ![]i64 {
+    const query_str = try sel.build(allocator);
+    defer allocator.free(query_str);
+    const body = try client.query(query_str);
+    defer allocator.free(body);
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, body, .{}) catch
+        return error.MalformedResponse;
+    defer parsed.deinit();
+    const root = parsed.value.object.get("data") orelse return error.InvalidEnvelope;
+    const arr = walkToArrayLeaf(root) orelse return error.InvalidEnvelope;
+    var out = try allocator.alloc(i64, arr.items.len);
+    errdefer allocator.free(out);
+    for (arr.items, 0..) |item, i| {
+        out[i] = switch (item) {
+            .integer => |n| n,
+            .string => |s| std.fmt.parseInt(i64, s, 10) catch return error.MalformedResponse,
+            else => return error.InvalidEnvelope,
+        };
+    }
+    return out;
+}
+
+fn executeScalarBoolList(
+    allocator: std.mem.Allocator,
+    sel: *const Selection,
+    client: *GraphQLClient,
+) ![]bool {
+    const query_str = try sel.build(allocator);
+    defer allocator.free(query_str);
+    const body = try client.query(query_str);
+    defer allocator.free(body);
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, body, .{}) catch
+        return error.MalformedResponse;
+    defer parsed.deinit();
+    const root = parsed.value.object.get("data") orelse return error.InvalidEnvelope;
+    const arr = walkToArrayLeaf(root) orelse return error.InvalidEnvelope;
+    var out = try allocator.alloc(bool, arr.items.len);
+    errdefer allocator.free(out);
+    for (arr.items, 0..) |item, i| {
+        out[i] = switch (item) {
+            .bool => |b| b,
+            .string => |s| std.mem.eql(u8, s, "true"),
+            else => return error.InvalidEnvelope,
+        };
+    }
+    return out;
+}
+
+fn executeScalarFloatList(
+    allocator: std.mem.Allocator,
+    sel: *const Selection,
+    client: *GraphQLClient,
+) ![]f64 {
+    const query_str = try sel.build(allocator);
+    defer allocator.free(query_str);
+    const body = try client.query(query_str);
+    defer allocator.free(body);
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, body, .{}) catch
+        return error.MalformedResponse;
+    defer parsed.deinit();
+    const root = parsed.value.object.get("data") orelse return error.InvalidEnvelope;
+    const arr = walkToArrayLeaf(root) orelse return error.InvalidEnvelope;
+    var out = try allocator.alloc(f64, arr.items.len);
+    errdefer allocator.free(out);
+    for (arr.items, 0..) |item, i| {
+        out[i] = switch (item) {
+            .float => |f| f,
+            .integer => |n| @as(f64, @floatFromInt(n)),
+            .string => |s| std.fmt.parseFloat(f64, s) catch return error.MalformedResponse,
+            else => return error.InvalidEnvelope,
+        };
+    }
+    return out;
+}
+
+fn executeObjectList(
+    comptime Handle: type,
+    allocator: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    sel: *const Selection,
+    client: *GraphQLClient,
+) ![]Handle {
+    const query_str = try sel.build(allocator);
+    defer allocator.free(query_str);
+    const body = try client.query(query_str);
+    defer allocator.free(body);
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, body, .{}) catch
+        return error.MalformedResponse;
+    defer parsed.deinit();
+    const root = parsed.value.object.get("data") orelse return error.InvalidEnvelope;
+    const arr = walkToArrayLeaf(root) orelse return error.InvalidEnvelope;
+    var out = try allocator.alloc(Handle, arr.items.len);
+    errdefer allocator.free(out);
+    for (arr.items, 0..) |item, i| {
+        _ = walkToStringLeaf(item) orelse return error.InvalidEnvelope;
+        out[i] = .{
+            .allocator = allocator,
+            .arena = arena,
+            .selection = sel,
+            .gql = client,
+        };
+    }
+    return out;
+}
+
+fn walkToLeaf(v: std.json.Value) ?std.json.Value {
+    return switch (v) {
+        .object => |o| blk: {
+            if (o.count() != 1) break :blk null;
+            var it = o.iterator();
+            const entry = it.next() orelse break :blk null;
+            break :blk walkToLeaf(entry.value_ptr.*);
+        },
+        else => v,
+    };
+}
+
+fn walkToStringLeaf(v: std.json.Value) ?[]const u8 {
+    return switch (v) {
+        .string => |s| s,
+        .object => |o| blk: {
+            if (o.count() != 1) break :blk null;
+            var it = o.iterator();
+            const entry = it.next() orelse break :blk null;
+            break :blk walkToStringLeaf(entry.value_ptr.*);
+        },
+        else => null,
+    };
+}
+
+fn walkToArrayLeaf(v: std.json.Value) ?std.json.Array {
+    return switch (v) {
+        .array => |a| a,
+        .object => |o| blk: {
+            if (o.count() != 1) break :blk null;
+            var it = o.iterator();
+            const entry = it.next() orelse break :blk null;
+            break :blk walkToArrayLeaf(entry.value_ptr.*);
+        },
+        else => null,
+    };
+}
+
+test "gen compiles cleanly with sdk_core and covers v1.0.1 APIs" {
+    const Mock = struct {
+        fn call(_: *anyopaque, allocator: std.mem.Allocator, q: []const u8) anyerror![]u8 {
+            if (std.mem.indexOf(u8, q, "reproducible:true") != null) {
+                return allocator.dupe(u8, "{\"data\":{\"container\":{\"from\":{\"withExec\":{\"stdout\":\"ok\"}}}}}");
+            }
+            if (std.mem.indexOf(u8, q, "includeCompacted:true") != null) {
+                return allocator.dupe(u8, "{\"data\":{\"llm\":{\"messages\":[]}}}");
+            }
+            return allocator.dupe(u8, "{\"data\":{\"agent\":{\"state\":\"RUNNING\"}}}");
+        }
+    };
+    var dummy: u8 = 0;
+    var gql_client: GraphQLClient = .{
+        .ctx = @ptrCast(&dummy),
+        .query_fn = Mock.call,
+        .allocator = std.testing.allocator,
+    };
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const q: Query = .{
+        .allocator = std.testing.allocator,
+        .arena = arena_state.allocator(),
+        .selection = &Selection.root,
+        .gql = &gql_client,
+    };
+    const ag: Agent = .{
+        .allocator = std.testing.allocator,
+        .arena = arena_state.allocator(),
+        .selection = &Selection.root,
+        .gql = &gql_client,
+    };
+    try std.testing.expectEqual(AgentState.RUNNING, try ag.state());
+
+    const c = try q.container(null);
+    const c_from = try c.from("registry.internal.corp/alpine@sha256:0000", null, null, null, null, null, null);
+    const c_exec = try c_from.withExec(&.{"echo"}, null, null, null, null, null, null, true, null, false, null, null, null, true);
+    const stdout_val = try c_exec.stdout();
+    defer std.testing.allocator.free(stdout_val);
+    try std.testing.expectEqualStrings("ok", stdout_val);
+
+    const llm = try q.llm(null, null);
+    const llm_nc = try llm.withoutAutoCompaction();
+    const llm_th = try llm_nc.withAutoCompactionThreshold(200000);
+    const llm_cmp = try llm_th.compact();
+    const msgs = try llm_cmp.messages(true);
+    defer std.testing.allocator.free(msgs);
+    try std.testing.expectEqual(@as(usize, 0), msgs.len);
+
+    const ag_compact = try ag.compact();
+    defer std.testing.allocator.free(ag_compact);
+
+    inline for (comptime std.meta.declarations(@This())) |decl| {
+        const decl_name = if (@typeInfo(@TypeOf(decl)) == .pointer) decl else decl.name;
+        const val = @field(@This(), decl_name);
+        if (@TypeOf(val) == type) {
+            switch (@typeInfo(val)) {
+                .@"struct" => std.testing.refAllDecls(val),
+                else => {},
+            }
+        }
+    }
+}
+"#,
+    );
 
     Ok(out)
 }
@@ -4653,5 +6039,24 @@ mod tests {
             parse_module_schema(missing_type_name, "Bad"),
             Err(CodegenError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn emit_zig_and_rust_loadable_cover_v1_0_1_schema() {
+        let raw = include_str!("../../../../specs/upstream/dagger-v1.0.1-introspection.json");
+        let rust_src = render_rust_sdk_module(raw).unwrap();
+        assert!(rust_src.contains("pub trait Loadable<'a>: Sized"));
+        assert!(rust_src.contains("pub fn ref_node<T: Loadable<'a>>"));
+        assert!(rust_src.contains("pub fn load<T: Loadable<'a>>"));
+        assert!(rust_src.contains("impl<'a> Loadable<'a> for Container<'a>"));
+
+        let zig_src = render_zig_sdk_module(raw).unwrap();
+        assert!(!zig_src.contains("dagger develop"));
+        assert!(zig_src.contains("dagger-cabi-gen --emit-zig"));
+        assert!(zig_src.contains("reproducible: ?bool"));
+        assert!(zig_src.contains("withoutAutoCompaction("));
+        assert!(zig_src.contains("withAutoCompactionThreshold("));
+        assert!(zig_src.contains("includeCompacted: ?bool"));
+        assert!(zig_src.contains("pub fn compact("));
     }
 }

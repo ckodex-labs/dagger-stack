@@ -40,8 +40,6 @@ pub const OCI_EMPTY_CONFIG_MEDIA_TYPE: &str = "application/vnd.oci.empty.v1+json
 pub const OCI_LAYOUT_VERSION: &str = "1.0.0";
 /// CycloneDX SBOM artifactType media type.
 pub const CYCLONEDX_ARTIFACT_TYPE: &str = "application/vnd.cyclonedx+json";
-/// SPDX SBOM artifactType media type.
-pub const SPDX_ARTIFACT_TYPE: &str = "application/spdx+json";
 /// OSCAL document artifactType media type.
 pub const OSCAL_ARTIFACT_TYPE: &str = "application/oscal+json";
 /// CKODEX detached `ML-DSA-87` offline bundle receipt media type.

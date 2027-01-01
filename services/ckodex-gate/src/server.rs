@@ -33,9 +33,9 @@ use crate::{
     AdmissionDecision, Coherence, EvidenceStatus, GATE_SCOPE_EVENT_CONTEXT, GateFlightRecorder,
     LifecycleState, OperationalMode, Presence, SandboxStepAuthzRequest, ScopeHeartbeatRequest,
     ScopeRegisterRequest, ScopeRegistry, ScopeResetRequest, ScopeRevokeRequest,
-    SignedCapabilityLease, StateVector, Valence, admit_signed_module, build_and_sign_receipt,
-    evaluate_cache_reuse, evaluate_cas_authorization, evaluate_sandbox_step_authorization,
-    mint_or_attenuate_lease,
+    SignedCapabilityLease, StateVector, Valence, admit_oci_image, admit_signed_module,
+    build_and_sign_receipt, evaluate_cache_reuse, evaluate_cas_authorization,
+    evaluate_sandbox_step_authorization, mint_or_attenuate_lease,
 };
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
@@ -208,6 +208,27 @@ pub struct AdmitModuleHttpRequest {
     pub lease: SignedCapabilityLease,
     pub bundle_json: String,
     pub now_unix_s: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmitOciImageHttpRequest {
+    pub image_ref: String,
+    pub allowed_digests: Vec<String>,
+    pub bundle_json: String,
+    #[serde(default)]
+    pub trusted_root_json: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmitOciImageHttpResponse {
+    pub allowed: bool,
+    pub image_ref: String,
+    pub error: Option<String>,
+    pub receipt_payload: String,
+    pub receipt_signature_hex: String,
+    pub verifying_key_hex: String,
+    pub merkle_leaf_index: usize,
+    pub merkle_root_sha384: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -884,6 +905,44 @@ fn handle_client<S: Read + Write>(stream: &mut S, state: &GateState) -> std::io:
                 }
             };
             match evaluate_lease_attenuate_http(&req, state) {
+                Ok((status, resp)) => write_serialized_json(stream, status, &resp),
+                Err(err) => {
+                    let (status, msg) = err.into_status_and_msg();
+                    write_error_json(stream, status, msg)
+                }
+            }
+        }
+        ("POST", "/v1/admission/oci-image") => {
+            let req: AdmitOciImageHttpRequest = match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(e) => {
+                    return write_error_json(
+                        stream,
+                        "400 Bad Request",
+                        format!("invalid JSON: {e}"),
+                    );
+                }
+            };
+            match evaluate_oci_image_admit_http(&req, state) {
+                Ok((status, resp)) => write_serialized_json(stream, status, &resp),
+                Err(err) => {
+                    let (status, msg) = err.into_status_and_msg();
+                    write_error_json(stream, status, msg)
+                }
+            }
+        }
+        ("POST", "/v1/admission/k8s-validate") => {
+            let req: serde_json::Value = match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(e) => {
+                    return write_error_json(
+                        stream,
+                        "400 Bad Request",
+                        format!("invalid AdmissionReview JSON: {e}"),
+                    );
+                }
+            };
+            match evaluate_k8s_admission_review_http(&req, state) {
                 Ok((status, resp)) => write_serialized_json(stream, status, &resp),
                 Err(err) => {
                     let (status, msg) = err.into_status_and_msg();
@@ -1803,6 +1862,237 @@ fn evaluate_lease_attenuate_http(
     }
 }
 
+fn evaluate_oci_image_admit_http(
+    req: &AdmitOciImageHttpRequest,
+    state: &GateState,
+) -> Result<(&'static str, AdmitOciImageHttpResponse), HttpEvalError> {
+    let trusted_root_bytes = if let Some(ref pinned) = state.pinned_trusted_root {
+        pinned.as_slice()
+    } else if let Some(ref supplied) = req.trusted_root_json {
+        supplied.as_bytes()
+    } else {
+        b""
+    };
+    match admit_oci_image(
+        &req.image_ref,
+        &req.allowed_digests,
+        req.bundle_json.as_bytes(),
+        trusted_root_bytes,
+        &state.signer,
+    ) {
+        Ok((receipt_payload, receipt_signature_hex)) => {
+            let leaf = format!(
+                "oci-image-admit|{}|{}",
+                req.image_ref,
+                sha384_hex(receipt_payload.as_bytes())
+            );
+            let (idx, root) = state
+                .lock_recorder()
+                .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
+                .record_raw_leaf(leaf.as_bytes());
+            Ok((
+                "200 OK",
+                AdmitOciImageHttpResponse {
+                    allowed: true,
+                    image_ref: req.image_ref.clone(),
+                    error: None,
+                    receipt_payload,
+                    receipt_signature_hex,
+                    verifying_key_hex: state.signer.verifying_key_hex(),
+                    merkle_leaf_index: idx,
+                    merkle_root_sha384: root,
+                },
+            ))
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            let leaf = format!("oci-image-deny|{}|{msg}", req.image_ref);
+            let (idx, root) = state
+                .lock_recorder()
+                .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
+                .record_raw_leaf(leaf.as_bytes());
+            Ok((
+                "403 Forbidden",
+                AdmitOciImageHttpResponse {
+                    allowed: false,
+                    image_ref: req.image_ref.clone(),
+                    error: Some(msg),
+                    receipt_payload: String::new(),
+                    receipt_signature_hex: String::new(),
+                    verifying_key_hex: state.signer.verifying_key_hex(),
+                    merkle_leaf_index: idx,
+                    merkle_root_sha384: root,
+                },
+            ))
+        }
+    }
+}
+
+fn collect_pod_images(obj: &serde_json::Value) -> Vec<String> {
+    let spec = obj
+        .pointer("/spec/template/spec")
+        .or_else(|| obj.get("spec"))
+        .unwrap_or(&serde_json::Value::Null);
+    let mut images = Vec::new();
+    for field in ["initContainers", "containers", "ephemeralContainers"] {
+        if let Some(arr) = spec.get(field).and_then(serde_json::Value::as_array) {
+            for c in arr {
+                if let Some(img) = c.get("image").and_then(serde_json::Value::as_str) {
+                    images.push(img.trim().to_string());
+                }
+            }
+        }
+    }
+    images
+}
+
+fn evaluate_k8s_admission_review_http(
+    review: &serde_json::Value,
+    state: &GateState,
+) -> Result<(&'static str, serde_json::Value), HttpEvalError> {
+    let req = review
+        .get("request")
+        .ok_or_else(|| HttpEvalError::Client("AdmissionReview missing 'request'".to_string()))?;
+    let uid = req["uid"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            HttpEvalError::Client("AdmissionReview request missing 'uid'".to_string())
+        })?;
+    let obj = &req["object"];
+    let images = collect_pod_images(obj);
+    let deny = |reason: String,
+                state: &GateState|
+     -> Result<(&'static str, serde_json::Value), HttpEvalError> {
+        let leaf = format!("k8s-admit-deny|{uid}|{reason}");
+        let (idx, root) = state
+            .lock_recorder()
+            .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
+            .record_raw_leaf(leaf.as_bytes());
+        Ok((
+            "200 OK",
+            serde_json::json!({
+                "apiVersion": "admission.k8s.io/v1",
+                "kind": "AdmissionReview",
+                "response": {
+                    "uid": uid,
+                    "allowed": false,
+                    "status": {
+                        "code": 403,
+                        "message": reason
+                    },
+                    "auditAnnotations": {
+                        "ckodex.io/merkle-leaf-index": idx.to_string(),
+                        "ckodex.io/merkle-root-sha384": root
+                    }
+                }
+            }),
+        ))
+    };
+
+    if images.is_empty() {
+        return deny(
+            "no container images found in AdmissionReview object".to_string(),
+            state,
+        );
+    }
+
+    let annotations = obj
+        .pointer("/metadata/annotations")
+        .and_then(serde_json::Value::as_object);
+    let bundles_raw = annotations
+        .and_then(|a| a.get("ckodex.io/oci-signature-bundles"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let bundles: serde_json::Value = match serde_json::from_str::<serde_json::Value>(bundles_raw) {
+        Ok(v) if v.is_object() => v,
+        _ => {
+            return deny(
+                "missing or invalid ckodex.io/oci-signature-bundles annotation".to_string(),
+                state,
+            );
+        }
+    };
+    let allowed_digests: Vec<String> = annotations
+        .and_then(|a| a.get("ckodex.io/allowed-digests"))
+        .and_then(serde_json::Value::as_str)
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let trusted_root_bytes: Vec<u8> = if let Some(ref pinned) = state.pinned_trusted_root {
+        pinned.clone()
+    } else if let Some(raw) = annotations
+        .and_then(|a| a.get("ckodex.io/trusted-root"))
+        .and_then(serde_json::Value::as_str)
+    {
+        raw.as_bytes().to_vec()
+    } else {
+        return deny(
+            "no pinned trusted root or ckodex.io/trusted-root annotation present".to_string(),
+            state,
+        );
+    };
+
+    let mut receipt_hashes = Vec::with_capacity(images.len());
+    for img in &images {
+        let Some(bundle_val) = bundles.get(img) else {
+            return deny(
+                format!("missing ML-DSA-87 signature bundle for container image '{img}'"),
+                state,
+            );
+        };
+        let bundle_json = if let Some(s) = bundle_val.as_str() {
+            s.to_string()
+        } else {
+            serde_json::to_string(bundle_val)
+                .map_err(|e| HttpEvalError::Internal(format!("serialize bundle: {e}")))?
+        };
+        match admit_oci_image(
+            img,
+            &allowed_digests,
+            bundle_json.as_bytes(),
+            &trusted_root_bytes,
+            &state.signer,
+        ) {
+            Ok((payload, _)) => receipt_hashes.push(sha384_hex(payload.as_bytes())),
+            Err(err) => {
+                return deny(format!("image '{img}' rejected: {err}"), state);
+            }
+        }
+    }
+
+    let leaf = format!(
+        "k8s-admit-ok|{uid}|count={}|{}",
+        images.len(),
+        receipt_hashes.join(",")
+    );
+    let (idx, root) = state
+        .lock_recorder()
+        .map_err(|m| HttpEvalError::Unavailable(m.to_string()))?
+        .record_raw_leaf(leaf.as_bytes());
+    Ok((
+        "200 OK",
+        serde_json::json!({
+            "apiVersion": "admission.k8s.io/v1",
+            "kind": "AdmissionReview",
+            "response": {
+                "uid": uid,
+                "allowed": true,
+                "auditAnnotations": {
+                    "ckodex.io/merkle-leaf-index": idx.to_string(),
+                    "ckodex.io/merkle-root-sha384": root,
+                    "ckodex.io/admitted-image-count": images.len().to_string()
+                }
+            }
+        }),
+    ))
+}
+
 fn evaluate_module_admit_http(
     req: &AdmitModuleHttpRequest,
     state: &GateState,
@@ -2073,7 +2363,7 @@ mod tests {
             "policy": "supply_chain",
             "input": {
                 "build": {"offline": true},
-                "sbom": {"formats": ["spdx-2.3", "cyclonedx-1.5"], "components": []},
+                "sbom": {"formats": ["cyclonedx-1.5"], "components": []},
                 "dagger_lock": {"references": []},
                 "anti_violations": []
             }
@@ -2313,7 +2603,7 @@ mod tests {
                 required_secret_schemes: vec!["vault://".to_string()],
                 requires_network: false,
                 required_mounts: vec!["/workspace/mod".to_string()],
-                sbom_formats: vec!["cyclonedx-1.7".to_string(), "spdx-2.3".to_string()],
+                sbom_formats: vec!["cyclonedx-1.7".to_string()],
             },
             lease: child_lease.clone(),
             bundle_json: bundle_json.clone(),
@@ -2335,7 +2625,7 @@ mod tests {
                 required_secret_schemes: vec!["aws+sm://".to_string()],
                 requires_network: false,
                 required_mounts: vec!["/workspace/mod".to_string()],
-                sbom_formats: vec!["cyclonedx-1.7".to_string(), "spdx-2.3".to_string()],
+                sbom_formats: vec!["cyclonedx-1.7".to_string()],
             },
             lease: child_lease,
             bundle_json,
@@ -3141,5 +3431,203 @@ mod tests {
         assert_eq!(entry.state_vector.lifecycle, DomLifecycle::Quarantined);
         assert_eq!(entry.state_vector.coherence, DomCoherence::Decoherent);
         assert_eq!(entry.state_vector.valence, DomValence::Negative);
+    }
+
+    fn make_signed_image_bundle_and_root(
+        signer: &MlDsa87Signer,
+        image_ref: &str,
+    ) -> (String, String) {
+        let payload = br#"{"kind":"oci-image-manifest"}"#;
+        let payload_sha384 = sha384_hex(payload);
+        let msg = format!("{image_ref}|{payload_sha384}");
+        let sig = signer
+            .sign_with_context(msg.as_bytes(), b"ckodex.libdagger.slsa.bundle.v1")
+            .unwrap();
+        let pk_hex = signer.verifying_key_hex();
+        let pk_bytes = hex::decode(&pk_hex).unwrap();
+        let pk_sha384 = sha384_hex(&pk_bytes);
+        let bundle = serde_json::json!({
+            "artifact_digest_ref": image_ref,
+            "payload_sha384": payload_sha384,
+            "algorithm": "ML-DSA-87",
+            "signature_hex": hex::encode(sig),
+            "verifying_key_hex": pk_hex,
+        })
+        .to_string();
+        let root = serde_json::json!({
+            "offlineOnly": true,
+            "tufRequired": false,
+            "tlogs": [{ "baseUrl": "https://rekor.internal.corp", "hashAlgorithm": "SHA2_384" }],
+            "trustedSigners": [{
+                "id": "spiffe://ckodex.internal/ci/signer/platform",
+                "algorithm": "ML-DSA-87",
+                "verifyingKeySha384": pk_sha384
+            }]
+        })
+        .to_string();
+        (bundle, root)
+    }
+
+    #[test]
+    fn oci_image_and_k8s_admission_webhook_enforce_mldsa87_fail_closed() {
+        let signer = MlDsa87Signer::from_seed([0x77u8; 32]);
+        let other = MlDsa87Signer::from_seed([0x88u8; 32]);
+        let img1_digest = "sha256:3050a15a41b92c07f2b7154359231ca55f7e7068fd60d059adbeeb724d34a646";
+        let img1 = format!("registry.internal.corp/ckodex/ckodex-gate@{img1_digest}");
+        let img2_digest = "sha256:ea541a92c9de57aadd173599c26b1ca49e9ffceee559502fbc5082a642f85f30";
+        let img2 = format!("registry.internal.corp/ckodex/dagger-lb-rs@{img2_digest}");
+
+        let (bundle1, root1) = make_signed_image_bundle_and_root(&signer, &img1);
+        let (bad_bundle, _) = make_signed_image_bundle_and_root(&other, &img1);
+        let mut tampered_val: serde_json::Value = serde_json::from_str(&bundle1).unwrap();
+        let mut sig_hex = tampered_val["signature_hex"].as_str().unwrap().to_string();
+        sig_hex.replace_range(0..2, if &sig_hex[0..2] == "00" { "ff" } else { "00" });
+        tampered_val["signature_hex"] = serde_json::Value::String(sig_hex);
+        let tampered_bundle = tampered_val.to_string();
+
+        let srv = CkodexGateServer::start("127.0.0.1:0", Arc::new(signer), 8).unwrap();
+        let addr = srv.local_addr();
+
+        // 1. Positive OCI image admission
+        let ok_req = serde_json::json!({
+            "image_ref": img1,
+            "allowed_digests": [img1_digest],
+            "bundle_json": bundle1,
+            "trusted_root_json": root1
+        })
+        .to_string();
+        let (st, ok_body) = http_call(addr, "POST", "/v1/admission/oci-image", &ok_req);
+        assert!(st.contains("200 OK"), "{st} {ok_body}");
+        let ok_json: serde_json::Value = serde_json::from_str(&ok_body).unwrap();
+        assert_eq!(ok_json["allowed"], true);
+        let receipt_sig = hex::decode(ok_json["receipt_signature_hex"].as_str().unwrap()).unwrap();
+        let receipt_vk = hex::decode(ok_json["verifying_key_hex"].as_str().unwrap()).unwrap();
+        let receipt_payload = ok_json["receipt_payload"].as_str().unwrap();
+        MlDsa87Signer::verify_with_context(
+            &receipt_vk,
+            receipt_payload.as_bytes(),
+            crate::GATE_IMAGE_ADMIT_CONTEXT,
+            &receipt_sig,
+        )
+        .unwrap();
+
+        // 2. Negative: mutable tag
+        let tag_req = serde_json::json!({
+            "image_ref": "registry.internal.corp/ckodex/ckodex-gate:latest",
+            "allowed_digests": [img1_digest],
+            "bundle_json": bundle1,
+            "trusted_root_json": root1
+        })
+        .to_string();
+        let (st, body) = http_call(addr, "POST", "/v1/admission/oci-image", &tag_req);
+        assert!(st.contains("403 Forbidden"), "{st} {body}");
+
+        // 3. Negative: unpinned/disallowed digest
+        let allow_req = serde_json::json!({
+            "image_ref": img1,
+            "allowed_digests": [img2_digest],
+            "bundle_json": bundle1,
+            "trusted_root_json": root1
+        })
+        .to_string();
+        let (st, body) = http_call(addr, "POST", "/v1/admission/oci-image", &allow_req);
+        assert!(st.contains("403 Forbidden"), "{st} {body}");
+
+        // 4. Negative: empty allowlist
+        let empty_req = serde_json::json!({
+            "image_ref": img1,
+            "allowed_digests": [],
+            "bundle_json": bundle1,
+            "trusted_root_json": root1
+        })
+        .to_string();
+        let (st, body) = http_call(addr, "POST", "/v1/admission/oci-image", &empty_req);
+        assert!(st.contains("403 Forbidden"), "{st} {body}");
+
+        // 5. Negative: tampered signature
+        let tamp_req = serde_json::json!({
+            "image_ref": img1,
+            "allowed_digests": [img1_digest],
+            "bundle_json": tampered_bundle,
+            "trusted_root_json": root1
+        })
+        .to_string();
+        let (st, body) = http_call(addr, "POST", "/v1/admission/oci-image", &tamp_req);
+        assert!(st.contains("403 Forbidden"), "{st} {body}");
+
+        // 6. Negative: untrusted signer key
+        let untrusted_req = serde_json::json!({
+            "image_ref": img1,
+            "allowed_digests": [img1_digest],
+            "bundle_json": bad_bundle,
+            "trusted_root_json": root1
+        })
+        .to_string();
+        let (st, body) = http_call(addr, "POST", "/v1/admission/oci-image", &untrusted_req);
+        assert!(st.contains("403 Forbidden"), "{st} {body}");
+
+        // 7. Positive K8s AdmissionReview (Pod)
+        let bundles_map = serde_json::json!({ img1.clone(): bundle1 }).to_string();
+        let k8s_ok = serde_json::json!({
+            "apiVersion": "admission.k8s.io/v1",
+            "kind": "AdmissionReview",
+            "request": {
+                "uid": "req-ok-1",
+                "object": {
+                    "metadata": {
+                        "annotations": {
+                            "ckodex.io/oci-signature-bundles": bundles_map,
+                            "ckodex.io/allowed-digests": img1_digest,
+                            "ckodex.io/trusted-root": root1
+                        }
+                    },
+                    "spec": {
+                        "containers": [{ "name": "gate", "image": img1 }]
+                    }
+                }
+            }
+        })
+        .to_string();
+        let (st, body) = http_call(addr, "POST", "/v1/admission/k8s-validate", &k8s_ok);
+        assert!(st.contains("200 OK"), "{st} {body}");
+        let k8s_ok_json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(k8s_ok_json["response"]["uid"], "req-ok-1");
+        assert_eq!(k8s_ok_json["response"]["allowed"], true);
+
+        // 8. Negative K8s AdmissionReview: valid container + unsigned initContainer fails closed
+        let k8s_mixed = serde_json::json!({
+            "apiVersion": "admission.k8s.io/v1",
+            "kind": "AdmissionReview",
+            "request": {
+                "uid": "req-mixed-2",
+                "object": {
+                    "metadata": {
+                        "annotations": {
+                            "ckodex.io/oci-signature-bundles": bundles_map,
+                            "ckodex.io/allowed-digests": format!("{img1_digest},{img2_digest}"),
+                            "ckodex.io/trusted-root": root1
+                        }
+                    },
+                    "spec": {
+                        "initContainers": [{ "name": "init", "image": img2 }],
+                        "containers": [{ "name": "gate", "image": img1 }]
+                    }
+                }
+            }
+        })
+        .to_string();
+        let (st, body) = http_call(addr, "POST", "/v1/admission/k8s-validate", &k8s_mixed);
+        assert!(st.contains("200 OK"), "{st} {body}");
+        let k8s_mixed_json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(k8s_mixed_json["response"]["uid"], "req-mixed-2");
+        assert_eq!(k8s_mixed_json["response"]["allowed"], false);
+        assert!(
+            k8s_mixed_json["response"]["status"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("missing ML-DSA-87 signature bundle")
+        );
+
+        srv.shutdown();
     }
 }

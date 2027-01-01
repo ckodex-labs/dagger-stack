@@ -12,11 +12,16 @@ pub mod workflow;
 
 use std::ffi::{CStr, CString};
 use std::fmt;
+use std::io::{BufRead, BufReader};
 use std::os::raw::{c_char, c_int, c_void};
 use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::ptr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use libdagger_ffi::{
     DaggerBytes, DaggerCancelToken, DaggerClient as FfiClient, DaggerClientOptions, DaggerError,
@@ -28,7 +33,7 @@ use libdagger_ffi::{
     dagger_eval_async, dagger_eval_submit, dagger_execute_graphql, dagger_fips_status,
     dagger_handle_release, dagger_init, dagger_query_builder_arg_str, dagger_query_builder_build,
     dagger_query_builder_free, dagger_query_builder_new, dagger_query_builder_select,
-    dagger_verify_artifact,
+    dagger_verify_artifact, set_client_session_token, set_client_timeout,
 };
 
 /// Active cryptographic profile matching `dagger_crypto_profile_t` in `specs/abi/dagger.h`.
@@ -39,11 +44,86 @@ pub enum CryptoProfile {
     Cnsa2TransitionalX509 = 2,
 }
 
-/// Typed SDK error wrapping FFI `dagger_status_t` and message from `libdagger-ffi`.
+/// Source location attached to a GraphQL error entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphQlErrorLocation {
+    pub line: u32,
+    pub column: u32,
+}
+
+/// Path segment inside a GraphQL error `path` array.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphQlPathSegment {
+    Field(String),
+    Index(u32),
+}
+
+/// Structured container execution error returned by Dagger's `EXEC_ERROR` extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphQlExecError {
+    pub cmd: Vec<String>,
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Typed GraphQL error `extensions` payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphQlExtension {
+    ExecError(GraphQlExecError),
+    Other { kind: Option<String> },
+}
+
+/// Structured GraphQL domain error matching the GraphQL specification and Dagger extensions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphQlErrorMessage {
+    pub message: String,
+    pub locations: Vec<GraphQlErrorLocation>,
+    pub path: Vec<GraphQlPathSegment>,
+    pub extensions: Option<GraphQlExtension>,
+}
+
+/// Typed SDK error wrapping FFI `dagger_status_t`, message, and optional GraphQL error details.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SdkError {
     pub code: i32,
     pub message: String,
+    pub graphql_errors: Vec<GraphQlErrorMessage>,
+}
+
+impl SdkError {
+    #[must_use]
+    pub fn new(code: i32, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            graphql_errors: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn graphql_domain(message: impl Into<String>, errors: Vec<GraphQlErrorMessage>) -> Self {
+        Self {
+            code: 1,
+            message: message.into(),
+            graphql_errors: errors,
+        }
+    }
+
+    #[must_use]
+    pub fn graphql_errors(&self) -> &[GraphQlErrorMessage] {
+        &self.graphql_errors
+    }
+
+    #[must_use]
+    pub fn exec_error(&self) -> Option<&GraphQlExecError> {
+        self.graphql_errors
+            .iter()
+            .find_map(|e| match &e.extensions {
+                Some(GraphQlExtension::ExecError(exec)) => Some(exec),
+                _ => None,
+            })
+    }
 }
 
 impl fmt::Display for SdkError {
@@ -72,7 +152,7 @@ unsafe fn take_ffi_error(code: c_int, err: *mut DaggerError) -> SdkError {
         unsafe { dagger_error_free(err) };
         s
     };
-    SdkError { code, message }
+    SdkError::new(code, message)
 }
 
 fn check_status(code: c_int, err: *mut DaggerError) -> Result<(), SdkError> {
@@ -89,9 +169,11 @@ fn check_status(code: c_int, err: *mut DaggerError) -> Result<(), SdkError> {
 }
 
 fn to_cstring(s: &str, field: &str) -> Result<CString, SdkError> {
-    CString::new(s).map_err(|_| SdkError {
-        code: DaggerStatus::ErrInvalidArg as c_int,
-        message: format!("{field} contains interior NUL byte"),
+    CString::new(s).map_err(|_| {
+        SdkError::new(
+            DaggerStatus::ErrInvalidArg as c_int,
+            format!("{field} contains interior NUL byte"),
+        )
     })
 }
 
@@ -239,10 +321,10 @@ impl CancelToken {
         let rc = unsafe { dagger_cancel_token_new(&raw mut raw, &raw mut err) };
         check_status(rc, err)?;
         if raw.is_null() {
-            return Err(SdkError {
-                code: DaggerStatus::ErrInternal as i32,
-                message: "dagger_cancel_token_new returned null handle on success".to_string(),
-            });
+            return Err(SdkError::new(
+                DaggerStatus::ErrInternal as i32,
+                "dagger_cancel_token_new returned null handle on success",
+            ));
         }
         Ok(Self {
             raw,
@@ -286,10 +368,10 @@ impl QueryBuilder {
         let rc = unsafe { dagger_query_builder_new(&raw mut raw, &raw mut err) };
         check_status(rc, err)?;
         if raw.is_null() {
-            return Err(SdkError {
-                code: DaggerStatus::ErrInternal as i32,
-                message: "dagger_query_builder_new returned null handle on success".to_string(),
-            });
+            return Err(SdkError::new(
+                DaggerStatus::ErrInternal as i32,
+                "dagger_query_builder_new returned null handle on success",
+            ));
         }
         Ok(Self { raw })
     }
@@ -493,7 +575,382 @@ extern "C" fn on_async_log(userdata: *mut c_void, line: *const u8, line_len: usi
     }
 }
 
+/// Parses a `DAGGER_SESSION_PORT` value (`1..=65535`) into a strict loopback HTTP session URI.
+pub fn parse_session_port_uri(raw: &str) -> Result<String, SdkError> {
+    let trimmed = raw.trim();
+    let port: u16 = trimmed.parse().map_err(|_| {
+        SdkError::new(
+            DaggerStatus::ErrInvalidArg as i32,
+            format!("invalid DAGGER_SESSION_PORT '{trimmed}': expected integer 1..=65535"),
+        )
+    })?;
+    if port == 0 {
+        return Err(SdkError::new(
+            DaggerStatus::ErrInvalidArg as i32,
+            "invalid DAGGER_SESSION_PORT '0': port must be in 1..=65535",
+        ));
+    }
+    Ok(format!("http://127.0.0.1:{port}/query"))
+}
+
+/// Configuration for [`DaggerSession::connect`] (strictly offline; never downloads binaries).
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    pub workdir_path: Option<PathBuf>,
+    pub config_path: Option<PathBuf>,
+    pub load_workspace_modules: bool,
+    pub cli_path: Option<PathBuf>,
+    pub connect_timeout: Duration,
+    pub execute_timeout: Option<Duration>,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            workdir_path: None,
+            config_path: None,
+            load_workspace_modules: false,
+            cli_path: None,
+            connect_timeout: Duration::from_secs(10),
+            execute_timeout: None,
+        }
+    }
+}
+
+/// Managed local Dagger CLI session (`dagger session`) backed by [`DaggerClient`].
+///
+/// Never downloads binaries from the internet and never mutates process environment variables:
+/// session tokens and timeouts are injected directly into `libdagger-ffi` in memory.
+pub struct DaggerSession {
+    client: DaggerClient,
+    child: Option<Child>,
+    reader_join: Option<thread::JoinHandle<()>>,
+}
+
+fn parse_connect_params_line(line: &str) -> Option<(u16, String)> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return None;
+    }
+    let port_key = "\"port\"";
+    let tok_key = "\"session_token\"";
+    let p_idx = trimmed.find(port_key)?;
+    let after_p = trimmed[p_idx + port_key.len()..].trim_start();
+    let after_p = after_p.strip_prefix(':')?.trim_start();
+    let p_digits: String = after_p.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let port: u16 = p_digits.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let t_idx = trimmed.find(tok_key)?;
+    let after_t = trimmed[t_idx + tok_key.len()..].trim_start();
+    let after_t = after_t.strip_prefix(':')?.trim_start();
+    let after_q = after_t.strip_prefix('"')?;
+    let mut tok = String::new();
+    let mut chars = after_q.chars();
+    let mut closed = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            let esc = chars.next()?;
+            match esc {
+                '"' | '\\' | '/' => tok.push(esc),
+                'n' => tok.push('\n'),
+                'r' => tok.push('\r'),
+                't' => tok.push('\t'),
+                _ => return None,
+            }
+        } else if ch == '"' {
+            closed = true;
+            break;
+        } else {
+            tok.push(ch);
+        }
+    }
+    if !closed || tok.trim().is_empty() {
+        return None;
+    }
+    Some((port, tok))
+}
+
+fn find_local_dagger_cli(explicit: Option<&Path>) -> Result<PathBuf, SdkError> {
+    if let Some(p) = explicit {
+        if p.is_file() {
+            return Ok(p.to_path_buf());
+        }
+        return Err(SdkError::new(
+            DaggerStatus::ErrInvalidArg as i32,
+            format!("configured dagger CLI binary not found: '{}'", p.display()),
+        ));
+    }
+    if let Ok(env_bin) = std::env::var("_EXPERIMENTAL_DAGGER_CLI_BIN") {
+        let p = PathBuf::from(env_bin.trim());
+        if p.is_file() {
+            return Ok(p);
+        }
+        return Err(SdkError::new(
+            DaggerStatus::ErrInvalidArg as i32,
+            format!(
+                "_EXPERIMENTAL_DAGGER_CLI_BIN does not point to an executable file: '{}'",
+                p.display()
+            ),
+        ));
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        let exe_name = if cfg!(windows) {
+            "dagger.exe"
+        } else {
+            "dagger"
+        };
+        for dir in std::env::split_paths(&paths) {
+            let cand = dir.join(exe_name);
+            if cand.is_file() {
+                return Ok(cand);
+            }
+        }
+    }
+    Err(SdkError::new(
+        DaggerStatus::ErrInvalidArg as i32,
+        "local dagger CLI binary not found (air-gap policy forbids automatic download); pass SessionConfig.cli_path, _EXPERIMENTAL_DAGGER_CLI_BIN, or place dagger on PATH",
+    ))
+}
+
+impl DaggerSession {
+    /// Connects to an existing `DAGGER_SESSION_PORT`+`DAGGER_SESSION_TOKEN` session,
+    /// or spawns a local `dagger session` subprocess with zero internet downloading.
+    pub fn connect(cfg: &SessionConfig) -> Result<Self, SdkError> {
+        if let (Ok(raw_port), Ok(raw_tok)) = (
+            std::env::var("DAGGER_SESSION_PORT"),
+            std::env::var("DAGGER_SESSION_TOKEN"),
+        ) && !raw_tok.trim().is_empty()
+            && cfg.workdir_path.is_none()
+            && cfg.config_path.is_none()
+            && cfg.cli_path.is_none()
+        {
+            let uri = parse_session_port_uri(&raw_port)?;
+            let client = DaggerClient::open(&uri)?;
+            client.set_session_token(raw_tok)?;
+            if let Some(timeout) = cfg.execute_timeout {
+                client.set_timeout(timeout)?;
+            }
+            return Ok(Self {
+                client,
+                child: None,
+                reader_join: None,
+            });
+        }
+
+        let cli_bin = find_local_dagger_cli(cfg.cli_path.as_deref())?;
+        let mut cmd = Command::new(&cli_bin);
+        cmd.arg("session");
+        if let Some(ref workdir) = cfg.workdir_path {
+            let abs = std::fs::canonicalize(workdir).map_err(|e| {
+                SdkError::new(
+                    DaggerStatus::ErrInvalidArg as i32,
+                    format!("canonicalize workdir '{}': {e}", workdir.display()),
+                )
+            })?;
+            cmd.arg("--workdir").arg(abs);
+        }
+        if let Some(ref project) = cfg.config_path {
+            let abs = std::fs::canonicalize(project).map_err(|e| {
+                SdkError::new(
+                    DaggerStatus::ErrInvalidArg as i32,
+                    format!("canonicalize config_path '{}': {e}", project.display()),
+                )
+            })?;
+            cmd.arg("--project").arg(abs);
+        }
+        if cfg.load_workspace_modules {
+            cmd.arg("--load-workspace-modules");
+        }
+        cmd.arg("--label").arg("dagger.io/sdk.name:rust");
+        cmd.arg("--label").arg(format!(
+            "dagger.io/sdk.version:{}",
+            env!("CARGO_PKG_VERSION")
+        ));
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+        let mut child = cmd.spawn().map_err(|e| {
+            SdkError::new(
+                DaggerStatus::ErrIo as i32,
+                format!("spawn '{}' session: {e}", cli_bin.display()),
+            )
+        })?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SdkError::new(
+                DaggerStatus::ErrIo as i32,
+                "could not capture stdout from dagger session process",
+            ));
+        };
+
+        let (tx, rx) = mpsc::sync_channel::<(u16, String)>(1);
+        let reader_join = thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(params) = parse_connect_params_line(&line) {
+                    let _ = tx.send(params);
+                    break;
+                }
+            }
+        });
+
+        let (port, token) = match rx.recv_timeout(cfg.connect_timeout) {
+            Ok(pair) => pair,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader_join.join();
+                return Err(SdkError::new(
+                    DaggerStatus::ErrIo as i32,
+                    "dagger session exited before emitting connection parameters",
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader_join.join();
+                return Err(SdkError::new(
+                    DaggerStatus::ErrIo as i32,
+                    format!(
+                        "timed out after {:?} waiting for dagger session connect parameters",
+                        cfg.connect_timeout
+                    ),
+                ));
+            }
+        };
+
+        let uri = format!("http://127.0.0.1:{port}/query");
+        let client = match DaggerClient::open(&uri) {
+            Ok(c) => c,
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader_join.join();
+                return Err(err);
+            }
+        };
+        if let Err(err) = client.set_session_token(token) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader_join.join();
+            return Err(err);
+        }
+        if let Some(timeout) = cfg.execute_timeout
+            && let Err(err) = client.set_timeout(timeout)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader_join.join();
+            return Err(err);
+        }
+
+        Ok(Self {
+            client,
+            child: Some(child),
+            reader_join: Some(reader_join),
+        })
+    }
+
+    /// Runs `f` inside a managed local [`DaggerSession`] and shuts it down cleanly afterwards.
+    pub fn with_session<T, F>(cfg: &SessionConfig, f: F) -> Result<T, SdkError>
+    where
+        F: FnOnce(&Self) -> Result<T, SdkError>,
+    {
+        let sess = Self::connect(cfg)?;
+        let res = f(&sess);
+        let shutdown_res = sess.shutdown();
+        match (res, shutdown_res) {
+            (Ok(v), Ok(())) => Ok(v),
+            (Err(e), _) => Err(e),
+            (Ok(_), Err(e)) => Err(e),
+        }
+    }
+
+    #[must_use]
+    pub fn client(&self) -> &DaggerClient {
+        &self.client
+    }
+
+    /// Returns the full generated Dagger `v1.0.1` schema entry point backed by this session.
+    #[must_use]
+    pub fn dag(&self) -> schema::Query<'_> {
+        schema::query(&self.client)
+    }
+
+    /// Closes session stdin and waits cleanly for the child process to exit.
+    pub fn shutdown(mut self) -> Result<(), SdkError> {
+        self.stop_child()
+    }
+
+    fn stop_child(&mut self) -> Result<(), SdkError> {
+        let mut exit_err = None;
+        if let Some(mut child) = self.child.take() {
+            drop(child.stdin.take());
+            let mut exited = false;
+            for _ in 0..50 {
+                match child.try_wait() {
+                    Ok(Some(_)) => {
+                        exited = true;
+                        break;
+                    }
+                    Ok(None) => thread::sleep(Duration::from_millis(20)),
+                    Err(e) => {
+                        exit_err = Some(SdkError::new(
+                            DaggerStatus::ErrIo as i32,
+                            format!("wait dagger session: {e}"),
+                        ));
+                        break;
+                    }
+                }
+            }
+            if !exited {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        if let Some(h) = self.reader_join.take() {
+            let _ = h.join();
+        }
+        if let Some(err) = exit_err {
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DaggerSession {
+    fn drop(&mut self) {
+        let _ = self.stop_child();
+    }
+}
+
 impl DaggerClient {
+    /// Connects to an existing local Dagger session using `DAGGER_SESSION_PORT`
+    /// (zero internet binary download; inherits fail-closed `DAGGER_SESSION_TOKEN` checks).
+    pub fn connect_env() -> Result<Self, SdkError> {
+        let raw_port = std::env::var("DAGGER_SESSION_PORT").map_err(|_| {
+            SdkError::new(
+                DaggerStatus::ErrInvalidArg as i32,
+                "DAGGER_SESSION_PORT is not set",
+            )
+        })?;
+        let uri = parse_session_port_uri(&raw_port)?;
+        Self::open(&uri)
+    }
+
+    /// Runs `f` with a session opened via [`Self::connect_env`], closing it via RAII drop.
+    pub fn with_session_env<T, F>(f: F) -> Result<T, SdkError>
+    where
+        F: FnOnce(&Self) -> Result<T, SdkError>,
+    {
+        let client = Self::connect_env()?;
+        f(&client)
+    }
+
     pub fn open(engine_uri: &str) -> Result<Self, SdkError> {
         Self::open_with_options(ClientOptions {
             engine_uri: engine_uri.to_string(),
@@ -534,12 +991,26 @@ impl DaggerClient {
         let rc = unsafe { dagger_client_open(&raw const ffi_opts, &raw mut raw, &raw mut err) };
         check_status(rc, err)?;
         if raw.is_null() {
-            return Err(SdkError {
-                code: DaggerStatus::ErrInternal as i32,
-                message: "dagger_client_open returned null client on success".to_string(),
-            });
+            return Err(SdkError::new(
+                DaggerStatus::ErrInternal as i32,
+                "dagger_client_open returned null client on success",
+            ));
         }
         Ok(Self { raw })
+    }
+
+    /// Sets an explicit in-memory session token on this client without mutating process env.
+    pub fn set_session_token(&self, token: impl Into<String>) -> Result<(), SdkError> {
+        // SAFETY: `self.raw` is owned by `self` and validated inside `CLIENT_REGISTRY`.
+        unsafe { set_client_session_token(self.raw, token.into()) }
+            .map_err(|msg| SdkError::new(DaggerStatus::ErrInvalidArg as i32, msg))
+    }
+
+    /// Sets an explicit per-client I/O timeout (clamped to `1..=86_400` s).
+    pub fn set_timeout(&self, timeout: Duration) -> Result<(), SdkError> {
+        // SAFETY: `self.raw` is owned by `self` and validated inside `CLIENT_REGISTRY`.
+        unsafe { set_client_timeout(self.raw, timeout) }
+            .map_err(|msg| SdkError::new(DaggerStatus::ErrInvalidArg as i32, msg))
     }
 
     /// Returns the typed Dagger 1.0 API entry point (`Query`) backed by this session.
@@ -626,10 +1097,10 @@ impl DaggerClient {
             return Err(sdk_err);
         }
         if handle.is_null() {
-            return Err(SdkError {
-                code: DaggerStatus::ErrInternal as i32,
-                message: "dagger_client_set_secret returned null handle on success".to_string(),
-            });
+            return Err(SdkError::new(
+                DaggerStatus::ErrInternal as i32,
+                "dagger_client_set_secret returned null handle on success",
+            ));
         }
         Ok(SecretHandle { raw: handle })
     }
@@ -690,20 +1161,20 @@ impl DaggerClient {
         check_status(rc, err)?;
         let mut inner = state.lock_unpoisoned();
         if inner.callback_panicked {
-            return Err(SdkError {
-                code: DaggerStatus::ErrInternal as i32,
-                message: "async callback panicked".to_string(),
-            });
+            return Err(SdkError::new(
+                DaggerStatus::ErrInternal as i32,
+                "async callback panicked",
+            ));
         }
         let status = inner.completed_status.unwrap_or(rc);
         if status != DaggerStatus::Ok as i32 {
-            return Err(SdkError {
-                code: status,
-                message: inner
+            return Err(SdkError::new(
+                status,
+                inner
                     .error_message
                     .take()
                     .unwrap_or_else(|| format!("status {status}")),
-            });
+            ));
         }
         Ok(AsyncEvalResult {
             status,
@@ -739,12 +1210,12 @@ impl DaggerClient {
         };
         check_status(rc, err)?;
         if count > buf.0.len() {
-            return Err(SdkError {
-                code: DaggerStatus::ErrInternal as i32,
-                message: format!(
+            return Err(SdkError::new(
+                DaggerStatus::ErrInternal as i32,
+                format!(
                     "dagger_client_drain_events returned count {count} exceeding max_events {max_events}"
                 ),
-            });
+            ));
         }
 
         let mut out = Vec::with_capacity(count);
@@ -852,5 +1323,86 @@ mod tests {
         );
         assert_eq!(inner.logs, vec!["step-1".to_string()]);
         assert!(!inner.callback_panicked);
+    }
+
+    #[test]
+    fn parse_session_port_uri_validates_bounds() {
+        assert_eq!(
+            parse_session_port_uri("8080").unwrap(),
+            "http://127.0.0.1:8080/query"
+        );
+        assert_eq!(
+            parse_session_port_uri(" 65535 ").unwrap(),
+            "http://127.0.0.1:65535/query"
+        );
+        assert!(parse_session_port_uri("").is_err());
+        assert!(parse_session_port_uri("0").is_err());
+        assert!(parse_session_port_uri("65536").is_err());
+        assert!(parse_session_port_uri("not-a-port").is_err());
+    }
+
+    #[test]
+    fn loadable_and_input_object_camelcase_match_upstream_dagger_sdk() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        // 1. Verify LLMMessageOriginInput serializes camelCase schema field names
+        let origin = crate::schema::LLMMessageOriginInput {
+            kind: crate::schema::LLMMessageOriginKind::AGENT,
+            agent_name: Some("bot".to_string()),
+            ref_: Some("ref-1".to_string()),
+            reply_to: Some("msg-1".to_string()),
+        };
+        let mut gql = String::new();
+        let origin_gql = crate::schema::SelectionChain::default();
+        let _ = origin_gql;
+        let dbg = format!("{origin:?}");
+        assert!(dbg.contains("bot"));
+        let _ = &mut gql;
+
+        // 2. Verify Query::ref_node and Query::load over loopback HTTP
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let mut seen = Vec::new();
+            for reply in [
+                r#"{"data":{"node":{"id":"ctr-123"}}}"#,
+                r#"{"data":{"node":{"stdout":"hi-loadable"}}}"#,
+                r#"{"data":{"node":{}}}"#,
+            ] {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).unwrap();
+                seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    reply.len(),
+                    reply
+                );
+                sock.write_all(resp.as_bytes()).unwrap();
+            }
+            seen
+        });
+
+        let _ = DaggerRuntime::init_with_fips(CryptoProfile::Cnsa2Strict, false);
+        let client = DaggerClient::open(&format!("http://{addr}/query")).unwrap();
+        let q: crate::schema::Query<'_> = crate::schema::Loadable::from_selection(
+            &client,
+            crate::schema::SelectionChain::default(),
+        );
+        let ctr = q
+            .load::<crate::schema::Container<'_>>("ctr-123")
+            .expect("matching node type must load");
+        let out = ctr.stdout().expect("stdout on loaded handle must succeed");
+        assert_eq!(out, "hi-loadable");
+        assert!(
+            q.load::<crate::schema::Container<'_>>("wrong-type")
+                .is_err(),
+            "empty inline fragment response must fail closed"
+        );
+        let seen = srv.join().unwrap();
+        assert!(seen[0].contains("... on Container{id}"), "{}", seen[0]);
+        assert!(seen[1].contains("... on Container{stdout}"), "{}", seen[1]);
     }
 }

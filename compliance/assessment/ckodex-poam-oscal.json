@@ -85,8 +85,8 @@
       {
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2002",
         "title": "POAM-2026-02: ML-DSA-87 CMVP Boundary Migration",
-        "description": "Migrate ML-DSA-87 receipt and SLSA DSSE signing from RustCrypto ml-dsa to CMVP-validated AWS-LC FIPS provider once GA.",
-        "statement": "Moderate assurance tracking item; algorithm itself is FIPS 204 compliant.",
+        "description": "Migrate ML-DSA-87 receipt and SLSA DSSE signing from RustCrypto ml-dsa to AWS-LC FIPS once non-empty FIPS 204 ctx domain-separation strings are supported in a validated module. CMVP #5596 (AWS-LC FIPS 4.0.0) approves ML-DSA-87 KeyGen/SigGen/SigVer, but v4 rejects non-empty ctx strings and aws-lc-rs 1.20.0 sign_with_context is unstable; non-empty ctx requires AWS-LC 5 (CMVP MIP Comment Resolution - Lab as of 2026-12-22).",
+        "statement": "Moderate assurance tracking item; algorithm itself is FIPS 204 compliant and seed/pubkey/empty-ctx interop with aws-lc-rs is verified by test.",
         "status": "open",
         "remediations": [
           {
@@ -113,8 +113,8 @@
       {
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2003",
         "title": "POAM-2026-03: Zig / OpenSSL FIPS Provider Enclave Container Rollout",
-        "description": "Ensure production enclave container images ship configured OpenSSL FIPS provider for libdagger-zig and dagger-lb-zig -Dfips=true.",
-        "statement": "Low operational risk while primary TLS termination runs on dagger-lb-rs with --features fips.",
+        "description": "OpenSSL 3.5.9 FIPS provider (CMVP #5586 ref, OE applicability unverified on Ubuntu 24.04.5 LTS) live-verified with deploy/openssl-fips/openssl-fips.cnf (fips=yes, zero legacy) and OPENSSL_init_crypto(OPENSSL_INIT_LOAD_CONFIG) in libdagger-zig: fipsinstall INSTALL PASSED, libdagger-zig -Dfips=true 38/38 passed, dagger-lb-zig --self-check passed, and OPENSSL_CONF=/dev/null failed closed (error: FipsPostFailed). Evidence at compliance/assessment/zig-openssl-fips-qualification.json. Remains open pending production enclave image rollout from deploy/Dockerfile.ckx-zig-fips.",
+        "statement": "Low operational risk while primary TLS termination runs on dagger-lb-rs with --features fips and Zig FIPS provider behavior is live-verified on Linux.",
         "status": "open",
         "remediations": [
           {
@@ -141,8 +141,8 @@
       {
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2004",
         "title": "POAM-2026-04: Enclave Registry-Side ML-DSA-87 Image Signature Enforcement (CM-14)",
-        "description": "Enforce live registry-side ML-DSA-87 admission signature verification in the operator enclave registry (tracks SSP cm-14 partial status).",
-        "statement": "Moderate residual risk while offline build/manifest attestation verification runs via ckx-verify and OciLayoutStore.",
+        "description": "Implemented and loopback-tested in services/ckodex-gate (POST /v1/admission/oci-image and POST /v1/admission/k8s-validate) with deploy/admission/validating-webhook-configuration.yaml (failurePolicy: Fail, immutable @sha256:, allowlist, offline ML-DSA-87 verification). Remains open pending live operator enclave registry/cluster rollout (tracks SSP cm-14 partial status).",
+        "statement": "Moderate residual risk while offline build/manifest attestation verification runs via ckx-verify and OciLayoutStore, and webhook awaits live cluster deployment.",
         "status": "open",
         "remediations": [
           {
@@ -197,8 +197,8 @@
       {
         "uuid": "c07f5fb9-7e9b-4b86-a60c-51d2da8d2006",
         "title": "POAM-2026-06: AWS-LC FIPS 4.3.0 / NIST CMVP #5596 Operating Environment & Build-Flag Applicability Audit",
-        "description": "aws-lc-fips-sys 0.14.6 compiles awslcfips4 4.3.0 (NIST CMVP #5596 static, #5595 dynamic), not AWS-LC 3 (#5314). Exact CMVP #5596 Security Policy Operating Environment, static build-flag applicability, and algorithm-boundary confirmation (including non-approved status of ML-KEM and ML-DSA in 4.3.0 fips.c) must be established before claiming CMVP FIPS validation.",
-        "statement": "Open assurance item; runtime binaries emit 5596-UNVERIFIED-OE rather than claiming unconditional CMVP validation until OE applicability is verified.",
+        "description": "Primary-source audit completed at compliance/assessment/cmvp-5596-applicability-audit.json. CMVP #5596 validates AWS-LC FIPS 4.0.0 (static, aws-lc-fips-2025-09-12) built with RelWithDebInfo ONLY on Amazon Linux 2023 (EC2 c6i.metal, r8g.metal-24xl, c7a.metal; Vendor-Affirmed OEs: N/A) and DOES approve ML-DSA and ML-KEM via CALL_SERVICE_AND_CHECK_APPROVED(). aws-lc-fips-sys 0.14.6 builds AWS-LC FIPS 4.3.0 with CMAKE_BUILD_TYPE=RELEASE on --release for Ubuntu 24.04.5 LTS / Debian Trixie.",
+        "statement": "Open assurance item; runtime binaries emit 5596-UNVERIFIED-OE rather than claiming unconditional CMVP validation until version, build-flag, and OE applicability gaps are resolved.",
         "status": "open",
         "remediations": [
           {

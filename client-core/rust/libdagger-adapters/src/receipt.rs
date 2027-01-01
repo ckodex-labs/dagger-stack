@@ -1295,7 +1295,7 @@ mod tests {
                         "finishedOn": "2025-01-01T00:00:01Z"
                     },
                     "byproducts": [{
-                        "name": "sbom.spdx.json",
+                        "name": "sbom.cdx.json",
                         "digest": { "sha256": "d652e8f46cb1ba8a6e3fd9c48500e88f7e82d8aa4b5a1e10da9f8a950d0b6c7f" }
                     }]
                 }
@@ -1549,5 +1549,45 @@ mod tests {
             "expiry": "2099-12-31T23:59:59Z"
         });
         assert!(has_valid_unexpired_derogation(&future));
+    }
+
+    #[test]
+    fn mldsa87_seed_pubkey_and_empty_ctx_interop_with_aws_lc_rs() {
+        use aws_lc_rs::signature::{
+            KeyPair, ML_DSA_87, ML_DSA_87_SIGNING, PqdsaKeyPair, UnparsedPublicKey,
+        };
+
+        let seed = [0x42u8; 32];
+        let rustcrypto = MlDsa87Signer::from_seed(seed);
+        let rc_pk = hex::decode(rustcrypto.verifying_key_hex()).unwrap();
+        assert_eq!(rc_pk.len(), 2592);
+
+        let aws_kp = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, &seed)
+            .expect("aws-lc-rs PqdsaKeyPair::from_seed(ML_DSA_87_SIGNING) must succeed");
+        assert_eq!(
+            aws_kp.public_key().as_ref(),
+            rc_pk.as_slice(),
+            "aws-lc-rs and ml-dsa must derive identical 2592-byte ML-DSA-87 public key from same seed"
+        );
+
+        let msg = b"ckodex-mldsa87-cross-impl-empty-ctx-interop-v1";
+        let mut aws_sig = vec![0u8; ML_DSA_87_SIGNING.signature_len()];
+        let sig_len = aws_kp
+            .sign(msg, &mut aws_sig)
+            .expect("aws-lc-rs empty-ctx ML-DSA-87 sign must succeed");
+        aws_sig.truncate(sig_len);
+        assert_eq!(aws_sig.len(), MLDSA87_SIG_LEN);
+
+        // Direction 1: aws-lc-rs signs (empty ctx) -> RustCrypto ml-dsa verifies (empty ctx)
+        MlDsa87Signer::verify_with_context(&rc_pk, msg, b"", &aws_sig)
+            .expect("ml-dsa must verify aws-lc-rs empty-ctx ML-DSA-87 signature");
+
+        // Direction 2: RustCrypto ml-dsa signs (empty ctx) -> aws-lc-rs verifies (empty ctx)
+        let rc_sig = rustcrypto
+            .sign_with_context(msg, b"")
+            .expect("ml-dsa empty-ctx sign must succeed");
+        UnparsedPublicKey::new(&ML_DSA_87, rc_pk.as_slice())
+            .verify(msg, &rc_sig)
+            .expect("aws-lc-rs must verify ml-dsa empty-ctx ML-DSA-87 signature");
     }
 }

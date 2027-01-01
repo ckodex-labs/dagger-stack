@@ -1,0 +1,60 @@
+# syntax=docker/dockerfile:1.7
+# Air-gapped multi-stage OpenSSL 3.5.9 FIPS provider + Zig `-Dfips=true` builder & runtime image.
+# Targets POAM-2026-03 (libdagger-zig & dagger-lb-zig with active OpenSSL FIPS provider).
+# Replace mirrored OpenSSL 3.5.9 source tarball and SHA-256 during DMZ image promotion.
+ARG BUILDER_IMAGE=registry.internal.corp/toolchains/zig-hardened:0.17.1@sha256:3de6841b782b61b497b580c60f0ebc3c878c01cd94b1c6fa82e26709203581c1
+ARG RUNTIME_IMAGE=registry.internal.corp/base/debian-trixie-slim:13.0@sha256:e032c0c6c03392b7397dd779a30a70cc881d93803400c96a1974f07bd55454bd
+ARG OPENSSL_FIPS_VERSION=3.5.9
+
+FROM ${BUILDER_IMAGE} AS builder
+ARG OPENSSL_FIPS_VERSION
+ENV DO_NOT_TRACK=1 \
+    SOURCE_DATE_EPOCH=1735689600
+
+WORKDIR /src
+COPY third_party/openssl-fips/ /src/third_party/openssl-fips/
+COPY deploy/openssl-fips/openssl-fips.cnf /src/deploy/openssl-fips/openssl-fips.cnf
+COPY client-core/zig/ /src/client-core/zig/
+COPY services/dagger-lb-zig/ /src/services/dagger-lb-zig/
+
+RUN set -eu \
+    && tar -xzf "/src/third_party/openssl-fips/openssl-${OPENSSL_FIPS_VERSION}.tar.gz" -C /tmp \
+    && cd "/tmp/openssl-${OPENSSL_FIPS_VERSION}" \
+    && ./Configure enable-fips --prefix=/opt/openssl-fips --libdir=lib \
+    && make -j"$(nproc)" \
+    && make install_sw install_fips \
+    && LD_LIBRARY_PATH=/opt/openssl-fips/lib \
+       /opt/openssl-fips/bin/openssl fipsinstall \
+         -out /opt/openssl-fips/ssl/fipsmodule.cnf \
+         -module /opt/openssl-fips/lib/ossl-modules/fips.so \
+    && sed 's|__FIPSMODULE_CNF__|/opt/openssl-fips/ssl/fipsmodule.cnf|g' \
+         /src/deploy/openssl-fips/openssl-fips.cnf > /opt/openssl-fips/ssl/openssl-fips.cnf \
+    && OPENSSL_CONF=/opt/openssl-fips/ssl/openssl-fips.cnf \
+       OPENSSL_MODULES=/opt/openssl-fips/lib/ossl-modules \
+       ZIG_CRYPTO_PREFIX=/opt/openssl-fips \
+       LD_LIBRARY_PATH=/opt/openssl-fips/lib \
+       zig build -Dfips=true --build-file /src/client-core/zig/libdagger-zig/build.zig \
+         --prefix /opt/libdagger-zig \
+    && OPENSSL_CONF=/opt/openssl-fips/ssl/openssl-fips.cnf \
+       OPENSSL_MODULES=/opt/openssl-fips/lib/ossl-modules \
+       ZIG_CRYPTO_PREFIX=/opt/openssl-fips \
+       LD_LIBRARY_PATH=/opt/openssl-fips/lib \
+       zig build -Dfips=true --build-file /src/services/dagger-lb-zig/build.zig \
+         --prefix /opt/dagger-lb-zig \
+    && OPENSSL_CONF=/opt/openssl-fips/ssl/openssl-fips.cnf \
+       OPENSSL_MODULES=/opt/openssl-fips/lib/ossl-modules \
+       LD_LIBRARY_PATH=/opt/openssl-fips/lib \
+       /opt/dagger-lb-zig/bin/dagger-lb-zig --self-check \
+    && rm -rf "/tmp/openssl-${OPENSSL_FIPS_VERSION}"
+
+FROM ${RUNTIME_IMAGE} AS dagger-lb-zig-fips
+ENV DO_NOT_TRACK=1 \
+    OPENSSL_CONF=/opt/openssl-fips/ssl/openssl-fips.cnf \
+    OPENSSL_MODULES=/opt/openssl-fips/lib/ossl-modules \
+    LD_LIBRARY_PATH=/opt/openssl-fips/lib
+STOPSIGNAL SIGTERM
+COPY --from=builder --chown=65532:65532 /opt/openssl-fips/lib /opt/openssl-fips/lib
+COPY --from=builder --chown=65532:65532 /opt/openssl-fips/ssl /opt/openssl-fips/ssl
+COPY --from=builder --chown=65532:65532 --chmod=0555 /opt/dagger-lb-zig/bin/dagger-lb-zig /usr/local/bin/dagger-lb-zig
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/dagger-lb-zig"]

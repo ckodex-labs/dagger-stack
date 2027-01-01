@@ -8,7 +8,8 @@ use std::process::ExitCode;
 use dagger_cabi_gen::{
     JsonValue, audit_upstream_schema, parse_json, parse_module_schema, render_blood_sdk_module,
     render_c11_header, render_csharp_sdk_module, render_go_module_bindings, render_rust_sdk_module,
-    render_swift_sdk_module, render_upstream_core_c11_header, render_zig_bindings, to_snake_case,
+    render_swift_sdk_module, render_upstream_core_c11_header, render_zig_bindings,
+    render_zig_sdk_module, to_snake_case,
 };
 
 fn extract_provenance_field(root: &JsonValue, key: &str) -> Result<String, (u8, String)> {
@@ -30,7 +31,7 @@ fn run() -> Result<(), (u8, String)> {
     let args: Vec<String> = env::args().collect();
     if args.len() == 1 {
         println!(
-            "dagger-cabi-gen: AOT introspection generator ready (--input/--module/--out-dir, --audit-upstream, --emit-core, --emit-rust, --emit-swift, --emit-csharp, --emit-blood, --emit-go-module)"
+            "dagger-cabi-gen: AOT introspection generator ready (--input/--module/--out-dir, --audit-upstream, --emit-core, --emit-rust, --emit-zig, --emit-swift, --emit-csharp, --emit-blood, --emit-go-module)"
         );
         return Ok(());
     }
@@ -41,6 +42,7 @@ fn run() -> Result<(), (u8, String)> {
     let mut audit_path: Option<String> = None;
     let mut emit_core_path: Option<String> = None;
     let mut emit_rust_path: Option<String> = None;
+    let mut emit_zig_path: Option<String> = None;
     let mut emit_swift_path: Option<String> = None;
     let mut emit_csharp_path: Option<String> = None;
     let mut emit_blood_path: Option<String> = None;
@@ -72,6 +74,10 @@ fn run() -> Result<(), (u8, String)> {
             }
             "--emit-rust" if i + 1 < args.len() => {
                 emit_rust_path = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--emit-zig" if i + 1 < args.len() => {
+                emit_zig_path = Some(args[i + 1].clone());
                 i += 2;
             }
             "--emit-swift" if i + 1 < args.len() => {
@@ -161,6 +167,20 @@ fn run() -> Result<(), (u8, String)> {
         fs::write(Path::new(&out_d).join("schema.rs"), rust_src)
             .map_err(|e| (1, format!("failed to write schema.rs: {e}")))?;
         println!("generated schema.rs in {out_d}");
+        return Ok(());
+    }
+
+    if let Some(zp) = emit_zig_path {
+        let Some(out_d) = out_dir else {
+            return Err((2, "--emit-zig requires --out-dir <dir>".to_string()));
+        };
+        let raw = fs::read_to_string(&zp).map_err(|e| (1, format!("failed to read {zp}: {e}")))?;
+        let zig_src =
+            render_zig_sdk_module(&raw).map_err(|e| (1, format!("emit-zig failed: {e}")))?;
+        fs::create_dir_all(&out_d).map_err(|e| (1, format!("failed to create {out_d}: {e}")))?;
+        fs::write(Path::new(&out_d).join("gen.zig"), zig_src)
+            .map_err(|e| (1, format!("failed to write gen.zig: {e}")))?;
+        println!("generated gen.zig in {out_d}");
         return Ok(());
     }
 

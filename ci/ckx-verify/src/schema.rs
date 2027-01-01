@@ -505,10 +505,14 @@ pub fn verify_sdk_schema_coverage(root: &Path) -> Result<(), String> {
         let name = obj["name"].as_str().unwrap_or("");
         let pat = format!(r"(?s)impl<'a> {}<'a> \{{(.*?)\n\}}\n", regex::escape(name));
         let re = Regex::new(&pat).map_err(|e| format!("rust impl regex: {e}"))?;
-        let cap = re
-            .captures(&rust_src)
-            .ok_or_else(|| format!("missing impl block for {name} in Rust schema.rs"))?;
-        let body = cap.get(1).map_or("", |m| m.as_str());
+        let mut body = String::new();
+        for cap in re.captures_iter(&rust_src) {
+            body.push_str(cap.get(1).map_or("", |m| m.as_str()));
+            body.push('\n');
+        }
+        if body.is_empty() {
+            return Err(format!("missing impl block for {name} in Rust schema.rs"));
+        }
         if let Some(fields) = obj.get("fields").and_then(Value::as_array) {
             for f in fields {
                 let fname = f["name"].as_str().unwrap_or("");
@@ -548,8 +552,124 @@ pub fn verify_sdk_schema_coverage(root: &Path) -> Result<(), String> {
         }
     }
 
+    for t in &public_inputs {
+        let name = t["name"].as_str().unwrap_or("");
+        if !zig_src.contains(&format!("pub const {name} = struct")) {
+            return Err(format!("Zig SDK missing input {name}"));
+        }
+    }
+    for obj in &public_objs {
+        let name = obj["name"].as_str().unwrap_or("");
+        let pat = format!(
+            r"(?s)pub const {} = struct \{{(.*?)\n\}};",
+            regex::escape(name)
+        );
+        let re = Regex::new(&pat).map_err(|e| format!("zig struct regex: {e}"))?;
+        let cap = re
+            .captures(&zig_src)
+            .ok_or_else(|| format!("missing struct block for {name} in Zig gen.zig"))?;
+        let body = cap.get(1).map_or("", |m| m.as_str());
+        if let Some(fields) = obj.get("fields").and_then(Value::as_array) {
+            for f in fields {
+                let fname = f["name"].as_str().unwrap_or("");
+                if fname.starts_with('_') {
+                    continue;
+                }
+                if !body.contains(&format!("pub fn {fname}("))
+                    && !body.contains(&format!("pub fn @\"{fname}\"("))
+                {
+                    return Err(format!("missing method for {name}.{fname} in Zig gen.zig"));
+                }
+            }
+        }
+    }
+    // Verify full v1.0.1 introspection metadata (__schemaVersion, directives, interfaces)
+    if schema.get("__schemaVersion").and_then(Value::as_str) != Some("v1.0.1") {
+        return Err(format!(
+            "expected __schemaVersion == 'v1.0.1' in {schema_rel}, got {:?}",
+            schema.get("__schemaVersion")
+        ));
+    }
+    let field_dirs: usize = types
+        .iter()
+        .filter_map(|t| t.get("fields").and_then(Value::as_array))
+        .flatten()
+        .map(|f| {
+            f.get("directives")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+        })
+        .sum();
+    let obj_ifaces: usize = types
+        .iter()
+        .filter(|t| {
+            t.get("interfaces")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+        })
+        .count();
+    if field_dirs == 0 || obj_ifaces == 0 {
+        return Err(format!(
+            "introspection {schema_rel} missing directives ({field_dirs}) or interfaces ({obj_ifaces})"
+        ));
+    }
+
     let swift_src = fs::read_to_string(root.join("sdks/swift/Sources/DaggerClient/Schema.swift"))
         .map_err(|e| format!("read Swift Schema.swift: {e}"))?;
+    for (label, src, needles) in [
+        (
+            "Rust schema.rs",
+            rust_src.as_str(),
+            &[
+                "pub reproducible: Option<bool>",
+                "pub include_compacted: Option<bool>",
+                "pub fn changes(",
+                "pub trait Exportable<'a>",
+                "pub trait Node<'a>",
+                "pub trait SocketServer<'a>",
+                "pub trait Syncer<'a>",
+                "pub struct ExportableClient<'a>",
+                "pub struct NodeClient<'a>",
+                "pub struct SocketServerClient<'a>",
+                "pub struct SyncerClient<'a>",
+                "impl<'a> Loadable<'a> for NodeClient<'a>",
+                "pub fn sync(&self) -> Result<Container<'a>, SdkError>",
+                "pub fn spawn(&self) -> Result<Agent<'a>, SdkError>",
+                "pub fn send(&self, message: impl Into<String>) -> Result<AgentMessage<'a>, SdkError>",
+                "pub fn socket_listener(&self) -> Result<SocketListener<'a>, SdkError>",
+                "pub fn stat(&self, path: impl Into<String>) -> Result<Option<Stat<'a>>, SdkError>",
+                "pub fn node(&self, id: impl IntoId) -> Result<Option<NodeClient<'a>>, SdkError>",
+                "pub fn env_variables(&self) -> Result<Vec<EnvVariable<'a>>, SdkError>",
+                "pub fn entries(&self) -> Result<Vec<String>, SdkError>",
+                "source: impl IntoId",
+                "cache: impl IntoId",
+            ][..],
+        ),
+        (
+            "Zig gen.zig",
+            zig_src.as_str(),
+            &[
+                "reproducible: ?bool",
+                "includeCompacted: ?bool",
+                "pub fn changes(",
+            ][..],
+        ),
+        (
+            "Swift Schema.swift",
+            swift_src.as_str(),
+            &[
+                "reproducible: Bool? = nil",
+                "includeCompacted: Bool? = nil",
+                "public func changes(",
+            ][..],
+        ),
+    ] {
+        for needle in needles {
+            if !src.contains(needle) {
+                return Err(format!("{label} missing v1.0.1 marker '{needle}'"));
+            }
+        }
+    }
     for t in &public_objs {
         let name = t["name"].as_str().unwrap_or("");
         if !swift_src.contains(&format!("public struct {name}: Sendable")) {
@@ -709,7 +829,7 @@ pub fn verify_sdk_schema_coverage(root: &Path) -> Result<(), String> {
     }
 
     println!(
-        "SDK SCHEMA COVERAGE PASSED: rust={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; zig={o}/{o} objects, {e}/{e} enums; swift={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; csharp={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; blood={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; c_abi_header=EXACT",
+        "SDK SCHEMA COVERAGE PASSED: rust={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; zig={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; swift={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; csharp={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; blood={o}/{o} objects, {e}/{e} enums, {i}/{i} inputs, {f}/{f} fields; c_abi_header=EXACT",
         o = public_objs.len(),
         e = public_enums.len(),
         i = public_inputs.len(),
@@ -1021,7 +1141,7 @@ pub fn parity_sync(
     let cli_bin = cache_dir.join("dagger");
     let cli_str = cli_bin.to_string_lossy().into_owned();
 
-    let intro_query = "query IntrospectionQuery { __schema { queryType { name } types { kind name description fields(includeDeprecated: true) { name description args { name description type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } defaultValue } type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } isDeprecated deprecationReason } inputFields { name description type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } defaultValue } enumValues(includeDeprecated: true) { name description isDeprecated deprecationReason } possibleTypes { kind name } } } }";
+    let intro_query = "query IntrospectionQuery { __schemaVersion __schema { queryType { name } mutationType { name } subscriptionType { name } types { ...FullType } directives { name description locations args(includeDeprecated: true) { ...InputValue } } } } fragment FullType on __Type { kind name description fields(includeDeprecated: true) { name description args(includeDeprecated: true) { ...InputValue } type { ...TypeRef } isDeprecated deprecationReason directives { ...DirectiveApplication } } inputFields(includeDeprecated: true) { ...InputValue } interfaces { ...TypeRef } enumValues(includeDeprecated: true) { name description isDeprecated deprecationReason } possibleTypes { ...TypeRef } } fragment InputValue on __InputValue { name description type { ...TypeRef } defaultValue directives { ...DirectiveApplication } } fragment DirectiveApplication on _DirectiveApplication { name args { name value } } fragment TypeRef on __Type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } } }";
     let mut query_args = vec!["api", "with-session", "cargo", "run"];
     if crate::cargo_offline_enabled() {
         query_args.push("--offline");
@@ -1051,7 +1171,14 @@ pub fn parity_sync(
         .or_else(|| parsed.pointer("/response/data/__schema"))
         .cloned()
         .ok_or_else(|| "missing data.__schema in introspection response".to_string())?;
-    let new_schema = json!({ "__schema": schema_obj });
+    let schema_ver = parsed
+        .pointer("/data/__schemaVersion")
+        .or_else(|| parsed.pointer("/response/data/__schemaVersion"))
+        .cloned();
+    let new_schema = match schema_ver {
+        Some(v) if !v.is_null() => json!({ "__schema": schema_obj, "__schemaVersion": v }),
+        _ => json!({ "__schema": schema_obj }),
+    };
 
     let old_schema_rel = prov["schema_file"]
         .as_str()

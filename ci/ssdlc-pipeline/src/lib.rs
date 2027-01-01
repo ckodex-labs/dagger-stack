@@ -66,7 +66,7 @@ use dagger_client::schema::query;
 use dagger_client::{CryptoProfile, DaggerClient, DaggerRuntime};
 use libdagger_adapters::oras::{
     CYCLONEDX_ARTIFACT_TYPE, MLDSA87_RECEIPT_ARTIFACT_TYPE, OCI_IMAGE_MANIFEST_MEDIA_TYPE,
-    OciDescriptor, OciLayerInput, OciLayoutStore, SPDX_ARTIFACT_TYPE,
+    OciDescriptor, OciLayerInput, OciLayoutStore,
 };
 use libdagger_adapters::receipt::{
     DSSE_PAYLOAD_TYPE_IN_TOTO, IN_TOTO_STATEMENT_TYPE, MlDsa87Signer, OFFLINE_BUNDLE_CONTEXT,
@@ -252,7 +252,6 @@ pub struct StageProofRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmittedFiles {
     pub cyclonedx_1_7: String,
-    pub spdx_2_3: String,
     pub slsa_provenance_v1: String,
     pub dsse_provenance_intoto: String,
     pub dsse_vsa_intoto: String,
@@ -745,40 +744,6 @@ fn build_cyclonedx_1_7(
     }))
 }
 
-fn build_spdx_2_3(cfg: &PipelineConfig, artifacts: &[InventoriedArtifact]) -> serde_json::Value {
-    let packages = artifacts
-        .iter()
-        .enumerate()
-        .map(|(idx, a)| {
-            json!({
-                "name": a.path,
-                "SPDXID": format!("SPDXRef-Artifact-{idx}"),
-                "versionInfo": cfg.release_version,
-                "downloadLocation": "NOASSERTION",
-                "licenseDeclared": "Apache-2.0",
-                "licenseConcluded": "Apache-2.0",
-                "checksums": [
-                    { "algorithm": "SHA256", "checksumValue": a.sha256 },
-                    { "algorithm": "SHA384", "checksumValue": a.sha384 }
-                ]
-            })
-        })
-        .collect::<Vec<_>>();
-
-    json!({
-        "spdxVersion": "SPDX-2.3",
-        "dataLicense": "CC0-1.0",
-        "SPDXID": "SPDXRef-DOCUMENT",
-        "name": format!("ckodex-dagger-stack-{}", cfg.release_version),
-        "documentNamespace": format!("https://ckodex.internal/spdx/dagger-stack/{}", cfg.release_version),
-        "creationInfo": {
-            "created": format_rfc3339_utc(cfg.source_date_epoch),
-            "creators": [format!("Tool: ckx-release-{}", cfg.release_version)]
-        },
-        "packages": packages
-    })
-}
-
 fn load_slsa_source_enforced_level(repo_root: &Path) -> Result<String, String> {
     let policy_path = repo_root.join("compliance/slsa-source-policy.json");
     let raw = fs::read_to_string(&policy_path)
@@ -1007,7 +972,7 @@ pub fn evaluate_release_rego_gates(
     let sc_input = json!({
         "build": { "offline": true },
         "sbom": {
-            "formats": ["spdx-2.3", "cyclonedx-1.7"],
+            "formats": ["cyclonedx-1.7"],
             "components": rego_components
         },
         "dagger_lock": {
@@ -1149,9 +1114,8 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         format!("inventoried_count={}", artifacts.len()),
     );
 
-    // Stage 3: Dual SBOMs (CycloneDX 1.7 + SPDX 2.3) + live regorus supply-chain gate
+    // Stage 3: CycloneDX 1.7 SBOM + CBOM + live regorus supply-chain gate
     let cdx_doc = build_cyclonedx_1_7(cfg, &artifacts, &rust_img_digest)?;
-    let spdx_doc = build_spdx_2_3(cfg, &artifacts);
     evaluate_release_rego_gates(
         &policy_engine,
         &cdx_doc,
@@ -1161,15 +1125,10 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
     )?;
 
     let cdx_path = cfg.out_dir.join("sbom.cdx.json");
-    let spdx_path = cfg.out_dir.join("sbom.spdx.json");
     let cdx_bytes = serde_json::to_vec_pretty(&cdx_doc)
         .map_err(|e| format!("serialize CycloneDX 1.7 failed: {e}"))?;
-    let spdx_bytes = serde_json::to_vec_pretty(&spdx_doc)
-        .map_err(|e| format!("serialize SPDX 2.3 failed: {e}"))?;
     fs::write(&cdx_path, &cdx_bytes)
         .map_err(|e| format!("write {} failed: {e}", cdx_path.display()))?;
-    fs::write(&spdx_path, &spdx_bytes)
-        .map_err(|e| format!("write {} failed: {e}", spdx_path.display()))?;
 
     // Mandatory offline sbom-tools CycloneDX 1.7 -> OSCAL 1.2.3 validation & quality gate
     validate_cdx_with_sbom_tools(&cdx_path, &cfg.out_dir.join("sbom-oscal-1.2.3-ar.json"))?;
@@ -1177,30 +1136,18 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
     record_stage(
         &mut recorder,
         &mut raw_stage_leaves,
-        "stage-3-dual-sbom-cdx17-spdx23",
-        format!(
-            "cdx_sha384={},spdx_sha384={}",
-            sha384_hex(&cdx_bytes),
-            sha384_hex(&spdx_bytes)
-        ),
+        "stage-3-sbom-cdx17",
+        format!("cdx_sha384={}", sha384_hex(&cdx_bytes)),
     );
 
     // Stage 4: SLSA Build Level 3 Provenance (in-toto Statement v1) materialized via Dagger DAG
     let cdx_sha256 = sha256_hex(&cdx_bytes);
     let cdx_sha384 = sha384_hex(&cdx_bytes);
-    let spdx_sha256 = sha256_hex(&spdx_bytes);
-    let spdx_sha384 = sha384_hex(&spdx_bytes);
 
-    let mut subjects: Vec<serde_json::Value> = vec![
-        json!({
-            "name": "sbom.cdx.json",
-            "digest": { "sha256": cdx_sha256, "sha384": cdx_sha384 }
-        }),
-        json!({
-            "name": "sbom.spdx.json",
-            "digest": { "sha256": spdx_sha256, "sha384": spdx_sha384 }
-        }),
-    ];
+    let mut subjects: Vec<serde_json::Value> = vec![json!({
+        "name": "sbom.cdx.json",
+        "digest": { "sha256": cdx_sha256, "sha384": cdx_sha384 }
+    })];
     for a in &artifacts {
         subjects.push(json!({
             "name": a.path,
@@ -1288,11 +1235,6 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
                         "name": "sbom.cdx.json",
                         "mediaType": "application/vnd.cyclonedx+json",
                         "digest": { "sha256": cdx_sha256, "sha384": cdx_sha384 }
-                    },
-                    {
-                        "name": "sbom.spdx.json",
-                        "mediaType": "application/spdx+json",
-                        "digest": { "sha256": spdx_sha256, "sha384": spdx_sha384 }
                     }
                 ]
             }
@@ -1706,7 +1648,6 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
         stage_receipts,
         files: EmittedFiles {
             cyclonedx_1_7: cdx_path.to_string_lossy().into_owned(),
-            spdx_2_3: spdx_path.to_string_lossy().into_owned(),
             slsa_provenance_v1: prov_path.to_string_lossy().into_owned(),
             dsse_provenance_intoto: dsse_path.to_string_lossy().into_owned(),
             dsse_vsa_intoto: vsa_path.to_string_lossy().into_owned(),
@@ -1721,7 +1662,7 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
     fs::write(&manifest_path, &manifest_bytes)
         .map_err(|e| format!("write {} failed: {e}", manifest_path.display()))?;
 
-    // Pack offline OCI Image Layout 1.0.0 with subject + 3 OCI 1.1 Referrers
+    // Pack offline OCI Image Layout 1.0.0 with subject + 2 OCI 1.1 Referrers
     let layout = OciLayoutStore::init(&oci_layout_path)
         .map_err(|e| format!("init OCI layout '{}': {e}", oci_layout_path.display()))?;
     let subj_res = layout
@@ -1766,23 +1707,6 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
             BTreeMap::new(),
         )
         .map_err(|e| format!("pack CycloneDX referrer into OCI layout: {e}"))?;
-    let spdx_bytes_for_oci = fs::read(&spdx_path)
-        .map_err(|e| format!("read {} for OCI layout: {e}", spdx_path.display()))?;
-    layout
-        .pack_artifact(
-            SPDX_ARTIFACT_TYPE,
-            Some(subject_desc.clone()),
-            &[OciLayerInput {
-                media_type: SPDX_ARTIFACT_TYPE.to_string(),
-                data: spdx_bytes_for_oci,
-                annotations: BTreeMap::from([(
-                    "org.opencontainers.image.title".to_string(),
-                    "sbom.spdx.json".to_string(),
-                )]),
-            }],
-            BTreeMap::new(),
-        )
-        .map_err(|e| format!("pack SPDX referrer into OCI layout: {e}"))?;
     layout
         .pack_artifact(
             DSSE_PAYLOAD_TYPE_IN_TOTO,
@@ -1819,9 +1743,9 @@ pub fn run_ssdlc_release_pipeline(cfg: &PipelineConfig) -> Result<ReleaseReport,
     let oci_audit = layout
         .verify_all()
         .map_err(|e| format!("verify release OCI layout: {e}"))?;
-    if oci_audit.manifests_verified != 4 {
+    if oci_audit.manifests_verified != 3 {
         return Err(format!(
-            "expected 4 verified OCI manifests in release layout, got {}",
+            "expected 3 verified OCI manifests in release layout, got {}",
             oci_audit.manifests_verified
         ));
     }
@@ -1964,9 +1888,7 @@ mod tests {
                     && c["cryptoProperties"]["algorithmProperties"]["primitive"] == "signature")
         );
 
-        let spdx: serde_json::Value =
-            serde_json::from_slice(&fs::read(out_dir.join("sbom.spdx.json")).unwrap()).unwrap();
-        assert_eq!(spdx["spdxVersion"], "SPDX-2.3");
+        assert!(!out_dir.join("sbom.spdx.json").exists());
 
         let prov: serde_json::Value =
             serde_json::from_slice(&fs::read(out_dir.join("provenance.slsa.json")).unwrap())
@@ -2020,8 +1942,8 @@ mod tests {
         let oci_dir = out_dir.join("oci-layout");
         let oci_store = OciLayoutStore::open(&oci_dir).unwrap();
         let oci_audit = oci_store.verify_all().unwrap();
-        assert_eq!(oci_audit.manifests_verified, 4);
-        assert!(oci_audit.blobs_verified >= 10);
+        assert_eq!(oci_audit.manifests_verified, 3);
+        assert!(oci_audit.blobs_verified >= 8);
         let first_blob = fs::read_dir(oci_dir.join("blobs/sha256"))
             .unwrap()
             .next()

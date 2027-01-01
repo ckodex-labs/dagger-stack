@@ -260,7 +260,7 @@
               "implementation-status": {
                 "state": "partial"
               },
-              "description": "All container images, base images, and CI lockfiles are pinned to immutable non-synthetic @sha256 digests; live registry-side ML-DSA-87 image signature enforcement remains pending operator registry integration (tracked under POAM-2026-04).",
+              "description": "All container images, base images, and CI lockfiles are pinned to immutable non-synthetic @sha256 digests. ckodex-gate now implements POST /v1/admission/oci-image and POST /v1/admission/k8s-validate with deploy/admission/validating-webhook-configuration.yaml (failurePolicy: Fail, allowlist, offline ML-DSA-87 verification); live operator enclave cluster rollout remains tracked under POAM-2026-04.",
               "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c0701"
             }
           ]
@@ -386,7 +386,7 @@
               "implementation-status": {
                 "state": "partial"
               },
-              "description": "Live AWS-LC FIPS 4.3.0 (CMVP #5596 static, OE applicability under audit via POAM-2026-06) verified via --features fips and ckx-verify fips-audit; ML-DSA-87 CMVP inclusion and Zig/OpenSSL FIPS container provider tracked under POAM-2026-02 and POAM-2026-03.",
+              "description": "Live AWS-LC FIPS 4.3.0 (CMVP #5596 validates 4.0.0 static on Amazon Linux 2023; OE/version/flag audit at compliance/assessment/cmvp-5596-applicability-audit.json, open POAM-2026-06) verified via --features fips and ckx-verify fips-audit; ML-DSA-87 non-empty ctx migration (POAM-2026-02) and Zig/OpenSSL FIPS container provider rollout (POAM-2026-03) remain open.",
               "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c1001"
             }
           ]
@@ -470,7 +470,7 @@
               "implementation-status": {
                 "state": "implemented"
               },
-              "description": "Dual CycloneDX 1.7 (with CBOM) + SPDX 2.3 SBOMs, DSSE v1 SLSA v1.0 provenance, SLSA_SOURCE_LEVEL_2_BOOTSTRAP source policy enforcement (target SLSA_SOURCE_LEVEL_3), and cargo-deny license/ban verification.",
+              "description": "CycloneDX 1.7 (with CBOM) SBOMs, DSSE v1 SLSA v1.0 provenance, SLSA_SOURCE_LEVEL_2_BOOTSTRAP source policy enforcement (target SLSA_SOURCE_LEVEL_3), and cargo-deny license/ban verification.",
               "uuid": "9d4c2c86-4b6e-4e53-93d9-2eafad5c1601"
             }
           ]

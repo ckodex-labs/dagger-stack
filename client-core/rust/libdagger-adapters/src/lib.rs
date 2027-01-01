@@ -38,8 +38,8 @@ pub use oras::{
     MLDSA87_RECEIPT_ARTIFACT_TYPE, OCI_EMPTY_CONFIG_MEDIA_TYPE, OCI_IMAGE_INDEX_MEDIA_TYPE,
     OCI_IMAGE_MANIFEST_MEDIA_TYPE, OCI_LAYOUT_VERSION, OSCAL_ARTIFACT_TYPE, OciAttachResult,
     OciDescriptor, OciIndex, OciLayerInput, OciLayoutAudit, OciLayoutStore, OciManifest,
-    OciTransportConfig, SPDX_ARTIFACT_TYPE, percent_encode_query_value, sha256_digest,
-    sha384_digest, validate_oci_digest, validate_oci_reference, validate_oci_repo,
+    OciTransportConfig, percent_encode_query_value, sha256_digest, sha384_digest,
+    validate_oci_digest, validate_oci_reference, validate_oci_repo,
 };
 pub use pki_guard::{SanitizedBundleResult, TrustStoreAuditReport, TrustStoreGuard};
 pub use receipt::{

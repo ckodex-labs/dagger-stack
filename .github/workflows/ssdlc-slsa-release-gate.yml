@@ -283,6 +283,19 @@ jobs:
           make scrutiny-bundle
           REQUIRE_GITLEAKS=0 make publish-audit
           cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- json-check
+      - name: Run explicit offline air-gap governance check (zero network egress)
+        env:
+          CARGO_NET_OFFLINE: "true"
+          GOPROXY: "off"
+          SBOM_TOOLS_OFFLINE: "1"
+          AIRGAP_OFFLINE: "1"
+        run: |
+          cargo run --offline --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sanity-gates
+          cargo run --offline --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- fips-audit
+          cargo run --offline --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- oscal-check
+          make dogfood-ci
+          make scrutiny-bundle
+          REQUIRE_GITLEAKS=0 make publish-audit
       - name: Upload public release assurance artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

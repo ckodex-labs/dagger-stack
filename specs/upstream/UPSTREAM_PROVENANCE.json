@@ -20,7 +20,7 @@
   },
   "schema": "ckodex.upstream.provenance.v1",
   "schema_file": "specs/upstream/dagger-v1.0.1-introspection.json",
-  "schema_sha384": "49481b40492bc8ae7784730e379e65fd58b323544cadada8506d340b9b9daef2d5ab87c1ebf3ac78e548655bb66897d6",
+  "schema_sha384": "5390a7f6416590ddd83933be8f6fd7da99d51e1e411cc942674d25517c8cfa3c5ae38fe7147e9c9032bc70d98b3b80ed",
   "secret_schemes": [
     "aws+ps",
     "aws+sm",

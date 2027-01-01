@@ -97,6 +97,31 @@ pub fn run(root: &Path) -> Result<(), String> {
         return Err("deploy/Dockerfile.ckx-services must default ARG CARGO_FEATURES=fips".into());
     }
 
+    let ossl_cnf = fs::read_to_string(root.join("deploy/openssl-fips/openssl-fips.cnf"))
+        .map_err(|e| format!("read deploy/openssl-fips/openssl-fips.cnf: {e}"))?;
+    for req in [
+        "fips = fips_sect",
+        "default_properties = fips=yes",
+        "activate = 1",
+    ] {
+        if !ossl_cnf.contains(req) {
+            return Err(format!(
+                "deploy/openssl-fips/openssl-fips.cnf missing '{req}'"
+            ));
+        }
+    }
+    if ossl_cnf.contains("legacy_sect") {
+        return Err("deploy/openssl-fips/openssl-fips.cnf must not enable legacy provider".into());
+    }
+
+    let df_zig = fs::read_to_string(root.join("deploy/Dockerfile.ckx-zig-fips"))
+        .map_err(|e| format!("read deploy/Dockerfile.ckx-zig-fips: {e}"))?;
+    for req in ["enable-fips", "fipsinstall", "-Dfips=true", "OPENSSL_CONF="] {
+        if !df_zig.contains(req) {
+            return Err(format!("deploy/Dockerfile.ckx-zig-fips missing '{req}'"));
+        }
+    }
+
     let pipe_rs = fs::read_to_string(root.join("ci/ssdlc-pipeline/src/lib.rs"))
         .map_err(|e| format!("read ci/ssdlc-pipeline/src/lib.rs: {e}"))?;
     for req in ["GOFIPS140", "fips140=only", "--features", "-Dfips=true"] {

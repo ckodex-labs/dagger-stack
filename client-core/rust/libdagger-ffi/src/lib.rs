@@ -1052,6 +1052,7 @@ struct AsyncSubmitJob {
     active_profile: Cnsa2TlsProfile,
     query: String,
     session_token: Zeroizing<String>,
+    timeout: Option<std::time::Duration>,
     cancel: Option<Arc<AtomicBool>>,
     secret_snapshot: Arc<Vec<Arc<TrackedSecret>>>,
 }
@@ -1073,6 +1074,8 @@ struct ClientInner {
     secrets: HashMap<u64, StoredSecret>,
     secret_snapshot: Arc<Vec<Arc<TrackedSecret>>>,
     retained_secret_bytes: Arc<AtomicUsize>,
+    explicit_session_token: Option<Zeroizing<String>>,
+    explicit_timeout: Option<std::time::Duration>,
     pipe_write_fd: c_int,
     #[cfg(windows)]
     wait_handle: isize,
@@ -1824,6 +1827,8 @@ pub unsafe extern "C" fn dagger_client_open(
             secrets: HashMap::new(),
             secret_snapshot: Arc::new(Vec::new()),
             retained_secret_bytes: Arc::new(AtomicUsize::new(0)),
+            explicit_session_token: None,
+            explicit_timeout: None,
             pipe_write_fd: fds[1],
             #[cfg(windows)]
             wait_handle,
@@ -2353,50 +2358,105 @@ fn read_session_token_env() -> Zeroizing<String> {
     }
 }
 
-fn execute_query_params(
-    engine_uri: &str,
-    ca_pem_path: Option<&str>,
+/// Sets an explicit in-memory session token on a live `DaggerClient` without mutating
+/// process environment variables. Rust-only helper (no C ABI symbol exported).
+///
+/// # Safety
+/// `client` must be null or a valid pointer returned by `dagger_client_open`.
+pub unsafe fn set_client_session_token(
+    client: *mut DaggerClient,
+    token: String,
+) -> Result<(), String> {
+    let c = acquire_client(client)
+        .ok_or_else(|| "set_client_session_token: invalid or closed client handle".to_string())?;
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Err("set_client_session_token: session token must be non-empty".to_string());
+    }
+    let mut inner = c
+        .inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    inner.explicit_session_token = Some(Zeroizing::new(trimmed.to_string()));
+    Ok(())
+}
+
+/// Sets an explicit per-client I/O timeout (clamped to `1..=86_400` s) without mutating
+/// process environment variables. Rust-only helper (no C ABI symbol exported).
+///
+/// # Safety
+/// `client` must be null or a valid pointer returned by `dagger_client_open`.
+pub unsafe fn set_client_timeout(
+    client: *mut DaggerClient,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    let c = acquire_client(client)
+        .ok_or_else(|| "set_client_timeout: invalid or closed client handle".to_string())?;
+    let clamped = timeout.clamp(
+        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(86_400),
+    );
+    let mut inner = c
+        .inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    inner.explicit_timeout = Some(clamped);
+    Ok(())
+}
+
+struct QueryExecParams<'a> {
+    engine_uri: &'a str,
+    ca_pem_path: Option<&'a str>,
     active_profile: Cnsa2TlsProfile,
-    query: &str,
-    session_token: Option<&str>,
-    cancel: Option<&Arc<AtomicBool>>,
-    shutdown_cancel: Option<&Arc<AtomicBool>>,
-) -> Result<Vec<u8>, DomainError> {
-    if cancel.is_some_and(|f| f.load(Ordering::SeqCst))
-        || shutdown_cancel.is_some_and(|f| f.load(Ordering::SeqCst))
+    query: &'a str,
+    session_token: Option<&'a str>,
+    timeout_override: Option<std::time::Duration>,
+    cancel: Option<&'a Arc<AtomicBool>>,
+    shutdown_cancel: Option<&'a Arc<AtomicBool>>,
+}
+
+fn execute_query_params(p: QueryExecParams<'_>) -> Result<Vec<u8>, DomainError> {
+    if p.cancel.is_some_and(|f| f.load(Ordering::SeqCst))
+        || p.shutdown_cancel.is_some_and(|f| f.load(Ordering::SeqCst))
     {
         return Err(DomainError::Cancelled);
     }
-    let token: Zeroizing<String> = match session_token {
+    let token: Zeroizing<String> = match p.session_token {
         Some(t) => Zeroizing::new(t.trim().to_string()),
         None => read_session_token_env(),
     };
-    if engine_uri.starts_with("http://") {
+    if p.engine_uri.starts_with("http://") {
         if token.is_empty() {
             return Err(DomainError::CryptoPolicyViolation(
                 "DAGGER_SESSION_TOKEN is required and must be non-empty for HTTP Dagger engine"
                     .to_string(),
             ));
         }
-        let sess = LoopbackSessionClient::from_http_uri(engine_uri, token.as_str())?;
+        let mut sess = LoopbackSessionClient::from_http_uri(p.engine_uri, token.as_str())?;
+        if let Some(t) = p.timeout_override {
+            sess = sess.with_timeout(t);
+        }
         return Ok(sess
-            .execute_graphql_with_shutdown(query, cancel, shutdown_cancel)?
+            .execute_graphql_with_shutdown(p.query, p.cancel, p.shutdown_cancel)?
             .into_bytes());
     }
-    if engine_uri.starts_with("unix://") {
-        let sess = UnixSessionClient::from_unix_uri(engine_uri, token.as_str())?;
+    if p.engine_uri.starts_with("unix://") {
+        let mut sess = UnixSessionClient::from_unix_uri(p.engine_uri, token.as_str())?;
+        if let Some(t) = p.timeout_override {
+            sess = sess.with_timeout(t);
+        }
         #[cfg(unix)]
         {
             let cancel_pair = HttpCancel {
-                caller: cancel,
-                shutdown: shutdown_cancel,
+                caller: p.cancel,
+                shutdown: p.shutdown_cancel,
                 scope: None,
             };
             let deadline = std::time::Instant::now().checked_add(sess.timeout);
             let mut stream =
                 connect_unix_bounded(&sess.socket_path, deadline, sess.timeout, cancel_pair)?;
             return Ok(sess
-                .execute_graphql_on_stream(&mut stream, query, cancel_pair, deadline)?
+                .execute_graphql_on_stream(&mut stream, p.query, cancel_pair, deadline)?
                 .into_bytes());
         }
         #[cfg(not(unix))]
@@ -2407,20 +2467,29 @@ fn execute_query_params(
             ));
         }
     }
-    if engine_uri.starts_with("tls://") || engine_uri.starts_with("https://") {
-        let sess =
-            TlsSessionClient::from_uri(engine_uri, ca_pem_path, active_profile, token.as_str())?;
+    if p.engine_uri.starts_with("tls://") || p.engine_uri.starts_with("https://") {
+        let mut sess = TlsSessionClient::from_uri(
+            p.engine_uri,
+            p.ca_pem_path,
+            p.active_profile,
+            token.as_str(),
+        )?;
+        if let Some(t) = p.timeout_override {
+            sess = sess.with_timeout(t);
+        }
         if (sess.config.cert_path.is_none() || sess.config.key_path.is_none()) && token.is_empty() {
             return Err(DomainError::CryptoPolicyViolation(
                 "DAGGER_SESSION_TOKEN is required and must be non-empty for non-mTLS HTTPS/TLS Dagger engine"
                     .to_string(),
             ));
         }
-        let (resp, _info) = sess.execute_graphql_with_shutdown(query, cancel, shutdown_cancel)?;
+        let (resp, _info) =
+            sess.execute_graphql_with_shutdown(p.query, p.cancel, p.shutdown_cancel)?;
         return Ok(resp.into_bytes());
     }
     Err(DomainError::InvalidArgument(format!(
-        "unsupported engine URI scheme: {engine_uri}"
+        "unsupported engine URI scheme: {}",
+        p.engine_uri
     )))
 }
 
@@ -2429,15 +2498,23 @@ fn execute_for_client(
     query: &str,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Vec<u8>, DomainError> {
-    execute_query_params(
-        &client.engine_uri,
-        client.ca_pem_path.as_deref(),
-        client.active_profile,
+    let (explicit_token, explicit_timeout) = {
+        let inner = client
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (inner.explicit_session_token.clone(), inner.explicit_timeout)
+    };
+    execute_query_params(QueryExecParams {
+        engine_uri: &client.engine_uri,
+        ca_pem_path: client.ca_pem_path.as_deref(),
+        active_profile: client.active_profile,
         query,
-        None,
+        session_token: explicit_token.as_ref().map(|t| t.as_str()),
+        timeout_override: explicit_timeout,
         cancel,
-        Some(&client.shutdown_cancel),
-    )
+        shutdown_cancel: Some(&client.shutdown_cancel),
+    })
 }
 
 fn spawn_submit_worker(
@@ -2472,15 +2549,16 @@ fn spawn_submit_worker(
                 let Some(job) = job else {
                     break;
                 };
-                let res = execute_query_params(
-                    &job.engine_uri,
-                    job.ca_pem_path.as_deref(),
-                    job.active_profile,
-                    &job.query,
-                    Some(job.session_token.as_str()),
-                    job.cancel.as_ref(),
-                    Some(&shutdown_cancel),
-                );
+                let res = execute_query_params(QueryExecParams {
+                    engine_uri: &job.engine_uri,
+                    ca_pem_path: job.ca_pem_path.as_deref(),
+                    active_profile: job.active_profile,
+                    query: &job.query,
+                    session_token: Some(job.session_token.as_str()),
+                    timeout_override: job.timeout,
+                    cancel: job.cancel.as_ref(),
+                    shutdown_cancel: Some(&shutdown_cancel),
+                });
                 let mut inner = inner_arc
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2858,7 +2936,11 @@ pub unsafe extern "C" fn dagger_eval_submit(
                 };
                 return DaggerStatus::ErrInternal as c_int;
             };
-            let session_token = read_session_token_env();
+            let session_token = inner
+                .explicit_session_token
+                .clone()
+                .unwrap_or_else(read_session_token_env);
+            let timeout = inner.explicit_timeout;
             let secret_snapshot = Arc::clone(&inner.secret_snapshot);
             inner.next_request_id = next_id;
             inner.queued_submit_bytes = inner.queued_submit_bytes.saturating_add(q_str.len());
@@ -2869,6 +2951,7 @@ pub unsafe extern "C" fn dagger_eval_submit(
                 active_profile: c.active_profile,
                 query: q_str.to_string(),
                 session_token,
+                timeout,
                 cancel: cancel_arc,
                 secret_snapshot,
             });
@@ -3465,7 +3548,19 @@ fn scoped_execute_for_client(
         shutdown: Some(&client.shutdown_cancel),
         scope: Some(scope_cancel),
     };
-    let token = read_session_token_env();
+    let (token, explicit_timeout) = {
+        let inner = client
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            inner
+                .explicit_session_token
+                .clone()
+                .unwrap_or_else(read_session_token_env),
+            inner.explicit_timeout,
+        )
+    };
     if client.engine_uri.starts_with("http://") {
         if token.is_empty() {
             return Err(DomainError::CryptoPolicyViolation(
@@ -3473,7 +3568,10 @@ fn scoped_execute_for_client(
                     .to_string(),
             ));
         }
-        let sess = LoopbackSessionClient::from_http_uri(&client.engine_uri, token.as_str())?;
+        let mut sess = LoopbackSessionClient::from_http_uri(&client.engine_uri, token.as_str())?;
+        if let Some(t) = explicit_timeout {
+            sess = sess.with_timeout(t);
+        }
         return Ok(sess
             .execute_graphql_scoped_with_cancel_and_deadline(
                 query,
@@ -3484,7 +3582,10 @@ fn scoped_execute_for_client(
             .into_bytes());
     }
     if client.engine_uri.starts_with("unix://") {
-        let sess = UnixSessionClient::from_unix_uri(&client.engine_uri, token.as_str())?;
+        let mut sess = UnixSessionClient::from_unix_uri(&client.engine_uri, token.as_str())?;
+        if let Some(t) = explicit_timeout {
+            sess = sess.with_timeout(t);
+        }
         #[cfg(unix)]
         {
             if wire.deadline_remaining_ms == 0 || cancel_pair.is_cancelled() {
@@ -3520,12 +3621,15 @@ fn scoped_execute_for_client(
         }
     }
     if client.engine_uri.starts_with("tls://") || client.engine_uri.starts_with("https://") {
-        let sess = TlsSessionClient::from_uri(
+        let mut sess = TlsSessionClient::from_uri(
             &client.engine_uri,
             client.ca_pem_path.as_deref(),
             client.active_profile,
             token.as_str(),
         )?;
+        if let Some(t) = explicit_timeout {
+            sess = sess.with_timeout(t);
+        }
         if (sess.config.cert_path.is_none() || sess.config.key_path.is_none()) && token.is_empty() {
             return Err(DomainError::CryptoPolicyViolation(
                 "DAGGER_SESSION_TOKEN is required and must be non-empty for non-mTLS HTTPS/TLS Dagger engine"
@@ -6574,6 +6678,8 @@ mod tests {
             secrets: HashMap::new(),
             secret_snapshot: Arc::new(Vec::new()),
             retained_secret_bytes: Arc::new(AtomicUsize::new(0)),
+            explicit_session_token: None,
+            explicit_timeout: None,
             pipe_write_fd: fds[1],
             #[cfg(windows)]
             wait_handle: 0,
@@ -6635,6 +6741,8 @@ mod tests {
             secrets: HashMap::new(),
             secret_snapshot: Arc::new(Vec::new()),
             retained_secret_bytes: Arc::new(AtomicUsize::new(0)),
+            explicit_session_token: None,
+            explicit_timeout: None,
             pipe_write_fd: -1,
             #[cfg(windows)]
             wait_handle: 1,
@@ -6812,6 +6920,8 @@ mod tests {
             secrets: HashMap::new(),
             secret_snapshot: Arc::new(Vec::new()),
             retained_secret_bytes: Arc::new(AtomicUsize::new(0)),
+            explicit_session_token: None,
+            explicit_timeout: None,
             pipe_write_fd: fds[1],
             #[cfg(windows)]
             wait_handle: 0,

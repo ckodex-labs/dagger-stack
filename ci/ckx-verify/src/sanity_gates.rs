@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Promoted executable anti-trap sanity gates (`SC-01..SC-12`).
+//! Promoted executable anti-trap sanity gates (`SC-01..SC-13`).
 //! Blocks recurrence of historical PR traps and audit findings in preflight & CI.
 
 use std::fs;
@@ -304,7 +304,117 @@ fn check_sc12_positive_controls(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs all promoted anti-trap sanity gates (SC-01..SC-12).
+fn check_sc13_required_checks_and_no_spdx(root: &Path) -> Result<(), String> {
+    // 1. Every required_status_checks entry in slsa-source-policy.json must exist verbatim as a
+    //    workflow job `name:` inside `.github/workflows/*.yml`.
+    let policy_raw = fs::read_to_string(root.join("compliance/slsa-source-policy.json"))
+        .map_err(|e| format!("SC-13: read slsa-source-policy.json: {e}"))?;
+    let policy: Value =
+        serde_json::from_str(&policy_raw).map_err(|e| format!("SC-13: parse policy: {e}"))?;
+    let required = policy["required_status_checks"]
+        .as_array()
+        .ok_or_else(|| "SC-13: required_status_checks must be an array".to_string())?;
+    let mut workflow_text = String::new();
+    let wf_dir = root.join(".github/workflows");
+    if wf_dir.is_dir() {
+        for entry in fs::read_dir(&wf_dir).map_err(|e| format!("SC-13: read workflows: {e}"))? {
+            let entry = entry.map_err(|e| format!("SC-13: read workflow entry: {e}"))?;
+            let path = entry.path();
+            if matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("yml" | "yaml")
+            ) {
+                workflow_text.push_str(
+                    &fs::read_to_string(&path)
+                        .map_err(|e| format!("SC-13: read '{}': {e}", path.display()))?,
+                );
+                workflow_text.push('\n');
+            }
+        }
+    }
+    for item in required {
+        let name = item.as_str().unwrap_or("").trim();
+        let needle = format!("name: {name}");
+        if name.is_empty() || !workflow_text.contains(&needle) {
+            return Err(format!(
+                "SC-13: required_status_checks entry '{name}' not found verbatim as 'name:' in .github/workflows/*.yml"
+            ));
+        }
+    }
+
+    // 2. Verify supply_chain.rego requires cyclonedx-1.7 and bans spdx-2.3 in required_sbom_formats.
+    let sc_rego_path = root.join("specs/policy/supply_chain.rego");
+    if sc_rego_path.is_file() {
+        let sc_rego = fs::read_to_string(&sc_rego_path)
+            .map_err(|e| format!("SC-13: read supply_chain.rego: {e}"))?;
+        if let Some(req_line) = sc_rego
+            .lines()
+            .find(|l| l.trim_start().starts_with("required_sbom_formats"))
+        {
+            if req_line.contains("spdx-2.3") {
+                return Err(format!(
+                    "SC-13: specs/policy/supply_chain.rego must not require retired spdx-2.3: {req_line}"
+                ));
+            }
+            if !req_line.contains("cyclonedx-1.7") {
+                return Err(format!(
+                    "SC-13: specs/policy/supply_chain.rego must require cyclonedx-1.7: {req_line}"
+                ));
+            }
+        }
+    }
+
+    // 3. Reject banned SPDX SBOM artifacts under `compliance/` and banned SPDX emission tokens
+    //    across all production Rust code (`ci`, `services`, `client-core`, `sdks`).
+    let comp_dir = root.join("compliance");
+    if comp_dir.is_dir() {
+        let mut files = Vec::new();
+        walk_files(&comp_dir, SKIP_DIRS, &mut files)?;
+        for p in files {
+            let rel = rel_posix(root, &p);
+            if rel.ends_with(".spdx") || rel.ends_with(".spdx.json") {
+                return Err(format!(
+                    "SC-13: banned SPDX SBOM artifact committed under compliance/: {rel}"
+                ));
+            }
+        }
+    }
+    const BANNED_SPDX: &[&str] = &[
+        "SPDX-2.3",
+        "spdxVersion",
+        "sbom.spdx.json",
+        "application/spdx+json",
+    ];
+    for dir_rel in ["ci", "services", "client-core", "sdks"] {
+        let dir = root.join(dir_rel);
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        walk_files(&dir, SKIP_DIRS, &mut files)?;
+        for p in files {
+            if p.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let rel = rel_posix(root, &p);
+            if rel.split('/').any(|s| s == "tests") || rel == "ci/ckx-verify/src/sanity_gates.rs" {
+                continue;
+            }
+            let raw = fs::read_to_string(&p).map_err(|e| format!("SC-13: read '{rel}': {e}"))?;
+            let prod = crate::strip_rust_cfg_test_blocks(&raw);
+            for pat in BANNED_SPDX {
+                if prod.contains(pat) {
+                    return Err(format!(
+                        "SC-13: banned SPDX SBOM token '{pat}' in production code {rel}"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Runs all promoted anti-trap sanity gates (`SC-01..SC-13`).
 pub fn run(root: &Path) -> Result<(), String> {
     check_sc01_rust_allow_bypass(root)?;
     check_sc02_rust_only_active_ci_and_packaging_guards(root)?;
@@ -315,8 +425,144 @@ pub fn run(root: &Path) -> Result<(), String> {
     check_sc10_ci_runs_real_tests(root)?;
     check_sc11_honest_slsa_policy(root)?;
     check_sc12_positive_controls(root)?;
+    check_sc13_required_checks_and_no_spdx(root)?;
     println!(
-        "SANITY GATES PASSED: SC-01, SC-02, SC-04, SC-05, SC-06, SC-08, SC-10, SC-11, SC-12 (SC-03 via audit-cnsa2, SC-07 via zero-debt, SC-09 via sdk-package --verify)"
+        "SANITY GATES PASSED: SC-01, SC-02, SC-04, SC-05, SC-06, SC-08, SC-10, SC-11, SC-12, SC-13 (SC-03 via audit-cnsa2, SC-07 via zero-debt, SC-09 via sdk-package --verify)"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("ckx-sc13-{tag}-{nanos}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn sc13_passes_when_checks_match_and_no_spdx_present() {
+        let dir = make_temp_dir("ok");
+        fs::create_dir_all(dir.join("compliance")).unwrap();
+        fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+        fs::create_dir_all(dir.join("ci/sample/src")).unwrap();
+        fs::write(
+            dir.join("compliance/slsa-source-policy.json"),
+            r#"{"required_status_checks":["Gate One","Gate Two"]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join(".github/workflows/ci.yml"),
+            "jobs:\n  a:\n    name: Gate One\n  b:\n    name: Gate Two\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("ci/sample/src/lib.rs"),
+            "pub fn ok() -> &'static str { \"CycloneDX-1.7\" }\n",
+        )
+        .unwrap();
+        assert!(check_sc13_required_checks_and_no_spdx(&dir).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sc13_rejects_drifted_required_check_name() {
+        let dir = make_temp_dir("drift");
+        fs::create_dir_all(dir.join("compliance")).unwrap();
+        fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+        fs::write(
+            dir.join("compliance/slsa-source-policy.json"),
+            r#"{"required_status_checks":["Missing Gate Name"]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join(".github/workflows/ci.yml"),
+            "jobs:\n  a:\n    name: Renamed Gate Name\n",
+        )
+        .unwrap();
+        let err = check_sc13_required_checks_and_no_spdx(&dir).unwrap_err();
+        assert!(err.contains("Missing Gate Name"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sc13_rejects_spdx_emission_in_production_rust() {
+        let dir = make_temp_dir("spdx");
+        fs::create_dir_all(dir.join("compliance")).unwrap();
+        fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+        fs::create_dir_all(dir.join("services/demo/src")).unwrap();
+        fs::write(
+            dir.join("compliance/slsa-source-policy.json"),
+            r#"{"required_status_checks":["Gate One"]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join(".github/workflows/ci.yml"),
+            "jobs:\n  a:\n    name: Gate One\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("services/demo/src/lib.rs"),
+            "pub const FMT: &str = \"SPDX-2.3\";\n",
+        )
+        .unwrap();
+        let err = check_sc13_required_checks_and_no_spdx(&dir).unwrap_err();
+        assert!(err.contains("SPDX-2.3"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sc13_rejects_spdx_artifact_under_compliance() {
+        let dir = make_temp_dir("spdx-file");
+        fs::create_dir_all(dir.join("compliance/sbom")).unwrap();
+        fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+        fs::write(
+            dir.join("compliance/slsa-source-policy.json"),
+            r#"{"required_status_checks":["Gate One"]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join(".github/workflows/ci.yml"),
+            "jobs:\n  a:\n    name: Gate One\n",
+        )
+        .unwrap();
+        fs::write(dir.join("compliance/sbom/legacy.spdx.json"), "{}\n").unwrap();
+        let err = check_sc13_required_checks_and_no_spdx(&dir).unwrap_err();
+        assert!(err.contains("legacy.spdx.json"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sc13_rejects_retired_spdx_in_supply_chain_rego() {
+        let dir = make_temp_dir("spdx-rego");
+        fs::create_dir_all(dir.join("compliance")).unwrap();
+        fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+        fs::create_dir_all(dir.join("specs/policy")).unwrap();
+        fs::write(
+            dir.join("compliance/slsa-source-policy.json"),
+            r#"{"required_status_checks":["Gate One"]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join(".github/workflows/ci.yml"),
+            "jobs:\n  a:\n    name: Gate One\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("specs/policy/supply_chain.rego"),
+            "required_sbom_formats := {\"spdx-2.3\", \"cyclonedx-1.7\"}\n",
+        )
+        .unwrap();
+        let err = check_sc13_required_checks_and_no_spdx(&dir).unwrap_err();
+        assert!(err.contains("spdx-2.3"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

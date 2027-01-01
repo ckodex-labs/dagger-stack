@@ -26,10 +26,10 @@ fn retry_succeeds_on_transient_io_failure() {
     let res = exec.execute(|| {
         let n = calls.fetch_add(1, Ordering::SeqCst);
         if n < 2 {
-            Err(SdkError {
-                code: DaggerStatus::ErrIo as i32,
-                message: "transient socket reset".to_string(),
-            })
+            Err(SdkError::new(
+                DaggerStatus::ErrIo as i32,
+                "transient socket reset",
+            ))
         } else {
             Ok("ok".to_string())
         }
@@ -76,10 +76,7 @@ fn fails_closed_immediately_on_non_retryable_status_codes() {
         let err = exec
             .execute::<(), _>(|| {
                 calls.fetch_add(1, Ordering::SeqCst);
-                Err(SdkError {
-                    code: st as i32,
-                    message: "fatal".to_string(),
-                })
+                Err(SdkError::new(st as i32, "fatal"))
             })
             .unwrap_err();
         assert_eq!(err.code, st as i32);
@@ -130,10 +127,10 @@ fn circuit_breaker_transitions_closed_open_half_open_closed() {
         breaker,
     );
     let _ = exec.execute::<(), _>(|| {
-        Err(SdkError {
-            code: DaggerStatus::ErrInvalidArg as i32,
-            message: "bad input".to_string(),
-        })
+        Err(SdkError::new(
+            DaggerStatus::ErrInvalidArg as i32,
+            "bad input",
+        ))
     });
     assert_eq!(exec.breaker().state(), CircuitState::HalfOpen);
     assert!(exec.breaker().allow_request());
@@ -157,10 +154,7 @@ fn cancel_mid_retry_stops_immediately() {
             || {
                 calls.fetch_add(1, Ordering::SeqCst);
                 cancel_flag.store(true, Ordering::SeqCst);
-                Err::<(), _>(SdkError {
-                    code: DaggerStatus::ErrIo as i32,
-                    message: "transient".to_string(),
-                })
+                Err::<(), _>(SdkError::new(DaggerStatus::ErrIo as i32, "transient"))
             },
         )
         .unwrap_err();
@@ -236,12 +230,7 @@ fn retry_backoff_duration_max_cancels_without_overflow_panic() {
     let err = exec
         .execute_with_cancel(
             || cancelled.load(Ordering::SeqCst),
-            || {
-                Err::<(), _>(SdkError {
-                    code: DaggerStatus::ErrIo as i32,
-                    message: "transient".to_string(),
-                })
-            },
+            || Err::<(), _>(SdkError::new(DaggerStatus::ErrIo as i32, "transient")),
         )
         .unwrap_err();
     handle.join().unwrap();

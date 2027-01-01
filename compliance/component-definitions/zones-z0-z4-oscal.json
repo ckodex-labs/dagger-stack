@@ -274,7 +274,7 @@
               {
                 "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a013",
                 "control-id": "sr-11",
-                "description": "Dual CycloneDX 1.7 (with CBOM) + SPDX 2.3 SBOMs, DSSE v1 SLSA v1.0 provenance, and RFC 9162 Merkle stage proofs emitted offline."
+                "description": "CycloneDX 1.7 (with CBOM) SBOMs, DSSE v1 SLSA v1.0 provenance, and RFC 9162 Merkle stage proofs emitted offline."
               },
               {
                 "uuid": "7b2a0a64-2f4c-4c31-91b7-0c8e8b38a014",

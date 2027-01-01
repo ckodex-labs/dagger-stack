@@ -214,7 +214,6 @@ fn main() {
                 report.artifact_digest_ref
             );
             println!("  CycloneDX 1.7 : {}", report.files.cyclonedx_1_7);
-            println!("  SPDX 2.3      : {}", report.files.spdx_2_3);
             println!("  SLSA v1.0     : {}", report.files.slsa_provenance_v1);
             println!("  DSSE SLSA L3  : {}", report.files.dsse_provenance_intoto);
             println!("  DSSE VSA v1.0 : {}", report.files.dsse_vsa_intoto);

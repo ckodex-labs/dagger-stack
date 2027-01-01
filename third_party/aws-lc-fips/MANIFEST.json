@@ -27,14 +27,16 @@
   ],
   "linux_verified_module_version": "AWS-LC FIPS 4.3.0",
   "module": "AWS-LC FIPS 4",
-  "non_fips_boundary_pqc_primitives": [
-    "ML-KEM-1024",
-    "ML-DSA-87"
+  "approved_pqc_primitives_cmvp_5596": [
+    "ML-KEM-1024 (KeyGen/EncapDecap)",
+    "ML-DSA-87 (KeyGen/SigGen/SigVer; empty ctx only on v4)"
   ],
+  "non_empty_mldsa_ctx_status": "REJECTED_IN_AWS_LC_FIPS_V4_REQUIRES_V5_POAM_2026_02",
   "notes": [
-    "aws-lc-fips-sys 0.14.6 compiles awslcfips4 4.3.0 (NIST CMVP #5596 static, #5595 dynamic).",
-    "Exact Security Policy Operating Environment and static build-flag applicability remain under audit via POAM-2026-06.",
-    "ML-KEM-1024 and ML-DSA-87 are not yet listed in aws-lc-fips-sys 0.14.6 fips.c kApprovedAlgorithms (tracked by POAM-2026-02 and POAM-2026-06)."
+    "aws-lc-fips-sys 0.14.6 compiles awslcfips4 4.3.0 (NIST CMVP #5596 validates AWS-LC FIPS 4.0.0 static on Amazon Linux 2023, #5595 dynamic; Vendor-Affirmed OEs: N/A).",
+    "Primary-source audit recorded at compliance/assessment/cmvp-5596-applicability-audit.json. Runtime remains 5596-UNVERIFIED-OE while version/flag/OE gaps remain open under POAM-2026-06.",
+    "CMVP #5596 DOES approve ML-DSA (44/65/87 KeyGen/SigGen/SigVer, ACVP A7902..A7920) and ML-KEM (KeyGen/EncapDecap) via CALL_SERVICE_AND_CHECK_APPROVED() (legacy fips.c kApprovedAlgorithms[] is not the authoritative indicator).",
+    "POAM-2026-02 remains open because AWS-LC FIPS v4 rejects non-empty FIPS 204 ML-DSA ctx strings and aws-lc-rs 1.20.0 sign_with_context is unstable; non-empty ctx requires AWS-LC 5 (CMVP MIP Comment Resolution - Lab as of 2026-12-22)."
   ],
   "operating_environment": "Static Linux (x86_64 / aarch64) with ELF .fipsco/.fipsda/.fipsbs HMAC injection via inject_hash.go (OE applicability under audit via POAM-2026-06)",
   "promotion_command": "cargo run --offline --locked --manifest-path ci/ckx-verify/Cargo.toml -- dmz-stage --promote-aws-lc-fips <tarball_path>",

@@ -43,10 +43,9 @@ impl std::error::Error for ResilienceError {}
 impl From<ResilienceError> for SdkError {
     fn from(value: ResilienceError) -> Self {
         match value {
-            ResilienceError::CircuitOpen => Self {
-                code: CIRCUIT_OPEN_STATUS,
-                message: "circuit breaker open: failing fast".to_string(),
-            },
+            ResilienceError::CircuitOpen => {
+                Self::new(CIRCUIT_OPEN_STATUS, "circuit breaker open: failing fast")
+            }
             ResilienceError::Sdk(err) => err,
         }
     }
@@ -346,10 +345,10 @@ impl ResilientExecutor {
 
         for attempt in 0..attempts {
             if is_cancelled() {
-                return Err(ResilienceError::Sdk(SdkError {
-                    code: DaggerStatus::ErrCancelled as i32,
-                    message: "operation cancelled before attempt".to_string(),
-                }));
+                return Err(ResilienceError::Sdk(SdkError::new(
+                    DaggerStatus::ErrCancelled as i32,
+                    "operation cancelled before attempt",
+                )));
             }
             if !self.breaker.allow_request() {
                 return Err(ResilienceError::CircuitOpen);
@@ -381,18 +380,17 @@ impl ResilientExecutor {
                         .policy
                         .delay_for_attempt(attempt, 0xD466_E200_0000_0001);
                     if sleep_cancellable(delay, &is_cancelled) {
-                        return Err(ResilienceError::Sdk(SdkError {
-                            code: DaggerStatus::ErrCancelled as i32,
-                            message: "operation cancelled during retry backoff".to_string(),
-                        }));
+                        return Err(ResilienceError::Sdk(SdkError::new(
+                            DaggerStatus::ErrCancelled as i32,
+                            "operation cancelled during retry backoff",
+                        )));
                     }
                 }
             }
         }
 
-        Err(ResilienceError::Sdk(last_err.unwrap_or_else(|| SdkError {
-            code: DaggerStatus::ErrIo as i32,
-            message: "retry attempts exhausted".to_string(),
+        Err(ResilienceError::Sdk(last_err.unwrap_or_else(|| {
+            SdkError::new(DaggerStatus::ErrIo as i32, "retry attempts exhausted")
         })))
     }
 }
