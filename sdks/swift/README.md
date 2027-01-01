@@ -2,9 +2,15 @@
 
 Zone `Z3` zero-cryptography Swift 6 binding consuming the universal Zone `Z2` C11 ABI (`LIBDAGGER_1.2`, `0x00010200`, 34 exports) over both Rust (`liblibdagger_ffi`) and Zig (`libdagger_zig`) shared libraries.
 
-## Install (`1.0.1-rc.5`)
+## Install (`1.0.1-rc.6`)
 
-Download the Swift SDK release tarball and the matching `ckodex-cabi-<platform>-1.0.1-rc.5.tar.gz` native archive from GitHub Releases (`v1.0.1-rc.5`). Use `LibDagger.openDefault()` or set `DAGGER_LIB_PATH` to the extracted shared library.
+Add the repository as a SwiftPM dependency (root `Package.swift`):
+
+```swift
+.package(url: "https://github.com/ckodex-labs/dagger-stack.git", exact: "1.0.1-rc.6")
+```
+
+Install the signed native library into `~/.local/lib/ckodex-dagger/<platform>/` (or set `DAGGER_LIB_PATH`) so `LibDagger.openDefault()` loads it automatically.
 
 ## Key Modules
 
@@ -21,7 +27,7 @@ Download the Swift SDK release tarball and the matching `ckodex-cabi-<platform>-
 import DaggerClient
 
 let lib = try LibDagger.openDefault()
-let key = try CacheKeyBuilder.build(["acme", "swift-6.2", "arm64"])
+let key = try CacheKeyBuilder().segment("acme").segment("swift-6.2").segment("arm64").build()
 let spec = try CacheMountSpec(path: "/src/app/.build", cacheKey: key, sharing: .LOCKED)
 ```
 

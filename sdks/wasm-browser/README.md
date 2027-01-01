@@ -2,18 +2,18 @@
 
 Zero-network `wasm32-unknown-unknown` verification kernel and JavaScript host adapter for air-gapped policy evaluation, `ML-DSA-87` attestation verification, `RFC 9162` Merkle proof checking, and the local Trace & Cache-Diff Studio cockpit.
 
-## Install (`1.0.1-rc.5`)
+## Install (`1.0.1-rc.6`)
 
 The npm tarball bundles the prebuilt `.wasm` kernel so `DaggerWasmKernel.loadBundled()` works zero-config:
 
 ```sh
-npm install --@ckodex:registry=https://ckodex-labs.github.io/dagger-stack/npm/ @ckodex/dagger-wasm@1.0.1-rc.5
+npm install --@ckodex:registry=https://ckodex-labs.github.io/dagger-stack/npm/ @ckodex/dagger-wasm@1.0.1-rc.6
 ```
 
 Or install the tarball directly for offline mirrors:
 
 ```sh
-npm install https://ckodex-labs.github.io/dagger-stack/npm/ckodex-dagger-wasm-1.0.1-rc.5.tgz
+npm install https://ckodex-labs.github.io/dagger-stack/npm/ckodex-dagger-wasm-1.0.1-rc.6.tgz
 ```
 
 ## Layout & Key APIs

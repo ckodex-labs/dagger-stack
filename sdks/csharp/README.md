@@ -2,12 +2,12 @@
 
 Zero-NuGet, air-gap-ready C# client SDK consuming the universal Zone `Z2` C11 ABI (`LIBDAGGER_1.2`, all 34 exports) across both Rust (`liblibdagger_ffi`) and Zig (`libdagger_zig`) shared libraries on macOS, Linux, and Windows.
 
-## Install (`1.0.1-rc.5`)
+## Install (`1.0.1-rc.6`)
 
 The NuGet package bundles native runtimes for all 4 supported platforms (`linux-x86_64`, `linux-arm64`, `darwin-arm64`, `windows-x86_64`):
 
 ```sh
-dotnet add package Ckodex.Dagger --version 1.0.1-rc.5 --source https://ckodex-labs.github.io/dagger-stack/nuget/v3/index.json
+dotnet add package Ckodex.Dagger --version 1.0.1-rc.6 --source https://ckodex-labs.github.io/dagger-stack/nuget/v3/index.json
 ```
 
 Use `DaggerLibrary.OpenBundled()` for zero-config loading from the package runtime assets.

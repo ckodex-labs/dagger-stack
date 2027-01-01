@@ -145,7 +145,7 @@ fn base64_url_unpadded(input: &[u8]) -> String {
 }
 
 /// Converts a SemVer prerelease string into PEP 440 canonical form
-/// (e.g., `1.0.1-rc.5` -> `1.0.1rc5`, `1.0.1-alpha.2` -> `1.0.1a2`, `1.0.1-beta.1` -> `1.0.1b1`).
+/// (e.g., `1.0.1-rc.6` -> `1.0.1rc6`, `1.0.1-alpha.2` -> `1.0.1a2`, `1.0.1-beta.1` -> `1.0.1b1`).
 pub fn semver_to_pep440(version: &str) -> String {
     let trimmed = version.trim().trim_start_matches('v');
     let without_build = trimmed.split('+').next().unwrap_or(trimmed);
@@ -1041,14 +1041,15 @@ fn render_landing_html(base_url: &str, version: &str, release_tag: &str) -> Stri
 <body>\n\
   <h1>CKODEX Dagger Multi-Ecosystem SDK Feed</h1>\n\
   <div class=\"meta\">version={version} | release_tag={release_tag} | base={b}</div>\n\
-  <section><h2>1. Rust (Cargo Sparse Registry)</h2><pre>[registries.ckodex]\nindex = \"sparse+{b}/cargo/\"\n\n[dependencies]\ndagger-client = {{ version = \"={version}\", registry = \"ckodex\" }}</pre></section>\n\
-  <section><h2>2. Python (PEP 503 Simple Index)</h2><pre>pip install --index-url {b}/pypi/simple/ ckodex-dagger=={pep440}</pre></section>\n\
+  <section><h2>1. Rust (Cargo Sparse Registry &amp; Git Tag)</h2><pre># .cargo/config.toml\n[registries.ckodex]\nindex = \"sparse+{b}/cargo/\"\n\n# Cargo.toml\n[dependencies]\ndagger-client = {{ version = \"={version}\", registry = \"ckodex\" }}\n# Or: dagger-client = {{ git = \"https://github.com/ckodex-labs/dagger-stack.git\", tag = \"{release_tag}\" }}</pre></section>\n\
+  <section><h2>2. Python (PEP 503 Simple Index)</h2><pre>pip install --extra-index-url {b}/pypi/simple/ ckodex-dagger=={pep440}</pre></section>\n\
   <section><h2>3. C# / .NET (NuGet v3 Flat Container)</h2><pre>dotnet add package Ckodex.Dagger --version {version} --source {b}/nuget/v3/index.json</pre></section>\n\
-  <section><h2>4. Go (purego C11 ABI Archive)</h2><pre># Download mirrored archive under {b}/sdks/ and {b}/cabi/</pre></section>\n\
-  <section><h2>5. Zig (C11 ABI Archive)</h2><pre># Download ckodex-dagger-sdk-zig-{version}.tar.gz from {b}/sdks/</pre></section>\n\
-  <section><h2>6. Swift (SPM C11 ABI Archive)</h2><pre># Download ckodex-dagger-sdk-swift-{version}.tar.gz from {b}/sdks/</pre></section>\n\
-  <section><h2>7. Browser / WASM (npm Registry)</h2><pre>npm install --@ckodex:registry={b}/npm/ @ckodex/dagger-wasm@{version}</pre></section>\n\
-  <section><h2>8. Blood (Linear-Memory C11 ABI Archive)</h2><pre># Download ckodex-dagger-sdk-blood-{version}.tar.gz from {b}/sdks/</pre></section>\n\
+  <section><h2>4. Go (purego Submodule Tag)</h2><pre>go get github.com/ckodex-labs/dagger-stack/sdks/go-purego@{release_tag}</pre></section>\n\
+  <section><h2>5. Zig (Self-Contained C11 ABI Archive)</h2><pre>zig fetch --save=dagger_zig_sdk {b}/sdks/ckodex-dagger-sdk-zig-{version}.tar.gz</pre></section>\n\
+  <section><h2>6. Swift 6 (SwiftPM Git Tag)</h2><pre>.package(url: \"https://github.com/ckodex-labs/dagger-stack.git\", exact: \"{version}\")</pre></section>\n\
+  <section><h2>7. Browser / WASM (npm Scoped Registry)</h2><pre>npm install --@ckodex:registry={b}/npm/ @ckodex/dagger-wasm@{version}</pre></section>\n\
+  <section><h2>8. Blood (Git Tag with FFI Shim)</h2><pre>blood pkg add https://github.com/ckodex-labs/dagger-stack.git --name dagger --path=sdks/blood --tag={release_tag} --allow-ffi --caps=Clock,Env</pre></section>\n\
+  <section><h2>Shared Native Runtime (Go, Swift, Blood)</h2><pre># Download and verify {b}/cabi/ckodex-cabi-&lt;platform&gt;-{version}.tar.gz against SHA384SUMS,\n# then extract its shared library into ~/.local/lib/ckodex-dagger/&lt;platform&gt;/ (or set DAGGER_LIB_PATH).</pre></section>\n\
   <section><h2>Verify Feed Integrity (SHA-384 + ML-DSA-87)</h2><pre>sha384sum -c SHA384SUMS\n# Inspect signed inventory: {b}/feed.json, {b}/feed.json.sig.json, {b}/trusted-root.json</pre></section>\n\
 </body>\n\
 </html>\n"
@@ -1329,7 +1330,7 @@ mod tests {
 
     #[test]
     fn pep440_conversion_normalizes_prereleases() {
-        assert_eq!(semver_to_pep440("1.0.1-rc.5"), "1.0.1rc5");
+        assert_eq!(semver_to_pep440("1.0.1-rc.6"), "1.0.1rc6");
         assert_eq!(semver_to_pep440("v1.0.1-alpha.2"), "1.0.1a2");
         assert_eq!(semver_to_pep440("1.0.1-beta.1"), "1.0.1b1");
         assert_eq!(semver_to_pep440("1.0.1"), "1.0.1");
@@ -1348,16 +1349,16 @@ hex = "0.4.3"
 libdagger-domain = { path = "../libdagger-domain" }
 libdagger-adapters = { path = "../libdagger-adapters", default-features = false }
 "#;
-        let rewritten = rewrite_crate_cargo_toml(src, "1.0.1-rc.5");
+        let rewritten = rewrite_crate_cargo_toml(src, "1.0.1-rc.6");
         assert!(!rewritten.contains("publish = false"));
-        assert!(rewritten.contains("version = \"1.0.1-rc.5\""));
+        assert!(rewritten.contains("version = \"1.0.1-rc.6\""));
         assert!(
             rewritten.contains(
-                "libdagger-domain = { version = \"=1.0.1-rc.5\", registry = \"ckodex\" }"
+                "libdagger-domain = { version = \"=1.0.1-rc.6\", registry = \"ckodex\" }"
             )
         );
         assert!(rewritten.contains(
-            "libdagger-adapters = { version = \"=1.0.1-rc.5\", registry = \"ckodex\", default-features = false }"
+            "libdagger-adapters = { version = \"=1.0.1-rc.6\", registry = \"ckodex\", default-features = false }"
         ));
         assert!(rewritten.contains("hex = \"0.4.3\""));
     }
@@ -1374,7 +1375,7 @@ libdagger-adapters = { path = "../libdagger-adapters", default-features = false 
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(&p, format!("fake-native-{platform}")).unwrap();
         }
-        let nupkg = tmp.join("Ckodex.Dagger.1.0.1-rc.5.nupkg");
+        let nupkg = tmp.join("Ckodex.Dagger.1.0.1-rc.6.nupkg");
         fs::write(&nupkg, b"PK\x03\x04fake-nupkg-bytes").unwrap();
         let wasm = tmp.join("dagger_browser_kernel.wasm");
         fs::write(&wasm, b"\0asm\x01\0\0\0").unwrap();
@@ -1382,8 +1383,8 @@ libdagger-adapters = { path = "../libdagger-adapters", default-features = false 
         let out_dir = tmp.join("site");
         let opts = FeedBuildOptions {
             base_url: "https://sdk.example.test/dagger".to_string(),
-            release_tag: "v1.0.1-rc.5".to_string(),
-            version: Some("1.0.1-rc.5".to_string()),
+            release_tag: "v1.0.1-rc.6".to_string(),
+            version: Some("1.0.1-rc.6".to_string()),
             out_dir: out_dir.clone(),
             cabi_unpacked_dir: Some(unpacked),
             sdk_dir: None,
@@ -1399,22 +1400,22 @@ libdagger-adapters = { path = "../libdagger-adapters", default-features = false 
         let pep503 =
             fs::read_to_string(out_dir.join("pypi/simple/ckodex-dagger/index.html")).unwrap();
         assert!(
-            pep503.contains("ckodex_dagger-1.0.1rc5-py3-none-manylinux_2_28_x86_64.whl#sha256=")
+            pep503.contains("ckodex_dagger-1.0.1rc6-py3-none-manylinux_2_28_x86_64.whl#sha256=")
         );
-        assert!(pep503.contains("ckodex_dagger-1.0.1rc5-py3-none-macosx_14_0_arm64.whl#sha256="));
-        assert!(pep503.contains("ckodex_dagger-1.0.1rc5-py3-none-win_amd64.whl#sha256="));
+        assert!(pep503.contains("ckodex_dagger-1.0.1rc6-py3-none-macosx_14_0_arm64.whl#sha256="));
+        assert!(pep503.contains("ckodex_dagger-1.0.1rc6-py3-none-win_amd64.whl#sha256="));
         let whl_bytes = fs::read(
-            out_dir.join("pypi/packages/ckodex_dagger-1.0.1rc5-py3-none-manylinux_2_28_x86_64.whl"),
+            out_dir.join("pypi/packages/ckodex_dagger-1.0.1rc6-py3-none-manylinux_2_28_x86_64.whl"),
         )
         .unwrap();
         let whl_entries = read_zip_entries(&whl_bytes);
         assert!(whl_entries.contains_key("_ckodex_native/libdagger.so.1"));
         assert!(whl_entries.contains_key("libdagger_client.py"));
         let record =
-            String::from_utf8(whl_entries["ckodex_dagger-1.0.1rc5.dist-info/RECORD"].clone())
+            String::from_utf8(whl_entries["ckodex_dagger-1.0.1rc6.dist-info/RECORD"].clone())
                 .unwrap();
         assert!(record.contains("sha256="));
-        assert!(record.contains("ckodex_dagger-1.0.1rc5.dist-info/RECORD,,"));
+        assert!(record.contains("ckodex_dagger-1.0.1rc6.dist-info/RECORD,,"));
 
         // NuGet v3
         let nuget_idx: Value =
@@ -1426,7 +1427,7 @@ libdagger-adapters = { path = "../libdagger-adapters", default-features = false 
             "https://sdk.example.test/dagger/nuget/v3/flatcontainer/"
         );
         let sha512_txt = fs::read_to_string(out_dir.join(
-            "nuget/v3/flatcontainer/ckodex.dagger/1.0.1-rc.5/ckodex.dagger.1.0.1-rc.5.nupkg.sha512",
+            "nuget/v3/flatcontainer/ckodex.dagger/1.0.1-rc.6/ckodex.dagger.1.0.1-rc.6.nupkg.sha512",
         ))
         .unwrap();
         assert_eq!(
@@ -1450,7 +1451,7 @@ libdagger-adapters = { path = "../libdagger-adapters", default-features = false 
             let line = fs::read_to_string(out_dir.join(idx_path)).unwrap();
             let entry: Value = serde_json::from_str(line.trim()).unwrap();
             assert_eq!(entry["name"], crate_name);
-            assert_eq!(entry["vers"], "1.0.1-rc.5");
+            assert_eq!(entry["vers"], "1.0.1-rc.6");
             assert_eq!(entry["v"], 2);
             assert_eq!(entry["yanked"], false);
             assert_eq!(entry["cksum"].as_str().unwrap().len(), 64);
@@ -1486,11 +1487,11 @@ libdagger-adapters = { path = "../libdagger-adapters", default-features = false 
             serde_json::from_slice(&fs::read(out_dir.join("npm/@ckodex/dagger-wasm")).unwrap())
                 .unwrap();
         assert_eq!(
-            npm_meta["versions"]["1.0.1-rc.5"]["dist"]["tarball"],
-            "https://sdk.example.test/dagger/npm/ckodex-dagger-wasm-1.0.1-rc.5.tgz"
+            npm_meta["versions"]["1.0.1-rc.6"]["dist"]["tarball"],
+            "https://sdk.example.test/dagger/npm/ckodex-dagger-wasm-1.0.1-rc.6.tgz"
         );
         assert!(
-            npm_meta["versions"]["1.0.1-rc.5"]["dist"]["integrity"]
+            npm_meta["versions"]["1.0.1-rc.6"]["dist"]["integrity"]
                 .as_str()
                 .unwrap()
                 .starts_with("sha512-")

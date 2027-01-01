@@ -1,6 +1,6 @@
 # `v1.0.1` GA Authorization Checklist
 
-**Baseline Revision:** `dd658cdee6b7b32fdabe44446ef207a67f00b283` (`v1.0.1-rc.5`)  
+**Baseline Revision:** `dd658cdee6b7b32fdabe44446ef207a67f00b283` (`v1.0.1-rc.6`)  
 **Upstream Dagger:** `v1.0.1` (`ac669653c462624f8d14a656e209b40791fba451`)  
 **Production Rust / Go Baseline:** `1.100.1` / `1.27`  
 **Current Status:** Pre-GA Release Candidate (NOT GA-authorized)
@@ -15,7 +15,7 @@ This checklist records the exact technical evidence, open governance gaps, and h
 | :--- | :--- | :--- |
 | **Upstream `v1.0.1` Parity** | Full `v1.0.1` introspection (`161` types, `1058` fields); Rust `dagger-client` regenerated schema, `GraphQlExecError`, `SessionConfig`, and `cache` helpers | Verified locally |
 | **8-SDK Parity & Cache Helpers** | Rust, Zig, Go (`purego`), C# (`.NET`), Swift 6, Python (`cffi`), WASM (Browser/Node), and Blood (`0.0.27`) all ship structured GraphQL `EXEC_ERROR` parsing, strict `parseSessionPortUri`, validated cache keys/mounts, and 9 standard presets | Verified in Wave 1 |
-| **C11 ABI (`LIBDAGGER_1.2`)** | `34` exact exports across Rust (`libdagger-ffi`) and Zig (`libdagger-zig`); Linux `libdagger.so.1` SONAME & symbol versions; Windows MSVC `/DEF:` export parity | Verified (`v1.0.1-rc.5` + Wave 1) |
+| **C11 ABI (`LIBDAGGER_1.2`)** | `34` exact exports across Rust (`libdagger-ffi`) and Zig (`libdagger-zig`); Linux `libdagger.so.1` SONAME & symbol versions; Windows MSVC `/DEF:` export parity | Verified (`v1.0.1-rc.6` + Wave 1) |
 | **Bare-Metal Linux `v1.0.1`** | Ubuntu 24.04.5 LTS (`7.0.0-44-generic`, `x86_64`), `250/250` FIPS Rust workspace tests (`1` ignored) + `19/19` `runtime/rust` + `38/38` `libdagger-zig` + `5/5` `--self-check` binaries | Recorded in [bare-metal-v1.0.1-qualification.json](../../compliance/assessment/bare-metal-v1.0.1-qualification.json) |
 | **Historical `v1.0.0` Record** | Preserved verbatim without retroactive edits | [bare-metal-v1.0.0-qualification.json](../../compliance/assessment/bare-metal-v1.0.0-qualification.json) |
 | **Loopback Admission (`POAM-2026-04`)** | Real `ckodex-gate` (`--features fips`) verified on loopback: signed `@sha256:` admitted with `ML-DSA-87` receipt; `:latest`, tampered sig, non-allowlisted digest, and unsigned `initContainer` denied fail-closed | Recorded in [ckodex-gate-admission-qualification.json](../../compliance/assessment/ckodex-gate-admission-qualification.json) |

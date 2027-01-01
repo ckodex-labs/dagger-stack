@@ -1,6 +1,6 @@
 .{
     .name = .dagger_zig_sdk,
-    .version = "1.0.1-rc.5",
+    .version = "1.0.1-rc.6",
     .fingerprint = 0x85ce1c3b7efebae8,
     .minimum_zig_version = "0.16.0",
     .dependencies = .{

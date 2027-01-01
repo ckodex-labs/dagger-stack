@@ -3,12 +3,12 @@
 - **Trust Zone:** `Z3` (Thin SDK & Generated Typed Builders)
 - **Crypto Rule:** Zero cryptographic logic in `sdks/zig`; all TLS 1.3 (`TLS_AES_256_GCM_SHA384`, `MLKEM1024`/`SecP384r1MLKEM1024`), SPIFFE X.509-SVID rotation, RFC 8615 OIDC, and offline SLSA L3 verification run inside `client-core/zig/libdagger-zig` / `libdagger.so.1` via `CabiSession`.
 
-## Install (`1.0.1-rc.5`)
+## Install (`1.0.1-rc.6`)
 
-Fetch the self-contained release tarball (includes `vendor/libdagger-zig`):
+Fetch the self-contained release tarball (includes `vendor/libdagger-zig`, `fixtures/`, and `abi/`):
 
 ```sh
-zig fetch --save https://github.com/ckodex-labs/dagger-stack/releases/download/v1.0.1-rc.5/ckodex-dagger-sdk-zig-1.0.1-rc.5.tar.gz
+zig fetch --save=dagger_zig_sdk https://ckodex-labs.github.io/dagger-stack/sdks/ckodex-dagger-sdk-zig-1.0.1-rc.6.tar.gz
 ```
 
 ## Key Modules

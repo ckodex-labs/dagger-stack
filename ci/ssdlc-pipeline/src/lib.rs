@@ -1827,7 +1827,7 @@ mod tests {
                 } else if qstr.contains("cacheVolume") {
                     r#"{"data":{"cacheVolume":{"id":"cache-release-v1"}}}"#.to_string()
                 } else if qstr.contains("RELEASE_ID") {
-                    r#"{"data":{"directory":{"withNewFile":{"file":{"contents":"ckodex-release-1.0.1-rc.5-cnsa2"}}}}}"#.to_string()
+                    r#"{"data":{"directory":{"withNewFile":{"file":{"contents":"ckodex-release-1.0.1-rc.6-cnsa2"}}}}}"#.to_string()
                 } else if qstr.contains("file(path:\"provenance.sha384\"){contents}") {
                     if let Some(start) = qstr.rfind("contents:\"") {
                         let after = &qstr[start + "contents:\"".len()..];

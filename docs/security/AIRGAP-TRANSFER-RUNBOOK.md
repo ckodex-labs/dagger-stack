@@ -1,6 +1,6 @@
 # Air-Gap DMZ Transfer & Zero-Cache Verification Runbook
 
-**Platform:** `ckodex-dagger-platform` (`v1.0.1-rc.5`)  
+**Platform:** `ckodex-dagger-platform` (`v1.0.1-rc.6`)  
 **Assurance Profile:** CNSA 2.0 Sovereign Strict / AWS-LC FIPS 4.3.0 (CMVP #5596 OE under audit) / OSCAL `1.2.3` / CycloneDX `1.7`  
 **Primary Commands:** `make airgap-bundle`, `make publish-audit`, `make module-package`, `make scrutiny-bundle`
 

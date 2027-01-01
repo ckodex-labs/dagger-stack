@@ -1,6 +1,6 @@
 # Documentation Index (`ckodex-dagger-platform`)
 
-Central Diátaxis navigation index for tutorials, operator how-to guides, reference specifications/security matrices, and architectural explanations (`v1.0.1-rc.5`, Dagger `v1.0.1`, Rust `1.100.1`, Go `1.27`).
+Central Diátaxis navigation index for tutorials, operator how-to guides, reference specifications/security matrices, and architectural explanations (`v1.0.1-rc.6`, Dagger `v1.0.1`, Rust `1.100.1`, Go `1.27`).
 
 ---
 

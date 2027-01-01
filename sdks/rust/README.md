@@ -4,13 +4,13 @@
 - **Crypto Rule:** Zero cryptographic logic in `sdks/rust`; delegates TLS 1.3 (`MLKEM1024` / `SecP384r1MLKEM1024`), FIPS 140-3 POST, SPIFFE/OIDC, SLSA v1.0, and secret scrubbing to `client-core/rust/libdagger-*`.
 - **Portability:** Guards Unix-only file permissions (`PermissionsExt`) behind `#[cfg(unix)]` (fixing upstream `#10214`).
 
-## Install (`1.0.1-rc.5`)
+## Install (`1.0.1-rc.6`)
 
 Direct from GitHub:
 
 ```toml
 [dependencies]
-dagger-client = { git = "https://github.com/ckodex-labs/dagger-stack.git", tag = "v1.0.1-rc.5" }
+dagger-client = { git = "https://github.com/ckodex-labs/dagger-stack.git", tag = "v1.0.1-rc.6" }
 ```
 
 From the sparse registry feed (`https://ckodex-labs.github.io/dagger-stack/cargo/`):
@@ -22,7 +22,7 @@ index = "sparse+https://ckodex-labs.github.io/dagger-stack/cargo/"
 
 # Cargo.toml
 [dependencies]
-dagger-client = { version = "1.0.1-rc.5", registry = "ckodex" }
+dagger-client = { version = "1.0.1-rc.6", registry = "ckodex" }
 ```
 
 ## Key Modules (`sdks/rust/dagger-client`)

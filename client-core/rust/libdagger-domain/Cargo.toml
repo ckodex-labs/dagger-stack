@@ -1,6 +1,6 @@
 [package]
 name = "libdagger-domain"
-version = "1.0.1-rc.5"
+version = "1.0.1-rc.6"
 edition = "2024"
 license = "Apache-2.0"
 

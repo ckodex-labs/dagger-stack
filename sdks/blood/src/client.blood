@@ -162,18 +162,61 @@ pub fn Library.open_default(backend: BackendKind, repo_root: str) -> Library nee
     Library.open(default_library_path(backend, repo_root))?
 }
 
-/// Opens the native libdagger library from `DAGGER_LIB_PATH` via `std.sys.Env`.
-/// Fails closed if unset or empty; zero unsafe capabilities.
+priv fn open_first_existing(paths: Vec<str>) -> Option<Library> needs { Sys } {
+    for i in 0u64..paths.len() {
+        let cand = paths.get_cloned(i) ?? ""
+        if !cand.is_empty() {
+            let opened = Library.open(cand) catch {
+                DaggerError { .. } => {
+                    continue
+                }
+            }
+            return .Some(opened)
+        }
+    }
+    .None
+}
+
+/// Opens the native libdagger library from `DAGGER_LIB_PATH`, falling back to
+/// `~/.local/lib/ckodex-dagger/<platform>/` when unset. Zero unsafe capabilities.
 pub fn Library.open_env() -> Library needs { Sys, std.sys.Env } fails { DaggerError } {
     let raw = std.sys.Env.var("DAGGER_LIB_PATH") ?? ""
     let trimmed = raw.trim()
-    if trimmed.is_empty() {
-        fail DaggerError.abi(
-            STATUS_INVALID_ARG,
-            "DAGGER_LIB_PATH is not set or empty; install a signed native bundle from https://ckodex-labs.github.io/dagger-stack/",
-        )
+    if !trimmed.is_empty() {
+        return Library.open(trimmed)?
     }
-    Library.open(trimmed)?
+    let os = std.os.target()
+    let home = if os is .Windows {
+        (std.sys.Env.var("USERPROFILE") ?? "").trim()
+    } else {
+        (std.sys.Env.var("HOME") ?? "").trim()
+    }
+    if !home.is_empty() {
+        let cands: Vec<str> = if os is .MacOs {
+            [
+                "${home}/.local/lib/ckodex-dagger/darwin-arm64/liblibdagger_ffi.dylib",
+                "${home}/.local/lib/ckodex-dagger/darwin-x64/liblibdagger_ffi.dylib",
+            ]
+        } else if os is .Windows {
+            [
+                "${home}/.local/lib/ckodex-dagger/win-x64/libdagger_ffi.dll",
+            ]
+        } else {
+            [
+                "${home}/.local/lib/ckodex-dagger/linux-x64/libdagger.so.1",
+                "${home}/.local/lib/ckodex-dagger/linux-arm64/libdagger.so.1",
+                "${home}/.local/lib/ckodex-dagger/linux-x64/liblibdagger_ffi.so",
+                "${home}/.local/lib/ckodex-dagger/linux-arm64/liblibdagger_ffi.so",
+            ]
+        }
+        if open_first_existing(cands) is .Some(lib) {
+            return lib
+        }
+    }
+    fail DaggerError.abi(
+        STATUS_INVALID_ARG,
+        "native libdagger library not found (DAGGER_LIB_PATH unset and no bundle under ~/.local/lib/ckodex-dagger/); install a signed native bundle from https://ckodex-labs.github.io/dagger-stack/",
+    )
 }
 
 pub fn Library.close(move lib: Library) needs { Sys } {

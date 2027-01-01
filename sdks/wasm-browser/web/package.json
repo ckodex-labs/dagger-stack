@@ -1,6 +1,6 @@
 {
   "name": "@ckodex/dagger-wasm",
-  "version": "1.0.1-rc.5",
+  "version": "1.0.1-rc.6",
   "type": "module",
   "license": "Apache-2.0",
   "description": "Zero-dependency ES Module SDK for the CKODEX Dagger CNSA 2.0 WASM kernel",

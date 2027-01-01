@@ -4,7 +4,7 @@
     "metadata": {
       "title": "dagger-stack Component Definition",
       "last-modified": "2027-01-01T21:02:32Z",
-      "version": "1.0.1-rc.5",
+      "version": "1.0.1-rc.6",
       "oscal-version": "1.2.3",
       "roles": [
         {
@@ -36,12 +36,12 @@
         "uuid": "ccc0f903-e7fe-5b6f-a699-fe114e3b9d04",
         "type": "software",
         "title": "dagger-stack",
-        "description": "Software repository dagger-stack v1.0.1-rc.5 governed by syft CycloneDX 1.7 SBOM and OSCAL 1.2.3.",
+        "description": "Software repository dagger-stack v1.0.1-rc.6 governed by syft CycloneDX 1.7 SBOM and OSCAL 1.2.3.",
         "purpose": "Implements repository functionality with supply-chain verification and compliance artifacts.",
         "props": [
           {
             "name": "version",
-            "value": "1.0.1-rc.5"
+            "value": "1.0.1-rc.6"
           },
           {
             "name": "sbom-generator",

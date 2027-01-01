@@ -28,6 +28,7 @@
 /.gitleaksignore           @MChorfa
 /README.md                 @MChorfa
 /Makefile                  @MChorfa
+/Package.swift             @MChorfa
 /RELEASE_VERSION           @MChorfa
 /rust-toolchain.toml       @MChorfa
 /keys/                     @MChorfa
