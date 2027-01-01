@@ -52,6 +52,28 @@ pub mod policy {
     pub fn qualify_toolchain_spec() -> &'static str {
         "qualify_toolchain: verify default 1.100.1 rollback and offline locked builds across all 12 Rust workspaces"
     }
+
+    /// Returns enclave-hardened (`LOCKED`) Rust workspace cache mount specifications.
+    pub fn enclave_rust_cache_specs(
+        target: &str,
+        workspace: &str,
+    ) -> Result<Vec<dagger_client::cache::CacheMountSpec>, dagger_client::SdkError> {
+        let mut specs = vec![
+            dagger_client::cache::cargo_registry_cache("ckx-enclave", "rust-1.100", target)?,
+            dagger_client::cache::cargo_git_cache("ckx-enclave", "rust-1.100", target)?,
+            dagger_client::cache::cargo_target_cache(
+                "ckx-enclave",
+                "rust-1.100",
+                target,
+                workspace,
+            )?,
+        ];
+        for spec in &mut specs {
+            spec.sharing = dagger_client::schema::CacheSharingMode::LOCKED;
+            spec.validate()?;
+        }
+        Ok(specs)
+    }
 }
 
 use std::collections::BTreeMap;
@@ -2022,5 +2044,33 @@ mod tests {
         assert!(policy::SUPPLY_CHAIN_MARKERS.contains(&"sbom-tools --offline validate"));
         assert!(policy::RUST_HARDENED_TOOLCHAIN_IMAGE.contains("@sha256:"));
         assert!(policy::qualify_toolchain_spec().contains("1.100.1"));
+    }
+
+    #[test]
+    fn enclave_rust_cache_specs_enforce_locked_sharing_and_hermetic_paths() {
+        let specs =
+            policy::enclave_rust_cache_specs("aarch64-unknown-linux-gnu", "/workspace").unwrap();
+        assert_eq!(specs.len(), 3);
+        for spec in &specs {
+            assert_eq!(
+                spec.sharing,
+                dagger_client::schema::CacheSharingMode::LOCKED
+            );
+            assert!(spec.validate().is_ok());
+            assert!(spec.mount_path.starts_with('/'));
+            assert!(!spec.mount_path.contains(".."));
+        }
+        let paths: Vec<&str> = specs.iter().map(|s| s.mount_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/root/.cargo/registry",
+                "/root/.cargo/git",
+                "/workspace/target"
+            ]
+        );
+
+        assert!(policy::enclave_rust_cache_specs("bad target", "/workspace").is_err());
+        assert!(policy::enclave_rust_cache_specs("x86_64", "../escape").is_err());
     }
 }

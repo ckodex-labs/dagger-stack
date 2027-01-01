@@ -6,12 +6,18 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  CacheSharingMode,
   CircuitBreaker,
   DaggerWasmKernel,
   MAX_WASM_INPUT_BYTES,
   RetryPolicy,
+  buildCacheKey,
+  cachePresets,
   executeWithResilience,
   isRetryableHttpStatus,
+  parseGraphQlErrors,
+  parseSessionPortUri,
+  validateCacheMountSpec,
 } from "./dagger-wasm.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -586,11 +592,107 @@ async function runLive() {
   }
 }
 
+function runPureJsTests() {
+  // parseSessionPortUri: positive + negative
+  assert.equal(parseSessionPortUri("8080"), "http://127.0.0.1:8080/query");
+  assert.equal(parseSessionPortUri(" 65535 "), "http://127.0.0.1:65535/query");
+  assert.equal(parseSessionPortUri("1"), "http://127.0.0.1:1/query");
+  for (const bad of ["", "   ", "0", "65536", "-1", "abc", "8080\0", "80.0"]) {
+    assert.throws(() => parseSessionPortUri(bad));
+  }
+
+  // parseGraphQlErrors: positive + negative
+  assert.deepEqual(parseGraphQlErrors('{"data":{"version":"v1.0.1"}}'), []);
+  assert.deepEqual(parseGraphQlErrors({ errors: [] }), []);
+  const parsed = parseGraphQlErrors({
+    errors: [
+      {
+        message: "exec failed",
+        locations: [{ line: 3, column: 7 }],
+        path: ["container", "withExec", 0],
+        extensions: { code: "EXEC_ERROR" },
+      },
+    ],
+  });
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].message, "exec failed");
+  assert.deepEqual(parsed[0].locations, [{ line: 3, column: 7 }]);
+  assert.deepEqual(parsed[0].path, ["container", "withExec", 0]);
+  assert.deepEqual(parsed[0].extensions, { code: "EXEC_ERROR" });
+
+  for (const badPayload of [
+    "{bad",
+    "[]",
+    '{"errors":"bad"}',
+    '{"errors":[42]}',
+    '{"errors":[{"message":""}]}',
+    '{"errors":[{"message":"x","locations":[{"line":1.5,"column":1}]}]}',
+    '{"errors":[{"message":"x","path":[{}]}]}',
+    '{"errors":[{"message":"x","extensions":[]}]}',
+  ]) {
+    assert.throws(() => parseGraphQlErrors(badPayload));
+  }
+
+  // CacheSharingMode, buildCacheKey, validateCacheMountSpec, cachePresets
+  assert.equal(CacheSharingMode.LOCKED, "LOCKED");
+  assert.equal(CacheSharingMode.PRIVATE, "PRIVATE");
+  assert.equal(CacheSharingMode.SHARED, "SHARED");
+  assert.equal(buildCacheKey("cargo-registry"), "ckx-cache:cargo-registry");
+  assert.equal(
+    buildCacheKey("cargo-registry", { namespace: "ci", version: "v1" }),
+    "ckx-cache:ci:cargo-registry:v1"
+  );
+  for (const badArgs of [
+    [""],
+    ["bad:key"],
+    ["bad key"],
+    ["bad/key"],
+    ["bad\0key"],
+    ["ok", { namespace: "  " }],
+    ["ok", { version: "v:1" }],
+  ]) {
+    assert.throws(() => buildCacheKey(...badArgs));
+  }
+
+  const presets = [
+    cachePresets.cargoRegistry({ namespace: "ci", version: "v1" }),
+    cachePresets.cargoGit({ namespace: "ci", version: "v1" }),
+    cachePresets.cargoTarget({ namespace: "ci", version: "v1" }),
+    cachePresets.goMod({ namespace: "ci", version: "v1" }),
+    cachePresets.goBuild({ namespace: "ci", version: "v1" }),
+    cachePresets.zigGlobal({ namespace: "ci", version: "v1" }),
+    cachePresets.dotnetNuget({ namespace: "ci", version: "v1" }),
+    cachePresets.swiftPm({ namespace: "ci", version: "v1" }),
+    cachePresets.pip({ namespace: "ci", version: "v1" }),
+  ];
+  assert.equal(presets.length, 9);
+  for (const preset of presets) {
+    assert.equal(validateCacheMountSpec(preset).ok, true);
+    assert.match(preset.key, /^ckx-cache:ci:.+:v1$/);
+  }
+
+  for (const badSpec of [
+    null,
+    { name: "x", path: "relative/path", sharing: CacheSharingMode.LOCKED },
+    { name: "x", path: "/cache/../escape", sharing: CacheSharingMode.LOCKED },
+    { name: "x", path: "/cache\0bad", sharing: CacheSharingMode.LOCKED },
+    { name: "x", path: "/cache", sharing: "UNKNOWN" },
+    { name: "bad:name", path: "/cache", sharing: CacheSharingMode.LOCKED },
+  ]) {
+    assert.equal(validateCacheMountSpec(badSpec).ok, false);
+  }
+
+  console.log("WASM BROWSER PURE JS SUITE PASSED (session-uri + graphql-errors + cache-presets)");
+}
+
 const args = new Set(process.argv.slice(2));
-if (args.has("--verify-release")) {
+if (args.has("--js-only")) {
+  runPureJsTests();
+} else if (args.has("--verify-release")) {
   await runVerifyRelease();
 } else if (args.has("--live")) {
   await runLive();
 } else {
+  runPureJsTests();
   await runOfflineTests();
 }

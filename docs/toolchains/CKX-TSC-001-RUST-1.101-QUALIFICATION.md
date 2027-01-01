@@ -10,7 +10,7 @@ Operator and independent assessor guide for qualifying Rust `1.101.0` alongside 
 
 | Capability / Change | Enclave Relevance | Status in `CKX-TSC-001` |
 | :--- | :--- | :--- |
-| **`trim-paths = "object"`** | Strips `rustc` source paths from compiled object files (`.o`/`.rlib`) | Enabled via `CARGO_PROFILE_RELEASE_TRIM_PATHS=object` in `ci/modules/rust-ci/main.go`; residual linker paths scanned truthfully in M2 |
+| **`trim-paths = "object"`** | Strips `rustc` source paths from compiled object files (`.o`/`.rlib`) | Enabled via `CARGO_PROFILE_RELEASE_TRIM_PATHS=object` in `ci/ssdlc-pipeline` (`policy::HERMETIC_ENV_PINS`, [ADR-0013](../adr/ADR-0013-rust-only-active-ci-pipelines.md)); residual linker paths scanned truthfully in M2 |
 | **Git CLI Default Fetching** | Changes default Cargo Git fetch behavior, introducing host Git config/credential trust surface | Hardened closed: `git-fetch-with-cli = false`, `offline = true`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=/bin/false`, `SSH_AUTH_SOCK=""` |
 | **Windows Job-Object / Process Isolation (`CKX-SBX-001`)** | Ensures sandbox containment never depends on Cargo job-object inheritance | Dedicated regression suite in `services/ckx-agent-sandbox/tests/e2e_agent_sandbox.rs` executed on both `+1.100.1` and `+1.101.0` |
 | **Pointer Alignment APIs (`is_aligned` / `align_offset`)** | Supports strict FFI struct alignment checks in `libdagger-ffi` | Empirically probed in M2 alongside C ABI ZST checks |
@@ -22,7 +22,7 @@ Operator and independent assessor guide for qualifying Rust `1.101.0` alongside 
 ## 2. Immediate Low-Risk Wins
 
 1. **Explicit Git CLI hardening** in `third_party/vendor-rust/.cargo/config.toml` (`offline = true`, `git-fetch-with-cli = false`).
-2. **Hermetic CI environment variables** in `ci/modules/rust-ci/main.go` (`baseEnv(...)`) plus the `QualifyToolchain(...)` Dagger Go method — while keeping `toolchainImage` lockstepped with `deploy/image-digests.lock.json`.
+2. **Hermetic CI environment variables** in `ci/ssdlc-pipeline` (`policy::HERMETIC_ENV_PINS`) plus `policy::qualify_toolchain_spec` ([ADR-0013](../adr/ADR-0013-rust-only-active-ci-pipelines.md)) — while keeping `policy::RUST_HARDENED_TOOLCHAIN_IMAGE` lockstepped with `deploy/image-digests.lock.json`.
 3. **Explicit `CKX-SBX-001` regression coverage** proving breakout attempts (`cmd.exe`, `powershell`, `curl`, `sudo`, path traversal) quarantine fail-closed regardless of compiler version.
 
 ---
@@ -78,7 +78,7 @@ Assessor checks before accepting the verdict:
 
 1. Confirm `custodian-verify.go` uses only Go standard library packages (`GOPROXY=off CGO_ENABLED=0 GOWORK=off`).
 2. Confirm `third_party/vendor-rust/.cargo/config.toml` explicitly contains `offline = true` and `git-fetch-with-cli = false`.
-3. Confirm `ci/modules/rust-ci/main.go` retains the lockstepped `toolchainImage` default matching `deploy/image-digests.lock.json`.
+3. Confirm `ci/ssdlc-pipeline` retains the lockstepped `policy::RUST_HARDENED_TOOLCHAIN_IMAGE` default matching `deploy/image-digests.lock.json`.
 4. Confirm any `FAIL`, clippy warning, or residual linker path in `qualification-results.json` is preserved verbatim — never downgraded or erased.
 
 ---
@@ -96,18 +96,18 @@ Because `1.100.1` is never removed or overridden during qualification:
 
 ## 7. Measured Qualification Results (Wave-2 Consolidated Table)
 
-Measured empirical outputs written to [ci/qualify/rust-1.101/qualification-results.json](../../ci/qualify/rust-1.101/qualification-results.json) by `make rust-qualify` on `b8cd4fc2c7a64cb207ecad5e034cdb5e2396a4d0` (with runtime `default_repo_root()` discovery in `ci/ckx-verify/src/lib.rs`, Darwin `arm64` reference host) and adjudicated by `ci/qualify/rust-1.101/custodian-verify.go`:
+Measured empirical outputs written to [ci/qualify/rust-1.101/qualification-results.json](../../ci/qualify/rust-1.101/qualification-results.json) by `make rust-qualify` on `dd658cdee6b7b32fdabe44446ef207a67f00b283` (Darwin `arm64` reference host, local pre-PR working tree with synced OSCAL `assessment-results`) and adjudicated by `ci/qualify/rust-1.101/custodian-verify.go`:
 
 | Metric | Source Field (`qualification-results.json`) | Measured Value |
 | :--- | :--- | :--- |
 | Default / Rollback Toolchain | `default_rustc_version` | `rustc 1.100.1 (20ddd0171 2026-11-25)` (intact) |
-| Baseline Toolchain | `baseline_rustc_version` | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1` |
-| Candidate Toolchain | `candidate_rustc_version` | `rustc 1.101.0 (4fe83d837 2026-12-22)` / `cargo 1.101.0` |
-| 12-Workspace Differential Pass/Fail | `workspaces[]` | **12/12 PASS** on both `1.100.1` and `1.101.0`; clippy warning delta **+0** |
-| `wasm32-unknown-unknown` Size Delta | `wasm32_kernel` | `1.100.1`: `2,031,590` B (`41c249cb…`) vs `1.101.0`: `2,061,690` B (`bdb1a96e…`, `+30,100` B / `+1.48%`) |
-| `trim-paths = "object"` (`dagger-cabi-gen`) | `reproducibility[0]` | **BYTE-IDENTICAL** (`709,056` B, SHA-384 `2b33e0f1…580b80`, zero residual paths) |
-| `trim-paths = "object"` (`ckx-verify`) | `reproducibility[1]` | **BYTE-IDENTICAL** (`7,135,296` B, SHA-384 `474a0e76…df375e`, zero residual paths) |
+| Baseline Toolchain | `baseline_rustc_version` | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
+| Candidate Toolchain | `candidate_rustc_version` | `rustc 1.101.0 (4fe83d837 2026-12-22)` / `cargo 1.101.0 (6b5fa4792 2026-12-16)` |
+| 12-Workspace Differential Pass/Fail | `workspaces[]` | **12/12 PASS** on both `1.100.1` and `1.101.0`; clippy **12/12 PASS**, warning delta **+0** |
+| `wasm32-unknown-unknown` Size Delta | `wasm32_kernel` | `1.100.1`: `2,074,798` B (`83dc3138…95d82`) vs `1.101.0`: `2,101,310` B (`382bb7d0…7e917`, `+26,512` B / `+1.28%`) |
+| `trim-paths = "object"` (`dagger-cabi-gen`) | `reproducibility[0]` | **BYTE-IDENTICAL** (`892,176` B, SHA-384 `a9178648…c1885`, zero residual paths) |
+| `trim-paths = "object"` (`ckx-verify`) | `reproducibility[1]` | **BYTE-IDENTICAL** (`7,450,576` B, SHA-384 `30cbd44c…05d99`, zero residual paths) |
 | Git CLI Default-Fetch Refusal | `feature_probes.git_cli_refusal_status` | **PASS** (refused offline with `CARGO_NET_GIT_FETCH_WITH_CLI=false`) |
 | Feature Probes (`1.101.0`) | `feature_probes` | `SyncView`: `NOT_STABILIZED_OR_DIFFERENT_PATH` (`E0599` on `.load()`); `#[optimize(speed/size)]`: `AVAILABLE_STABLE`; `pointer::is_aligned` + ZST: `PASS` |
-| `CKX-SBX-001` Sandbox Regression | `services/ckx-agent-sandbox` | **PASS** on both `1.100.1` and `1.101.0` (5 passed, 0 failed, 1 ignored) |
+| `CKX-SBX-001` Sandbox Regression | `services/ckx-agent-sandbox` | **PASS** on both `1.100.1` and `1.101.0` |
 | M3 Custodian Verdict | `custodian-verify.go` stdout JSON | **`QUALIFIED_CANDIDATE`** (`8 PASS`, `0 WARN`, `0 FAIL`, exit `0`) |

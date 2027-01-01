@@ -66,6 +66,29 @@ priv fn fail_status_with_receipt(
     }
 }
 
+/// Parses a `DAGGER_SESSION_PORT` value (`1..=65535`) into a strict loopback HTTP session URI.
+pub fn parse_session_port_uri(raw: str) -> str fails { DaggerError } {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        fail DaggerError.abi(STATUS_INVALID_ARG, "invalid DAGGER_SESSION_PORT: empty string")
+    }
+    for i in 0u64..trimmed.len() {
+        let b = trimmed.byte(i)
+        // ASCII '0' (48) ..= '9' (57)
+        if b < 48u8 || b > 57u8 {
+            fail DaggerError.abi(STATUS_INVALID_ARG, "invalid DAGGER_SESSION_PORT '${trimmed}': expected integer 1..=65535")
+        }
+    }
+    let port = std.num.parse_u64(trimmed) catch {
+        std.Malformed { .. } => fail DaggerError.abi(STATUS_INVALID_ARG, "invalid DAGGER_SESSION_PORT '${trimmed}': expected integer 1..=65535"),
+        std.Overflow {} => fail DaggerError.abi(STATUS_INVALID_ARG, "invalid DAGGER_SESSION_PORT '${trimmed}': port must be in 1..=65535"),
+    }
+    if port == 0u64 || port > 65_535u64 {
+        fail DaggerError.abi(STATUS_INVALID_ARG, "invalid DAGGER_SESSION_PORT '${trimmed}': port must be in 1..=65535")
+    }
+    "http://127.0.0.1:${port}/query"
+}
+
 /// Computes the default built shared library path for `backend` relative to `repo_root`.
 pub fn default_library_path(backend: BackendKind, repo_root: str) -> str {
     let os = std.os.target()

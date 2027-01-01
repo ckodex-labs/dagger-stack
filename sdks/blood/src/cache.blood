@@ -1,0 +1,115 @@
+/// Deterministic cache volume key builders, mount validation, and standard toolchain
+/// presets for the Zone Z3 Blood Dagger SDK.
+///
+/// Reuses `CacheSharingMode` from `schema.blood`. Contains zero cryptography and zero unsafe capabilities.
+namespace dagger
+
+pub struct CacheMountSpec {
+    pub name: str
+    pub path: str
+    pub sharing: CacheSharingMode = .LOCKED
+    pub scope: Option<str> = .None
+    pub version: Option<str> = .None
+}
+
+priv fn validate_cache_segment(value: str, field: str) -> str fails { DaggerError } {
+    let trimmed = value.trim()
+    if trimmed.is_empty() {
+        fail DaggerError.abi(STATUS_INVALID_ARG, "cache ${field} must not be empty")
+    }
+    for i in 0u64..trimmed.len() {
+        let b = trimmed.byte(i)
+        // Reject NUL (0), ':', '/', '\', ' ' (32), '\t' (9), '\n' (10), '\r' (13).
+        if b == 0u8 || b == 58u8 || b == 47u8 || b == 92u8 || b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            fail DaggerError.abi(STATUS_INVALID_ARG, "cache ${field} contains forbidden delimiter or whitespace")
+        }
+    }
+    trimmed
+}
+
+/// Builds a deterministic cache key (`ckx-cache[:<scope>]:<name>[:<version>]`).
+pub fn build_cache_key(
+    name: str,
+    scope: Option<str> = .None,
+    version: Option<str> = .None,
+) -> str fails { DaggerError } {
+    let clean_name = validate_cache_segment(name, "name")?
+    let out = "ckx-cache"
+    match scope {
+        .Some(ns) => {
+            let clean_ns = validate_cache_segment(ns, "scope")?
+            out.push(":${clean_ns}")
+        }
+        .None => {}
+    }
+    out.push(":${clean_name}")
+    match version {
+        .Some(ver) => {
+            let clean_ver = validate_cache_segment(ver, "version")?
+            out.push(":${clean_ver}")
+        }
+        .None => {}
+    }
+    out
+}
+
+/// Validates a `CacheMountSpec` for key safety, absolute path, and traversal rejection.
+pub fn validate_cache_mount(spec: CacheMountSpec) fails { DaggerError } {
+    let _ = build_cache_key(spec.name, spec.scope, spec.version)?
+    // Must start with '/' (ASCII 47).
+    if spec.path.is_empty() || spec.path.byte(0u64) != 47u8 {
+        fail DaggerError.abi(STATUS_INVALID_ARG, "cache mount path must be absolute")
+    }
+    for i in 0u64..spec.path.len() {
+        if spec.path.byte(i) == 0u8 {
+            fail DaggerError.abi(STATUS_INVALID_ARG, "cache mount path must not contain NUL bytes")
+        }
+    }
+    let segs = spec.path.split("/")
+    for i in 0u64..segs.len() {
+        if segs[i] == ".." {
+            fail DaggerError.abi(STATUS_INVALID_ARG, "cache mount path must not contain '..' traversal")
+        }
+    }
+}
+
+pub fn CacheMountSpec.key(spec: CacheMountSpec) -> str fails { DaggerError } {
+    validate_cache_mount(spec)?
+    build_cache_key(spec.name, spec.scope, spec.version)?
+}
+
+pub fn cargo_registry_cache(scope: Option<str> = .None, version: Option<str> = .None) -> CacheMountSpec {
+    CacheMountSpec { name: "cargo-registry", path: "/root/.cargo/registry", sharing: .LOCKED, scope: scope.clone(), version: version.clone() }
+}
+
+pub fn cargo_git_cache(scope: Option<str> = .None, version: Option<str> = .None) -> CacheMountSpec {
+    CacheMountSpec { name: "cargo-git", path: "/root/.cargo/git", sharing: .LOCKED, scope: scope.clone(), version: version.clone() }
+}
+
+pub fn cargo_target_cache(scope: Option<str> = .None, version: Option<str> = .None) -> CacheMountSpec {
+    CacheMountSpec { name: "cargo-target", path: "/workspace/target", sharing: .LOCKED, scope: scope.clone(), version: version.clone() }
+}
+
+pub fn go_mod_cache(scope: Option<str> = .None, version: Option<str> = .None) -> CacheMountSpec {
+    CacheMountSpec { name: "go-mod", path: "/go/pkg/mod", sharing: .SHARED, scope: scope.clone(), version: version.clone() }
+}
+
+pub fn go_build_cache(scope: Option<str> = .None, version: Option<str> = .None) -> CacheMountSpec {
+    CacheMountSpec { name: "go-build", path: "/root/.cache/go-build", sharing: .LOCKED, scope: scope.clone(), version: version.clone() }
+}
+
+pub fn zig_global_cache(scope: Option<str> = .None, version: Option<str> = .None) -> CacheMountSpec {
+    CacheMountSpec { name: "zig-global", path: "/root/.cache/zig", sharing: .LOCKED, scope: scope.clone(), version: version.clone() }
+}
+
+pub fn dotnet_nuget_cache(scope: Option<str> = .None, version: Option<str> = .None) -> CacheMountSpec {
+    CacheMountSpec { name: "dotnet-nuget", path: "/root/.nuget/packages", sharing: .SHARED, scope: scope.clone(), version: version.clone() }
+}
+
+pub fn swift_pm_cache(scope: Option<str> = .None, version: Option<str> = .None) -> CacheMountSpec {
+    CacheMountSpec { name: "swift-pm", path: "/root/.cache/org.swift.swiftpm", sharing: .LOCKED, scope: scope.clone(), version: version.clone() }
+}
+
+pub fn pip_cache(scope: Option<str> = .None, version: Option<str> = .None) -> CacheMountSpec {
+    CacheMountSpec { name: "pip", path: "/root/.cache/pip", sharing: .SHARED, scope: scope.clone(), version: version.clone() }
+}

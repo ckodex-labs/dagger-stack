@@ -325,3 +325,15 @@ pub struct ScopedQueryResult {
     pub response: str
     pub cancel_receipt_json: str
 }
+
+@derive(Copy, Eq, Show)
+pub struct GraphQlErrorLocation {
+    pub line: u64
+    pub column: u64
+}
+
+pub struct GraphQlExecError {
+    pub message: str
+    pub locations: Vec<GraphQlErrorLocation> = []
+    pub path: Vec<str> = []
+}

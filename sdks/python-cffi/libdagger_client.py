@@ -11,6 +11,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 import ctypes
 from dataclasses import dataclass
+from enum import Enum
+import json
 import threading
 import time
 from typing import Callable, Iterator
@@ -232,6 +234,298 @@ def _encode_opt_c_str(value: str | None, field: str) -> bytes | None:
 def _scrub_bytearray(buf: bytearray) -> None:
     for i in range(len(buf)):
         buf[i] = 0
+
+
+def _validate_cache_segment(value: str, field: str) -> str:
+    if "\x00" in value:
+        raise ValueError(f"interior NUL byte rejected in cache {field}")
+    trimmed = value.strip()
+    if not trimmed:
+        raise ValueError(f"cache {field} must not be empty")
+    if any(ch.isspace() or ch in (":", "/", "\\") for ch in trimmed):
+        raise ValueError(f"cache {field} must not contain whitespace, ':', '/', or '\\': {trimmed!r}")
+    return trimmed
+
+
+@dataclass(frozen=True)
+class GraphQLErrorLocation:
+    line: int
+    column: int
+
+
+@dataclass(frozen=True)
+class GraphQLExecError:
+    message: str
+    locations: tuple[GraphQLErrorLocation, ...] = ()
+    path: tuple[str | int, ...] = ()
+    extensions: dict[str, object] | None = None
+
+
+@dataclass(frozen=True)
+class GraphQLErrorMessage:
+    message: str
+    locations: tuple[GraphQLErrorLocation, ...] = ()
+    path: tuple[str | int, ...] = ()
+    extensions: dict[str, object] | None = None
+
+
+class DaggerGraphQLError(RuntimeError):
+    """Raised when a GraphQL response payload contains one or more errors."""
+
+    def __init__(self, errors: list[GraphQLExecError] | tuple[GraphQLExecError, ...]) -> None:
+        self.errors = tuple(errors)
+        joined = "; ".join(err.message for err in self.errors) if self.errors else "unknown GraphQL error"
+        super().__init__(f"Dagger GraphQL error: {joined}")
+
+
+def parse_graphql_errors(payload: bytes | str | dict[str, object]) -> list[GraphQLExecError]:
+    """Parse RFC-compliant GraphQL `errors` entries from a JSON string, bytes, or dict."""
+    if isinstance(payload, (bytes, bytearray)):
+        try:
+            decoded = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"invalid GraphQL JSON payload: {exc}") from exc
+    elif isinstance(payload, str):
+        try:
+            decoded = json.loads(payload)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"invalid GraphQL JSON payload: {exc}") from exc
+    elif isinstance(payload, dict):
+        decoded = payload
+    else:
+        raise ValueError(f"unsupported GraphQL payload type: {type(payload).__name__}")
+
+    if not isinstance(decoded, dict):
+        raise ValueError("GraphQL payload must be a JSON object")
+
+    raw_errors = decoded.get("errors")
+    if raw_errors is None:
+        return []
+    if not isinstance(raw_errors, list):
+        raise ValueError("GraphQL 'errors' field must be a list")
+
+    parsed: list[GraphQLExecError] = []
+    for entry in raw_errors:
+        if not isinstance(entry, dict):
+            raise ValueError("GraphQL error entry must be an object")
+        msg = entry.get("message")
+        if not isinstance(msg, str) or not msg:
+            raise ValueError("GraphQL error entry must contain a non-empty string 'message'")
+
+        locations: list[GraphQLErrorLocation] = []
+        raw_locs = entry.get("locations")
+        if raw_locs is not None:
+            if not isinstance(raw_locs, list):
+                raise ValueError("GraphQL error 'locations' must be a list")
+            for loc in raw_locs:
+                if (
+                    isinstance(loc, dict)
+                    and isinstance(loc.get("line"), int)
+                    and not isinstance(loc.get("line"), bool)
+                    and isinstance(loc.get("column"), int)
+                    and not isinstance(loc.get("column"), bool)
+                ):
+                    locations.append(GraphQLErrorLocation(line=loc["line"], column=loc["column"]))
+                else:
+                    raise ValueError("GraphQL error location must contain integer 'line' and 'column'")
+
+        path_items: list[str | int] = []
+        raw_path = entry.get("path")
+        if raw_path is not None:
+            if not isinstance(raw_path, list):
+                raise ValueError("GraphQL error 'path' must be a list")
+            for seg in raw_path:
+                if isinstance(seg, str) or (isinstance(seg, int) and not isinstance(seg, bool)):
+                    path_items.append(seg)
+                else:
+                    raise ValueError("GraphQL error 'path' entries must be strings or integers")
+
+        raw_ext = entry.get("extensions")
+        extensions: dict[str, object] | None = None
+        if raw_ext is not None:
+            if not isinstance(raw_ext, dict):
+                raise ValueError("GraphQL error 'extensions' must be an object")
+            extensions = dict(raw_ext)
+
+        parsed.append(
+            GraphQLExecError(
+                message=msg,
+                locations=tuple(locations),
+                path=tuple(path_items),
+                extensions=extensions,
+            )
+        )
+    return parsed
+
+
+def parse_session_port_uri(raw: str) -> str:
+    """Parse a DAGGER_SESSION_PORT string (1..=65535) into a loopback HTTP session URI."""
+    if not isinstance(raw, str) or "\x00" in raw:
+        raise ValueError("invalid DAGGER_SESSION_PORT: expected integer 1..=65535")
+    trimmed = raw.strip()
+    if not trimmed or not trimmed.isascii() or not trimmed.isdigit():
+        raise ValueError(f"invalid DAGGER_SESSION_PORT '{trimmed}': expected integer 1..=65535")
+    port = int(trimmed, 10)
+    if port < 1 or port > 65535:
+        raise ValueError(f"invalid DAGGER_SESSION_PORT '{port}': port must be in 1..=65535")
+    return f"http://127.0.0.1:{port}/query"
+
+
+@dataclass(frozen=True)
+class SessionConfig:
+    """Configuration for local loopback Dagger sessions (strictly offline)."""
+
+    workdir_path: str | None = None
+    config_path: str | None = None
+    load_workspace_modules: bool = False
+    cli_path: str | None = None
+    connect_timeout_s: float = 30.0
+    execute_timeout_s: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.connect_timeout_s <= 0:
+            raise ValueError("connect_timeout_s must be > 0")
+        if self.execute_timeout_s is not None and self.execute_timeout_s <= 0:
+            raise ValueError("execute_timeout_s must be > 0 when set")
+
+
+class CacheSharingMode(str, Enum):
+    SHARED = "SHARED"
+    PRIVATE = "PRIVATE"
+    LOCKED = "LOCKED"
+
+
+def build_cache_key(
+    name: str,
+    namespace: str | None = None,
+    version: str | None = None,
+) -> str:
+    """Build a deterministic cache volume key with strict segment validation."""
+    clean_name = _validate_cache_segment(name, "name")
+    parts = ["ckx-cache"]
+    if namespace is not None:
+        parts.append(_validate_cache_segment(namespace, "namespace"))
+    parts.append(clean_name)
+    if version is not None:
+        parts.append(_validate_cache_segment(version, "version"))
+    return ":".join(parts)
+
+
+@dataclass(frozen=True)
+class CacheMountSpec:
+    name: str
+    path: str
+    sharing: CacheSharingMode = CacheSharingMode.LOCKED
+    namespace: str | None = None
+    version: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_cache_segment(self.name, "name")
+        if self.namespace is not None:
+            _validate_cache_segment(self.namespace, "namespace")
+        if self.version is not None:
+            _validate_cache_segment(self.version, "version")
+        if "\x00" in self.path:
+            raise ValueError("interior NUL byte rejected in cache path")
+        if not self.path or not self.path.startswith("/"):
+            raise ValueError(f"cache mount path must be absolute: {self.path!r}")
+        if ".." in self.path.split("/"):
+            raise ValueError(f"cache mount path must not contain '..' traversal: {self.path!r}")
+        if not isinstance(self.sharing, CacheSharingMode):
+            raise ValueError(f"invalid cache sharing mode: {self.sharing!r}")
+
+    def key(self) -> str:
+        return build_cache_key(self.name, namespace=self.namespace, version=self.version)
+
+
+def cargo_registry_cache(namespace: str | None = None, version: str | None = None) -> CacheMountSpec:
+    return CacheMountSpec(
+        name="cargo-registry",
+        path="/root/.cargo/registry",
+        sharing=CacheSharingMode.LOCKED,
+        namespace=namespace,
+        version=version,
+    )
+
+
+def cargo_git_cache(namespace: str | None = None, version: str | None = None) -> CacheMountSpec:
+    return CacheMountSpec(
+        name="cargo-git",
+        path="/root/.cargo/git",
+        sharing=CacheSharingMode.LOCKED,
+        namespace=namespace,
+        version=version,
+    )
+
+
+def cargo_target_cache(namespace: str | None = None, version: str | None = None) -> CacheMountSpec:
+    return CacheMountSpec(
+        name="cargo-target",
+        path="/workspace/target",
+        sharing=CacheSharingMode.LOCKED,
+        namespace=namespace,
+        version=version,
+    )
+
+
+def go_mod_cache(namespace: str | None = None, version: str | None = None) -> CacheMountSpec:
+    return CacheMountSpec(
+        name="go-mod",
+        path="/go/pkg/mod",
+        sharing=CacheSharingMode.SHARED,
+        namespace=namespace,
+        version=version,
+    )
+
+
+def go_build_cache(namespace: str | None = None, version: str | None = None) -> CacheMountSpec:
+    return CacheMountSpec(
+        name="go-build",
+        path="/root/.cache/go-build",
+        sharing=CacheSharingMode.LOCKED,
+        namespace=namespace,
+        version=version,
+    )
+
+
+def zig_global_cache(namespace: str | None = None, version: str | None = None) -> CacheMountSpec:
+    return CacheMountSpec(
+        name="zig-global",
+        path="/root/.cache/zig",
+        sharing=CacheSharingMode.LOCKED,
+        namespace=namespace,
+        version=version,
+    )
+
+
+def dotnet_nuget_cache(namespace: str | None = None, version: str | None = None) -> CacheMountSpec:
+    return CacheMountSpec(
+        name="dotnet-nuget",
+        path="/root/.nuget/packages",
+        sharing=CacheSharingMode.SHARED,
+        namespace=namespace,
+        version=version,
+    )
+
+
+def swift_pm_cache(namespace: str | None = None, version: str | None = None) -> CacheMountSpec:
+    return CacheMountSpec(
+        name="swift-pm",
+        path="/root/.cache/org.swift.swiftpm",
+        sharing=CacheSharingMode.LOCKED,
+        namespace=namespace,
+        version=version,
+    )
+
+
+def pip_cache(namespace: str | None = None, version: str | None = None) -> CacheMountSpec:
+    return CacheMountSpec(
+        name="pip",
+        path="/root/.cache/pip",
+        sharing=CacheSharingMode.SHARED,
+        namespace=namespace,
+        version=version,
+    )
 
 
 @dataclass

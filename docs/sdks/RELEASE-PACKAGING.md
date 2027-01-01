@@ -127,11 +127,12 @@ Reject the bundle immediately if `sdk-package --verify` exits non-zero, `trusted
 
 ## 7. Multi-Platform C11 ABI Bundles (`cabi-bundle`)
 
-Per-platform native library bundles are built and verified by `ckx-verify cabi-bundle` ([cabi_bundle.rs](../../ci/ckx-verify/src/cabi_bundle.rs)) across three targets:
+Per-platform native library bundles are built and verified by `ckx-verify cabi-bundle` ([cabi_bundle.rs](../../ci/ckx-verify/src/cabi_bundle.rs)) across four targets:
 
 | Platform | Archive | Backends | Binary Format Check |
 | :--- | :--- | :--- | :--- |
-| `linux-x86_64` | `ckodex-cabi-linux-x86_64-<ver>.tar.gz` | Rust + Zig (`libdagger.so.1` SONAME + `.a`) | ELF (`\x7fELF`) |
+| `linux-x86_64` | `ckodex-cabi-linux-x86_64-<ver>.tar.gz` | Rust + Zig (`libdagger.so.1` SONAME + `.a`) | ELF64 LE (`\x7fELF`, `e_machine = 0x3e` / `EM_X86_64`) |
+| `linux-arm64` | `ckodex-cabi-linux-arm64-<ver>.tar.gz` | Rust + Zig (`libdagger.so.1` SONAME + `.a`) | ELF64 LE (`\x7fELF`, `e_machine = 0xb7` / `EM_AARCH64`) |
 | `darwin-arm64` | `ckodex-cabi-darwin-arm64-<ver>.tar.gz` | Rust + Zig (`.dylib` + `.a`) | Mach-O 64/fat |
 | `windows-x86_64` | `ckodex-cabi-windows-x86_64-<ver>.tar.gz` | Rust (`libdagger_ffi.dll` + import/static lib; optional Zig) | PE/MZ (`MZ`) |
 
@@ -141,4 +142,4 @@ Each bundle embeds `LICENSE`, `NOTICE`, `abi/dagger.h`, and `abi/libdagger.map`,
 make cabi-bundle
 ```
 
-The GitHub Actions workflow `.github/workflows/cabi-release-matrix.yml` builds, verifies, uploads, and runs fresh-consumer tests outside the repository on `ubuntu-24.04`, `macos-15`, and `windows-2022`.
+The GitHub Actions workflow `.github/workflows/cabi-release-matrix.yml` builds, verifies, uploads, and runs fresh-consumer tests outside the repository on `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, and `windows-2022`. On `ubuntu-24.04-arm`, the workflow installs official SHA-256-pinned Zig `0.17.1` (`aarch64-linux`) and builds/caches SHA-256-pinned OpenSSL `3.5.9` (without Linuxbrew) for `ZIG_CRYPTO_PREFIX`.

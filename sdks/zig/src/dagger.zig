@@ -10,6 +10,20 @@ const build_options = @import("build_options");
 pub const sdk = @import("sdk_core.zig");
 pub const resilience = @import("resilience.zig");
 pub const gen = @import("gen.zig");
+pub const graphql_errors = @import("graphql_errors.zig");
+pub const cache = @import("cache.zig");
+
+/// Parses a `DAGGER_SESSION_PORT` value (`1..=65535`) into a strict loopback HTTP session URI.
+pub fn parseSessionPortUri(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
+    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+    if (trimmed.len == 0) return error.InvalidSessionPort;
+    for (trimmed) |b| {
+        if (b < '0' or b > '9') return error.InvalidSessionPort;
+    }
+    const port = std.fmt.parseUnsigned(u16, trimmed, 10) catch return error.InvalidSessionPort;
+    if (port == 0) return error.InvalidSessionPort;
+    return std.fmt.allocPrint(allocator, "http://127.0.0.1:{d}/query", .{port});
+}
 
 pub const EXPECTED_ABI_VERSION: u32 = (1 << 16) | (2 << 8);
 
@@ -929,8 +943,26 @@ test "zig sdk waitHandle and evalSubmit deliver event" {
     thr.join();
 }
 
+test "parseSessionPortUri validates loopback port bounds" {
+    const uri1 = try parseSessionPortUri(std.testing.allocator, "8080");
+    defer std.testing.allocator.free(uri1);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8080/query", uri1);
+
+    const uri2 = try parseSessionPortUri(std.testing.allocator, " 65535 ");
+    defer std.testing.allocator.free(uri2);
+    try std.testing.expectEqualStrings("http://127.0.0.1:65535/query", uri2);
+
+    try std.testing.expectError(error.InvalidSessionPort, parseSessionPortUri(std.testing.allocator, ""));
+    try std.testing.expectError(error.InvalidSessionPort, parseSessionPortUri(std.testing.allocator, "0"));
+    try std.testing.expectError(error.InvalidSessionPort, parseSessionPortUri(std.testing.allocator, "65536"));
+    try std.testing.expectError(error.InvalidSessionPort, parseSessionPortUri(std.testing.allocator, "+80"));
+    try std.testing.expectError(error.InvalidSessionPort, parseSessionPortUri(std.testing.allocator, "not-a-port"));
+}
+
 test {
     _ = sdk;
     _ = resilience;
     _ = gen;
+    _ = graphql_errors;
+    _ = cache;
 }

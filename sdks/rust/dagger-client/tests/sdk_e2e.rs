@@ -795,3 +795,87 @@ fn dagger_session_fails_closed_when_cli_missing_or_exits_early() {
         );
     }
 }
+
+#[test]
+fn cache_helpers_resolve_volumes_and_mount_on_loopback_wire() {
+    use dagger_client::cache::{CacheMountSpec, mount_cache_spec, mount_rust_workspace_caches};
+
+    DaggerRuntime::init_with_fips(CryptoProfile::Cnsa2Strict, cfg!(feature = "fips")).unwrap();
+
+    let replies = [
+        // 1. mount_cache_spec -> cacheVolume.id
+        r#"{"data":{"cacheVolume":{"id":"vol-single"}}}"#,
+        // 2. mount_cache_spec -> container.stdout
+        r#"{"data":{"container":{"from":{"withMountedCache":{"stdout":"single-ok"}}}}}"#,
+        // 3-5. mount_rust_workspace_caches -> 3 cacheVolume.id lookups
+        r#"{"data":{"cacheVolume":{"id":"vol-reg"}}}"#,
+        r#"{"data":{"cacheVolume":{"id":"vol-git"}}}"#,
+        r#"{"data":{"cacheVolume":{"id":"vol-tgt"}}}"#,
+        // 6. mount_rust_workspace_caches -> container.stdout
+        r#"{"data":{"container":{"from":{"withMountedCache":{"withMountedCache":{"withMountedCache":{"stdout":"rust-ws-ok"}}}}}}}"#,
+    ];
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = thread::spawn(move || -> Result<Vec<String>, String> {
+        let mut seen = Vec::new();
+        for reply in replies {
+            let (mut sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
+            let raw = read_http_request(&mut sock)?;
+            seen.push(raw);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply.len(),
+                reply
+            );
+            sock.write_all(resp.as_bytes())
+                .map_err(|e| format!("write: {e}"))?;
+        }
+        Ok(seen)
+    });
+
+    let client = DaggerClient::open(&format!("http://{addr}/query")).unwrap();
+    client.set_session_token("loopback-fixture").unwrap();
+    let q = dagger_client::schema::query(&client);
+    let base = q.container().from("alpine");
+
+    // Negative: invalid spec fails before touching the network.
+    let bad = CacheMountSpec::new("bad key", "/mnt", CacheSharingMode::LOCKED);
+    assert!(mount_cache_spec(&q, base.clone(), &bad).is_err());
+
+    let single = CacheMountSpec::new(
+        "ckx:test:single",
+        "/var/cache/test",
+        CacheSharingMode::LOCKED,
+    );
+    let single_out = mount_cache_spec(&q, base.clone(), &single)
+        .unwrap()
+        .stdout()
+        .unwrap();
+    assert_eq!(single_out, "single-ok");
+
+    let ws_out = mount_rust_workspace_caches(
+        &q,
+        base,
+        "ckx",
+        "rust-1.100",
+        "x86_64-unknown-linux-gnu",
+        "/workspace",
+    )
+    .unwrap()
+    .stdout()
+    .unwrap();
+    assert_eq!(ws_out, "rust-ws-ok");
+
+    let seen = srv.join().unwrap().unwrap();
+    assert!(seen[0].contains("ckx:test:single"), "{}", seen[0]);
+    assert!(seen[0].contains("sharing:LOCKED"), "{}", seen[0]);
+    assert!(seen[1].contains("vol-single"), "{}", seen[1]);
+    assert!(seen[1].contains("/var/cache/test"), "{}", seen[1]);
+    assert!(seen[2].contains("cargo-registry"), "{}", seen[2]);
+    assert!(seen[3].contains("cargo-git"), "{}", seen[3]);
+    assert!(seen[4].contains("cargo-target"), "{}", seen[4]);
+    assert!(seen[5].contains("/root/.cargo/registry"), "{}", seen[5]);
+    assert!(seen[5].contains("/root/.cargo/git"), "{}", seen[5]);
+    assert!(seen[5].contains("/workspace/target"), "{}", seen[5]);
+}

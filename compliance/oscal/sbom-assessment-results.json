@@ -6,7 +6,7 @@
           "description": "The SBOM document this assessment examined. Every observation names it as a subject.",
           "document-ids": [
             {
-              "identifier": "urn:uuid:9621242d-325b-4500-a0ca-0048064acaf9"
+              "identifier": "urn:uuid:253d4f9e-265d-442f-9a71-01047129d99b"
             }
           ],
           "props": [
@@ -17,7 +17,7 @@
             {
               "name": "sha256",
               "ns": "https://sbom.tools/ns/oscal",
-              "value": "e0a0375f0ad26c6d363d8e7b22b3acf82e88fedfaf00996dece1f5db8949945e"
+              "value": "f89dfe64700de13fb6ffb2e787b7e2e350f6f05ec5813c7ba96ff40ecb7f2489"
             },
             {
               "name": "format",
@@ -60,14 +60,14 @@
               "hashes": [
                 {
                   "algorithm": "SHA-256",
-                  "value": "e0a0375f0ad26c6d363d8e7b22b3acf82e88fedfaf00996dece1f5db8949945e"
+                  "value": "f89dfe64700de13fb6ffb2e787b7e2e350f6f05ec5813c7ba96ff40ecb7f2489"
                 }
               ],
-              "href": "urn:uuid:9621242d-325b-4500-a0ca-0048064acaf9"
+              "href": "urn:uuid:253d4f9e-265d-442f-9a71-01047129d99b"
             }
           ],
           "title": "dagger-stack (CycloneDX 1.7 SBOM)",
-          "uuid": "e8577501-d08e-5032-8a69-e2526e85d1f2"
+          "uuid": "78fe8ea3-93dd-51f2-85b9-709d92b19cec"
         }
       ]
     },
@@ -75,7 +75,7 @@
       "href": "urn:sbom-tools:assessment-plan:validation"
     },
     "metadata": {
-      "last-modified": "2027-01-01T04:09:46Z",
+      "last-modified": "2027-01-01T19:10:32Z",
       "oscal-version": "1.2.3",
       "title": "sbom-tools validation assessment results",
       "version": "0.5.0"
@@ -94,7 +94,7 @@
               "type": "objective-id"
             },
             "title": "CISA 2026 Minimum Elements compliance roll-up",
-            "uuid": "1fccf74e-8a4c-5884-9d8d-4f0f36731e2a"
+            "uuid": "a7b358d7-b35d-5acd-b3df-3e108f6f8f0d"
           }
         ],
         "props": [
@@ -157,9 +157,9 @@
             }
           ]
         },
-        "start": "2027-01-01T04:09:46Z",
+        "start": "2027-01-01T19:10:32Z",
         "title": "sbom-tools validation assessment — CISA 2026 Minimum Elements",
-        "uuid": "ebd759e7-299f-5342-ac37-ec2b11a882dd"
+        "uuid": "1e0b6b8a-0149-5851-ab75-6997e700d2cd"
       },
       {
         "description": "Validation results for NTIA Minimum Elements, derived only from the supplied SBOM.",
@@ -174,7 +174,7 @@
               "type": "objective-id"
             },
             "title": "NTIA Minimum Elements compliance roll-up",
-            "uuid": "cc58c5c8-9190-56a2-a6cd-a0ae8526802f"
+            "uuid": "81d7c202-b070-568c-95c1-b6880b3a7413"
           }
         ],
         "props": [
@@ -237,9 +237,9 @@
             }
           ]
         },
-        "start": "2027-01-01T04:09:46Z",
+        "start": "2027-01-01T19:10:32Z",
         "title": "sbom-tools validation assessment — NTIA Minimum Elements",
-        "uuid": "20b8600a-aeb5-5321-953f-3176f66540ed"
+        "uuid": "f98ff542-93fb-550f-9b16-023c6b5f70b3"
       },
       {
         "description": "Validation results for NIST SSDF (SP 800-218), derived only from the supplied SBOM.",
@@ -254,7 +254,7 @@
               "type": "objective-id"
             },
             "title": "NIST SSDF (SP 800-218) compliance roll-up",
-            "uuid": "63508fc1-19ed-5885-b619-5b97f6166844"
+            "uuid": "48752fd2-ec43-5b4a-b3a8-8dd73c17fad1"
           }
         ],
         "props": [
@@ -317,11 +317,11 @@
             }
           ]
         },
-        "start": "2027-01-01T04:09:46Z",
+        "start": "2027-01-01T19:10:32Z",
         "title": "sbom-tools validation assessment — NIST SSDF (SP 800-218)",
-        "uuid": "fc3c6f39-cddf-5518-ac38-30aee709891b"
+        "uuid": "a42afad7-97bc-5bd7-8f28-6068c7bbc68f"
       }
     ],
-    "uuid": "c1139e78-3839-5e75-aac7-a722b881a6d2"
+    "uuid": "0a75eb36-7b55-54f3-ad20-ed7e74b3f016"
   }
 }

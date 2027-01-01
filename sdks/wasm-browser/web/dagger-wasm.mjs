@@ -4,6 +4,210 @@ const decoder = new TextDecoder();
 export const MAX_WASM_INPUT_BYTES = 2 * 1024 * 1024;
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
+export const CacheSharingMode = Object.freeze({
+  SHARED: "SHARED",
+  PRIVATE: "PRIVATE",
+  LOCKED: "LOCKED",
+});
+
+const VALID_CACHE_SHARING_MODES = new Set(Object.values(CacheSharingMode));
+
+function validateCacheSegment(value, field) {
+  if (typeof value !== "string" || value.includes("\0")) {
+    throw new TypeError(`cache ${field} must be a string without NUL bytes`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    throw new RangeError(`cache ${field} must not be empty`);
+  }
+  if (/[\s:/\\]/.test(trimmed)) {
+    throw new RangeError(
+      `cache ${field} must not contain whitespace, ':', '/', or '\\': ${JSON.stringify(trimmed)}`
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * Parse a `DAGGER_SESSION_PORT` value (1..=65535) into a loopback HTTP session URI.
+ */
+export function parseSessionPortUri(raw) {
+  if (typeof raw !== "string" || raw.includes("\0")) {
+    throw new RangeError("invalid DAGGER_SESSION_PORT: expected integer 1..=65535");
+  }
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new RangeError(
+      `invalid DAGGER_SESSION_PORT '${trimmed}': expected integer 1..=65535`
+    );
+  }
+  const port = Number(trimmed);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw new RangeError(
+      `invalid DAGGER_SESSION_PORT '${trimmed}': port must be in 1..=65535`
+    );
+  }
+  return `http://127.0.0.1:${port}/query`;
+}
+
+/**
+ * Parse GraphQL `errors` entries from a JSON string or decoded response object.
+ */
+export function parseGraphQlErrors(payload) {
+  let decoded;
+  if (typeof payload === "string") {
+    try {
+      decoded = JSON.parse(payload);
+    } catch (err) {
+      throw new SyntaxError(`invalid GraphQL JSON payload: ${err.message}`);
+    }
+  } else if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    decoded = payload;
+  } else {
+    throw new TypeError("GraphQL payload must be a JSON string or object");
+  }
+
+  if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+    throw new TypeError("GraphQL payload must be a JSON object");
+  }
+  if (decoded.errors === undefined || decoded.errors === null) {
+    return [];
+  }
+  if (!Array.isArray(decoded.errors)) {
+    throw new TypeError("GraphQL 'errors' field must be an array");
+  }
+
+  const out = [];
+  for (const entry of decoded.errors) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new TypeError("GraphQL error entry must be an object");
+    }
+    if (typeof entry.message !== "string" || entry.message.length === 0) {
+      throw new TypeError("GraphQL error entry must contain a non-empty string 'message'");
+    }
+
+    const locations = [];
+    if (entry.locations !== undefined && entry.locations !== null) {
+      if (!Array.isArray(entry.locations)) {
+        throw new TypeError("GraphQL error 'locations' must be an array");
+      }
+      for (const loc of entry.locations) {
+        if (
+          !loc ||
+          typeof loc !== "object" ||
+          !Number.isInteger(loc.line) ||
+          !Number.isInteger(loc.column)
+        ) {
+          throw new TypeError("GraphQL error location must contain integer 'line' and 'column'");
+        }
+        locations.push({ line: loc.line, column: loc.column });
+      }
+    }
+
+    const path = [];
+    if (entry.path !== undefined && entry.path !== null) {
+      if (!Array.isArray(entry.path)) {
+        throw new TypeError("GraphQL error 'path' must be an array");
+      }
+      for (const seg of entry.path) {
+        if (typeof seg === "string" || Number.isInteger(seg)) {
+          path.push(seg);
+        } else {
+          throw new TypeError("GraphQL error 'path' entries must be strings or integers");
+        }
+      }
+    }
+
+    let extensions = null;
+    if (entry.extensions !== undefined && entry.extensions !== null) {
+      if (typeof entry.extensions !== "object" || Array.isArray(entry.extensions)) {
+        throw new TypeError("GraphQL error 'extensions' must be an object");
+      }
+      extensions = { ...entry.extensions };
+    }
+
+    out.push({
+      message: entry.message,
+      locations,
+      path,
+      extensions,
+    });
+  }
+  return out;
+}
+
+/**
+ * Build a deterministic cache volume key with strict segment validation (zero crypto).
+ */
+export function buildCacheKey(name, { namespace = null, version = null } = {}) {
+  const cleanName = validateCacheSegment(name, "name");
+  const parts = ["ckx-cache"];
+  if (namespace !== null && namespace !== undefined) {
+    parts.push(validateCacheSegment(namespace, "namespace"));
+  }
+  parts.push(cleanName);
+  if (version !== null && version !== undefined) {
+    parts.push(validateCacheSegment(version, "version"));
+  }
+  return parts.join(":");
+}
+
+/**
+ * Validate a cache mount specification without mutating it.
+ */
+export function validateCacheMountSpec(spec) {
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
+    return { ok: false, error: "cache mount spec must be an object" };
+  }
+  try {
+    buildCacheKey(spec.name, {
+      namespace: spec.namespace ?? null,
+      version: spec.version ?? null,
+    });
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+  if (typeof spec.path !== "string" || spec.path.includes("\0")) {
+    return { ok: false, error: "cache mount path must be a string without NUL bytes" };
+  }
+  if (spec.path.length === 0 || !spec.path.startsWith("/")) {
+    return { ok: false, error: `cache mount path must be absolute: ${JSON.stringify(spec.path)}` };
+  }
+  if (spec.path.split("/").includes("..")) {
+    return {
+      ok: false,
+      error: `cache mount path must not contain '..' traversal: ${JSON.stringify(spec.path)}`,
+    };
+  }
+  if (!VALID_CACHE_SHARING_MODES.has(spec.sharing)) {
+    return { ok: false, error: `invalid cache sharing mode: ${JSON.stringify(spec.sharing)}` };
+  }
+  return { ok: true };
+}
+
+function makePreset(name, path, sharing) {
+  return ({ namespace = null, version = null } = {}) => ({
+    name,
+    path,
+    sharing,
+    namespace,
+    version,
+    key: buildCacheKey(name, { namespace, version }),
+  });
+}
+
+export const cachePresets = Object.freeze({
+  cargoRegistry: makePreset("cargo-registry", "/root/.cargo/registry", CacheSharingMode.LOCKED),
+  cargoGit: makePreset("cargo-git", "/root/.cargo/git", CacheSharingMode.LOCKED),
+  cargoTarget: makePreset("cargo-target", "/workspace/target", CacheSharingMode.LOCKED),
+  goMod: makePreset("go-mod", "/go/pkg/mod", CacheSharingMode.SHARED),
+  goBuild: makePreset("go-build", "/root/.cache/go-build", CacheSharingMode.LOCKED),
+  zigGlobal: makePreset("zig-global", "/root/.cache/zig", CacheSharingMode.LOCKED),
+  dotnetNuget: makePreset("dotnet-nuget", "/root/.nuget/packages", CacheSharingMode.SHARED),
+  swiftPm: makePreset("swift-pm", "/root/.cache/org.swift.swiftpm", CacheSharingMode.LOCKED),
+  pip: makePreset("pip", "/root/.cache/pip", CacheSharingMode.SHARED),
+});
+
 /**
  * Strictly fail-closed HTTP retry predicate.
  * Retries are permitted ONLY on transient overload/gateway status codes.

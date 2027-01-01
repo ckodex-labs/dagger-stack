@@ -147,6 +147,8 @@ namespace Ckodex.Dagger.Tests
     {
         private static readonly string[] EchoHiArgs = { "echo", "hi" };
         private static readonly string[] InvalidSecretUris = { "", "bare-secret", "http://evil.local/secret", "ftp://x/y" };
+        private static readonly string[] InvalidSessionPorts = { "", " ", "0", "65536", "-1", "+80", "not-a-port", "8080/query" };
+        private static readonly string[] InvalidCachePaths = { "", "relative/cache", "/cache/../secret", "/cache/\0evil", "/cache/\nline" };
         private static readonly string[] SecretSchemes =
         {
             "env://MY_TOKEN",
@@ -1086,6 +1088,97 @@ namespace Ckodex.Dagger.Tests
                     deadThrew = true;
                 }
                 Assert(deadThrew, "disposed client in ExecuteGraphQlResilient must throw ObjectDisposedException");
+            });
+
+            // 13d. GraphQL errors, SessionConfig.ParseSessionPortUri, and CacheHelpers
+            RunTest(bname, "graphql_errors_session_config_and_cache_helpers", () =>
+            {
+                // GraphQlErrorParser positive: EXEC_ERROR with locations and path
+                const string execErrJson =
+                    "{\"errors\":[{\"message\":\"command failed\",\"locations\":[{\"line\":2,\"column\":5}],\"path\":[\"container\",\"withExec\",0],\"extensions\":{\"_type\":\"EXEC_ERROR\",\"cmd\":[\"sh\",\"-c\",\"exit 7\"],\"exitCode\":7,\"stdout\":\"out\",\"stderr\":\"boom\"}}]}";
+                IReadOnlyList<GraphQlErrorMessage> parsed = GraphQlErrorParser.Parse(execErrJson);
+                AssertEqual(parsed.Count, 1, "parsed GraphQL error count");
+                AssertEqual(parsed[0].Message, "command failed", "parsed error message");
+                AssertEqual(parsed[0].Locations.Count, 1, "parsed locations count");
+                AssertEqual(parsed[0].Locations[0].Line, 2u, "parsed location line");
+                AssertEqual(parsed[0].Locations[0].Column, 5u, "parsed location column");
+                AssertEqual(parsed[0].Path.Count, 3, "parsed path count");
+                Assert(parsed[0].Path[0].IsField && parsed[0].Path[0].FieldName == "container", "path[0]");
+                Assert(!parsed[0].Path[2].IsField && parsed[0].Path[2].ElementIndex == 0u, "path[2]");
+                var domainEx = new GraphQlDomainException("exec failed", parsed);
+                Assert(domainEx.ExecError is not null, "domainEx.ExecError present");
+                AssertEqual(domainEx.ExecError!.ExitCode, 7, "ExecError.ExitCode");
+                AssertEqual(domainEx.ExecError.Stdout, "out", "ExecError.Stdout");
+                AssertEqual(domainEx.ExecError.Stderr, "boom", "ExecError.Stderr");
+                AssertEqual(domainEx.ExecError.Cmd.Count, 3, "ExecError.Cmd.Count");
+
+                // GraphQlErrorParser positive: non-exec extension
+                IReadOnlyList<GraphQlErrorMessage> otherErrs = GraphQlErrorParser.Parse(
+                    "{\"errors\":[{\"message\":\"bad query\",\"extensions\":{\"_type\":\"GRAPHQL_VALIDATION_FAILED\"}}]}");
+                AssertEqual(otherErrs.Count, 1, "otherErrs count");
+                Assert(otherErrs[0].Extensions is GraphQlExtension.Other other && other.Kind == "GRAPHQL_VALIDATION_FAILED",
+                    "expected GraphQlExtension.Other");
+
+                // GraphQlErrorParser negative: no errors, empty, invalid JSON
+                AssertEqual(GraphQlErrorParser.Parse("{\"data\":{\"version\":\"1\"}}").Count, 0, "no errors array");
+                AssertEqual(GraphQlErrorParser.Parse("").Count, 0, "empty json");
+                AssertEqual(GraphQlErrorParser.Parse("{not-json").Count, 0, "invalid json");
+
+                // SessionConfig.ParseSessionPortUri positive
+                AssertEqual(SessionConfig.ParseSessionPortUri("8080"), "http://127.0.0.1:8080/query", "port 8080");
+                AssertEqual(SessionConfig.ParseSessionPortUri(" 65535 "), "http://127.0.0.1:65535/query", "port 65535 trimmed");
+                AssertEqual(SessionConfig.ParseSessionPortUri("1"), "http://127.0.0.1:1/query", "port 1");
+                var cfg = new SessionConfig { WorkdirPath = "/work", LoadWorkspaceModules = false };
+                Assert(!cfg.LoadWorkspaceModules, "SessionConfig offline default");
+
+                // SessionConfig.ParseSessionPortUri negative
+                foreach (string badPort in InvalidSessionPorts)
+                {
+                    AssertThrowsDagger(
+                        () => _ = SessionConfig.ParseSessionPortUri(badPort),
+                        $"invalid session port '{badPort}'",
+                        DaggerStatus.ErrInvalidArg);
+                }
+
+                // CacheKeyBuilder positive & negative
+                string validKey = new CacheKeyBuilder().Segment("cargo").Segment("registry").Segment("ci-v1.0_a").Build();
+                AssertEqual(validKey, "cargo:registry:ci-v1.0_a", "valid cache key");
+                AssertEqual(CacheKeyBuilder.Validate(new string('a', CacheKeyBuilder.MaxLength)).Length, CacheKeyBuilder.MaxLength, "max length key");
+                foreach (string badKey in new[] { "", "bad key", "bad/key", "bad;key", "bad\0key", new string('a', CacheKeyBuilder.MaxLength + 1) })
+                {
+                    bool threw = false;
+                    try { _ = CacheKeyBuilder.Validate(badKey); } catch (ArgumentException) { threw = true; }
+                    Assert(threw, $"CacheKeyBuilder.Validate must reject '{badKey}'");
+                }
+
+                // CacheMountSpec positive & negative
+                var spec = new CacheMountSpec("/root/.cargo/registry", "cargo:registry:default", CacheSharingMode.LOCKED);
+                AssertEqual(spec.Path, "/root/.cargo/registry", "mount path");
+                AssertEqual(spec.Sharing, CacheSharingMode.LOCKED, "mount sharing");
+                foreach (string badPath in InvalidCachePaths)
+                {
+                    bool threw = false;
+                    try { _ = new CacheMountSpec(badPath, "valid-key"); } catch (ArgumentException) { threw = true; }
+                    Assert(threw, $"CacheMountSpec must reject path '{badPath}'");
+                }
+
+                // CachePresets & Schema.cs integration
+                AssertEqual(CachePresets.CargoRegistry().Sharing, CacheSharingMode.LOCKED, "CargoRegistry LOCKED");
+                AssertEqual(CachePresets.CargoGit().Sharing, CacheSharingMode.LOCKED, "CargoGit LOCKED");
+                AssertEqual(CachePresets.GoMod().Sharing, CacheSharingMode.LOCKED, "GoMod LOCKED");
+                AssertEqual(CachePresets.GoBuild().Sharing, CacheSharingMode.SHARED, "GoBuild SHARED");
+                AssertEqual(CachePresets.ZigGlobal().Sharing, CacheSharingMode.LOCKED, "ZigGlobal LOCKED");
+                AssertEqual(CachePresets.DotnetNuget().Sharing, CacheSharingMode.LOCKED, "DotnetNuget LOCKED");
+                AssertEqual(CachePresets.SwiftPm().Sharing, CacheSharingMode.LOCKED, "SwiftPm LOCKED");
+                AssertEqual(CachePresets.Pip().Sharing, CacheSharingMode.LOCKED, "Pip LOCKED");
+
+                string presetMountGql = client.Query()
+                    .Container()
+                    .From("alpine:3.21")
+                    .WithMountedCache(CachePresets.CargoRegistry("proj"), "vol-id")
+                    .BuildGraphQl();
+                Assert(presetMountGql.Contains("/root/.cargo/registry") && presetMountGql.Contains("sharing:LOCKED"),
+                    $"unexpected preset mount GraphQL: {presetMountGql}");
             });
 
             // 14. Concurrency stress: 16 parallel tasks across query, eval, scope derive/status/obs/dispose

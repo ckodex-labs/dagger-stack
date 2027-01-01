@@ -20,7 +20,15 @@ use crate::{
 };
 
 const BUNDLE_SCHEMA: &str = "ckodex.dagger.cabi-bundle.v1";
-const ALLOWED_PLATFORMS: &[&str] = &["linux-x86_64", "darwin-arm64", "windows-x86_64"];
+const ALLOWED_PLATFORMS: &[&str] = &[
+    "linux-x86_64",
+    "linux-arm64",
+    "darwin-arm64",
+    "windows-x86_64",
+];
+
+const ELF_MACHINE_X86_64: u16 = 0x3e;
+const ELF_MACHINE_AARCH64: u16 = 0xb7;
 
 #[derive(Debug, Clone)]
 pub struct CabiBundleInputs {
@@ -43,11 +51,47 @@ fn validate_platform(platform: &str) -> Result<(), String> {
     }
 }
 
-fn validate_elf_magic(path: &Path) -> Result<(), String> {
+fn expected_elf_machine(platform: &str) -> Result<u16, String> {
+    match platform {
+        "linux-x86_64" => Ok(ELF_MACHINE_X86_64),
+        "linux-arm64" => Ok(ELF_MACHINE_AARCH64),
+        other => Err(format!("no ELF e_machine mapping for platform '{other}'")),
+    }
+}
+
+fn validate_elf_magic(path: &Path, expected_machine: u16) -> Result<(), String> {
     let bytes = fs::read(path).map_err(|e| format!("read '{}': {e}", path.display()))?;
-    if bytes.len() < 4 || &bytes[..4] != b"\x7fELF" {
+    if bytes.len() < 20 {
+        return Err(format!(
+            "file '{}' too short ({} bytes) for ELF64 header",
+            path.display(),
+            bytes.len()
+        ));
+    }
+    if &bytes[..4] != b"\x7fELF" {
         return Err(format!(
             "expected ELF binary magic (\\x7fELF) in '{}'",
+            path.display()
+        ));
+    }
+    if bytes[4] != 2 {
+        return Err(format!(
+            "expected ELF64 (EI_CLASS=2) in '{}', got {}",
+            path.display(),
+            bytes[4]
+        ));
+    }
+    if bytes[5] != 1 {
+        return Err(format!(
+            "expected little-endian ELF (EI_DATA=1) in '{}', got {}",
+            path.display(),
+            bytes[5]
+        ));
+    }
+    let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
+    if machine != expected_machine {
+        return Err(format!(
+            "ELF e_machine mismatch in '{}': expected 0x{expected_machine:04x}, got 0x{machine:04x}",
             path.display()
         ));
     }
@@ -154,15 +198,16 @@ fn collect_platform_entries(
     )?;
 
     match platform {
-        "linux-x86_64" => {
+        "linux-x86_64" | "linux-arm64" => {
+            let expected_machine = expected_elf_machine(platform)?;
             let rust_dir = inputs
                 .rust_dir
                 .clone()
                 .unwrap_or_else(|| root.join("client-core/rust/target-cabi/debug"));
             let rust_soname = inputs.rust_soname.clone().ok_or_else(|| {
-                "linux-x86_64 requires --rust-soname <path/libdagger.so.1>".to_string()
+                format!("{platform} requires --rust-soname <path/libdagger.so.1>")
             })?;
-            validate_elf_magic(&rust_soname)?;
+            validate_elf_magic(&rust_soname, expected_machine)?;
             push_required_file(
                 &rust_soname,
                 &format!("{prefix}/rust/libdagger.so.1"),
@@ -186,7 +231,7 @@ fn collect_platform_entries(
                 .unwrap_or_else(|| root.join("client-core/zig/libdagger-zig/zig-out/lib"));
             let zig_soname_opt = inputs.zig_soname.clone();
             if let Some(zig_soname) = zig_soname_opt {
-                validate_elf_magic(&zig_soname)?;
+                validate_elf_magic(&zig_soname, expected_machine)?;
                 push_required_file(
                     &zig_soname,
                     &format!("{prefix}/zig/libdagger.so.1"),
@@ -204,10 +249,9 @@ fn collect_platform_entries(
                 );
                 backends.push("zig");
             } else if !inputs.zig_optional {
-                return Err(
-                    "linux-x86_64 requires --zig-soname <path/libdagger.so.1> (or --zig-optional)"
-                        .to_string(),
-                );
+                return Err(format!(
+                    "{platform} requires --zig-soname <path/libdagger.so.1> (or --zig-optional)"
+                ));
             }
         }
         "darwin-arm64" => {
@@ -561,6 +605,17 @@ mod tests {
         fs::write(path, data).unwrap();
     }
 
+    fn fake_elf64_le(machine: u16, tag: &[u8]) -> Vec<u8> {
+        let mut buf = vec![0u8; 20];
+        buf[..4].copy_from_slice(b"\x7fELF");
+        buf[4] = 2; // ELFCLASS64
+        buf[5] = 1; // ELFDATA2LSB
+        buf[6] = 1; // EV_CURRENT
+        buf[18..20].copy_from_slice(&machine.to_le_bytes());
+        buf.extend_from_slice(tag);
+        buf
+    }
+
     #[test]
     fn cabi_bundle_builds_verifies_and_rejects_tamper_for_all_platforms() {
         let root = default_repo_root();
@@ -572,18 +627,18 @@ mod tests {
         let lx_zig = base.join("lx-zig");
         let lx_rust_so = lx_rust.join("libdagger.so.1");
         let lx_zig_so = lx_zig.join("libdagger.so.1");
-        write_bytes(&lx_rust_so, b"\x7fELF\x02\x01\x01\x00rust");
+        write_bytes(&lx_rust_so, &fake_elf64_le(ELF_MACHINE_X86_64, b"rust"));
         write_bytes(&lx_rust.join("liblibdagger_ffi.a"), b"!<arch>\nrust");
-        write_bytes(&lx_zig_so, b"\x7fELF\x02\x01\x01\x00zig");
+        write_bytes(&lx_zig_so, &fake_elf64_le(ELF_MACHINE_X86_64, b"zig"));
         write_bytes(&lx_zig.join("libdagger_zig.a"), b"!<arch>\nzig");
 
         let lx_out = base.join("out-linux");
         let lx_in = CabiBundleInputs {
             platform: "linux-x86_64".to_string(),
-            rust_dir: Some(lx_rust),
-            rust_soname: Some(lx_rust_so),
-            zig_dir: Some(lx_zig),
-            zig_soname: Some(lx_zig_so),
+            rust_dir: Some(lx_rust.clone()),
+            rust_soname: Some(lx_rust_so.clone()),
+            zig_dir: Some(lx_zig.clone()),
+            zig_soname: Some(lx_zig_so.clone()),
             zig_optional: false,
         };
         build_cabi_bundle_with_options(&root, &lx_out, &lx_in, &SigningOptions::default()).unwrap();
@@ -600,6 +655,56 @@ mod tests {
                 &root,
                 &base.join("out-bad"),
                 &bad_in,
+                &SigningOptions::default()
+            )
+            .is_err()
+        );
+
+        // Wrong ELF architecture (aarch64 fed to linux-x86_64) must fail closed.
+        let arm_so = base.join("arm.so.1");
+        write_bytes(&arm_so, &fake_elf64_le(ELF_MACHINE_AARCH64, b"arm"));
+        let mut wrong_arch_x86 = lx_in.clone();
+        wrong_arch_x86.rust_soname = Some(arm_so);
+        assert!(
+            build_cabi_bundle_with_options(
+                &root,
+                &base.join("out-wrong-arch-x86"),
+                &wrong_arch_x86,
+                &SigningOptions::default()
+            )
+            .is_err()
+        );
+
+        // 1b. linux-arm64
+        let la_rust = base.join("la-rust");
+        let la_zig = base.join("la-zig");
+        let la_rust_so = la_rust.join("libdagger.so.1");
+        let la_zig_so = la_zig.join("libdagger.so.1");
+        write_bytes(&la_rust_so, &fake_elf64_le(ELF_MACHINE_AARCH64, b"rust"));
+        write_bytes(&la_rust.join("liblibdagger_ffi.a"), b"!<arch>\nrust");
+        write_bytes(&la_zig_so, &fake_elf64_le(ELF_MACHINE_AARCH64, b"zig"));
+        write_bytes(&la_zig.join("libdagger_zig.a"), b"!<arch>\nzig");
+
+        let la_out = base.join("out-linux-arm64");
+        let la_in = CabiBundleInputs {
+            platform: "linux-arm64".to_string(),
+            rust_dir: Some(la_rust),
+            rust_soname: Some(la_rust_so),
+            zig_dir: Some(la_zig),
+            zig_soname: Some(la_zig_so),
+            zig_optional: false,
+        };
+        build_cabi_bundle_with_options(&root, &la_out, &la_in, &SigningOptions::default()).unwrap();
+        verify_cabi_bundle_with_options(&la_out, "linux-arm64", &VerifyOptions::default()).unwrap();
+
+        // Wrong ELF architecture (x86_64 fed to linux-arm64) must fail closed.
+        let mut wrong_arch_arm = la_in.clone();
+        wrong_arch_arm.rust_soname = Some(lx_rust_so);
+        assert!(
+            build_cabi_bundle_with_options(
+                &root,
+                &base.join("out-wrong-arch-arm"),
+                &wrong_arch_arm,
                 &SigningOptions::default()
             )
             .is_err()
