@@ -4,7 +4,7 @@
     "metadata": {
       "title": "ckodex-dagger-platform Security Assessment Results",
       "last-modified": "2026-12-31T06:41:29Z",
-      "version": "1.0.1-rc.3",
+      "version": "1.0.1-rc.4",
       "oscal-version": "1.2.3"
     },
     "import-ap": {
@@ -903,7 +903,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "8b82d40c63d56a5c68142b465f14c0bf390b9d7c307805c3297f51ce9a5bb7305ef294d7c5defedbac11a912321d9fc7"
+                  "value": "030f2eeb301ecd3c68460a4664fd69208a04147645f6632c73f38bb351f089895fd75abcacec273ae56e91e983c6c5d5"
                 }
               ]
             }
@@ -978,7 +978,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "1e219199e7f5cf81d3a98e9dd4ca250069b2e64ac62e2ace2d8fc8b253a054e62a9cbf613642a51cfa4e49dc908bb4d1"
+                  "value": "da5d5acf808b4bba01231b2b519354ac5c34bf35c663b93d4943fbfa5430acd1a0bad17ef6560f5ffa350d0264ffcb6d"
                 }
               ]
             }
@@ -993,7 +993,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "5219360bfc237d711527ed855c2850e728814e7f857a5417f1ff7ec02c1eb1a53df65c75ea4fa77499328383c12c02e0"
+                  "value": "f43cdaeac53f1d83aa1b7234ebd23baba431e0c7de97315440654cbaa876285bb1957f4c9c5ae63591832a2c57afdc4b"
                 }
               ]
             }
@@ -1008,7 +1008,7 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "0e2118a656e45cf6614d636665030a633b28b950a59c591569d5fc337824e547ad3d5f59c63f11ec2a32c09aac745195"
+                  "value": "85df5795e1698239557aad1d85c59f8e96dba91f73fb7202f6b8b3dc7b66369f8d1c08a06592ccaeb5487877d1c56273"
                 }
               ]
             }

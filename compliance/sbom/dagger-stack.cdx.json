@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.7",
-  "serialNumber": "urn:uuid:2484e4ce-d747-4177-b690-ea10cc0c58a6",
+  "serialNumber": "urn:uuid:9621242d-325b-4500-a0ca-0048064acaf9",
   "version": 1,
   "metadata": {
-    "timestamp": "2027-01-01T01:49:13Z",
+    "timestamp": "2027-01-01T04:09:45Z",
     "tools": {
       "components": [
         {
@@ -17,15 +17,15 @@
       ]
     },
     "component": {
-      "bom-ref": "8a69930630df3cfb",
+      "bom-ref": "c9205aef4a18fe1e",
       "type": "application",
       "name": "dagger-stack",
-      "version": "1.0.1-rc.3",
-      "purl": "pkg:generic/dagger-stack@1.0.1-rc.3",
+      "version": "1.0.1-rc.4",
+      "purl": "pkg:generic/dagger-stack@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Repository application dagger-stack v1.0.1-rc.3",
+      "description": "Repository application dagger-stack v1.0.1-rc.4",
       "licenses": [
         {
           "license": {
@@ -36,7 +36,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "11acedb9ca70bbf777f86106e6d094b3e23db5785d6aee78fdde96b8b2ea6a17c3d61d6de369d398d7e3f744d2c57438"
+          "content": "48443f2d77c604ee2865faeda77e1fe952aadac83dce158092574f6eb3ce974e137a608b4b60e17f1ffab19d209c90cf"
         }
       ],
       "externalReferences": [
@@ -91,7 +91,7 @@
   },
   "components": [
     {
-      "bom-ref": "pkg:github/actions/cache@v6.1.0?package-id=2b86488ede4e6adc",
+      "bom-ref": "pkg:github/actions/cache@v6.1.0?package-id=b6a86e2b9257fa70",
       "type": "library",
       "name": "actions/cache",
       "version": "v6.1.0",
@@ -109,6 +109,10 @@
         {
           "name": "syft:package:metadataType",
           "value": "github-actions-use-statement"
+        },
+        {
+          "name": "syft:location:0:path",
+          "value": "/.github/workflows/cabi-release-matrix.yml"
         },
         {
           "name": "syft:location:0:path",
@@ -136,7 +140,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:github/actions/checkout@v7.0.1?package-id=aafce726990c08df",
+      "bom-ref": "pkg:github/actions/checkout@v7.0.1?package-id=5f693b8fec5224d0",
       "type": "library",
       "name": "actions/checkout",
       "version": "v7.0.1",
@@ -154,6 +158,10 @@
         {
           "name": "syft:package:metadataType",
           "value": "github-actions-use-statement"
+        },
+        {
+          "name": "syft:location:0:path",
+          "value": "/.github/workflows/cabi-release-matrix.yml"
         },
         {
           "name": "syft:location:0:path",
@@ -185,7 +193,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:github/actions/setup-go@v7.1.0?package-id=b1e739c61469012e",
+      "bom-ref": "pkg:github/actions/setup-go@v7.1.0?package-id=27d204709c5c49ad",
       "type": "library",
       "name": "actions/setup-go",
       "version": "v7.1.0",
@@ -226,6 +234,10 @@
         },
         {
           "name": "syft:location:0:path",
+          "value": "/.github/workflows/cabi-release-matrix.yml"
+        },
+        {
+          "name": "syft:location:0:path",
           "value": "/.github/workflows/ssdlc-slsa-release-gate.yml"
         },
         {
@@ -254,7 +266,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:github/actions/upload-artifact@v7.0.2?package-id=4748fdfaf1fc2024",
+      "bom-ref": "pkg:github/actions/upload-artifact@v7.0.2?package-id=cd87a02b13c90c92",
       "type": "library",
       "name": "actions/upload-artifact",
       "version": "v7.0.2",
@@ -292,6 +304,10 @@
         {
           "name": "syft:cpe23",
           "value": "cpe:2.3:a:actions\\/upload:actions\\/upload_artifact:v7.0.2:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:location:0:path",
+          "value": "/.github/workflows/cabi-release-matrix.yml"
         },
         {
           "name": "syft:location:0:path",
@@ -2194,11 +2210,11 @@
       ]
     },
     {
-      "bom-ref": "f70d1e21fd4c77f7",
+      "bom-ref": "6369723acceeda66",
       "type": "library",
       "name": "ckodex-gate",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:ckodex-gate_project:ckodex-gate:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:ckodex-gate_project:ckodex-gate:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -2218,31 +2234,31 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckodex-gate_project:ckodex_gate:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckodex-gate_project:ckodex_gate:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckodex-gate:ckodex-gate:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckodex-gate:ckodex-gate:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckodex-gate:ckodex_gate:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckodex-gate:ckodex_gate:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckodex_gate:ckodex-gate:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckodex_gate:ckodex-gate:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckodex_gate:ckodex_gate:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckodex_gate:ckodex_gate:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckodex:ckodex-gate:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckodex:ckodex-gate:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckodex:ckodex_gate:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckodex:ckodex_gate:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
@@ -2269,11 +2285,11 @@
           "value": "/services/dagger-lb-rs/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/ckodex-gate@1.0.1-rc.3",
+      "purl": "pkg:cargo/ckodex-gate@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component ckodex-gate v1.0.1-rc.3",
+      "description": "Software component ckodex-gate v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -2282,7 +2298,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "3a8d0a1c265b3449be4f003737108c5a05b77d7f0e292b737628e7e26dc9fc6a23e02c8b0e56820bbb443fe8085f1213"
+          "content": "84d520b8b031e259e7f3e88be86121bbfbdcc0b67a55eb207f330af6e2603c5745d1995e7cef00821bb634884ffbe65f"
         }
       ],
       "externalReferences": [
@@ -2293,11 +2309,11 @@
       ]
     },
     {
-      "bom-ref": "462535e04f1e82dd",
+      "bom-ref": "20854f787dcbc04a",
       "type": "library",
       "name": "ckx-agent-sandbox",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:ckx-agent-sandbox_project:ckx-agent-sandbox:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:ckx-agent-sandbox_project:ckx-agent-sandbox:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -2317,47 +2333,47 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-agent-sandbox_project:ckx_agent_sandbox:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-agent-sandbox_project:ckx_agent_sandbox:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-agent-sandbox:ckx-agent-sandbox:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-agent-sandbox:ckx-agent-sandbox:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-agent-sandbox:ckx_agent_sandbox:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-agent-sandbox:ckx_agent_sandbox:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_agent_sandbox:ckx-agent-sandbox:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_agent_sandbox:ckx-agent-sandbox:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_agent_sandbox:ckx_agent_sandbox:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_agent_sandbox:ckx_agent_sandbox:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-agent:ckx-agent-sandbox:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-agent:ckx-agent-sandbox:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-agent:ckx_agent_sandbox:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-agent:ckx_agent_sandbox:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_agent:ckx-agent-sandbox:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_agent:ckx-agent-sandbox:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_agent:ckx_agent_sandbox:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_agent:ckx_agent_sandbox:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx-agent-sandbox:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx-agent-sandbox:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx_agent_sandbox:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx_agent_sandbox:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
@@ -2368,11 +2384,11 @@
           "value": "/services/ckx-dagger/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/ckx-agent-sandbox@1.0.1-rc.3",
+      "purl": "pkg:cargo/ckx-agent-sandbox@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component ckx-agent-sandbox v1.0.1-rc.3",
+      "description": "Software component ckx-agent-sandbox v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -2381,7 +2397,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "c0369613be51766b723d88abe5bb53578e5958bd5abda941bc4c770736c1b458fa19069b556c4e3405503bf62f75eb61"
+          "content": "580f5286feece003e931568a801747d6dffdafa548fb7e6c5cb6c8fa51bf30daaeea32e7122fb2adfa340cfd95713f15"
         }
       ],
       "externalReferences": [
@@ -2392,11 +2408,11 @@
       ]
     },
     {
-      "bom-ref": "7c8ff4931d144d43",
+      "bom-ref": "cdd014416ce4b57f",
       "type": "library",
       "name": "ckx-cas-proxy",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:ckx-cas-proxy_project:ckx-cas-proxy:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:ckx-cas-proxy_project:ckx-cas-proxy:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -2416,58 +2432,58 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-cas-proxy_project:ckx_cas_proxy:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-cas-proxy_project:ckx_cas_proxy:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-cas-proxy:ckx-cas-proxy:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-cas-proxy:ckx-cas-proxy:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-cas-proxy:ckx_cas_proxy:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-cas-proxy:ckx_cas_proxy:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_cas_proxy:ckx-cas-proxy:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_cas_proxy:ckx-cas-proxy:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_cas_proxy:ckx_cas_proxy:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_cas_proxy:ckx_cas_proxy:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-cas:ckx-cas-proxy:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-cas:ckx-cas-proxy:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-cas:ckx_cas_proxy:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-cas:ckx_cas_proxy:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_cas:ckx-cas-proxy:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_cas:ckx-cas-proxy:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_cas:ckx_cas_proxy:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_cas:ckx_cas_proxy:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx-cas-proxy:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx-cas-proxy:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx_cas_proxy:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx_cas_proxy:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
           "value": "/services/ckx-cas-proxy/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/ckx-cas-proxy@1.0.1-rc.3",
+      "purl": "pkg:cargo/ckx-cas-proxy@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component ckx-cas-proxy v1.0.1-rc.3",
+      "description": "Software component ckx-cas-proxy v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -2476,7 +2492,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "6dea6376a332d552bb3f29d875279315c6c6aec58b631c839e73a12c315e175d4b032fefc7ef5a4adca8909f959c1da4"
+          "content": "f94dfe58e6d4c067b74894198b381ad6920f790ec94b519e4790743241b541e27aced3f8ff29452d85c8e783580b6342"
         }
       ],
       "externalReferences": [
@@ -2487,11 +2503,11 @@
       ]
     },
     {
-      "bom-ref": "045d39f38fcc7c61",
+      "bom-ref": "b1d6ceff09d8476b",
       "type": "library",
       "name": "ckx-dagger",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:ckx-dagger_project:ckx-dagger:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:ckx-dagger_project:ckx-dagger:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -2511,42 +2527,42 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-dagger_project:ckx_dagger:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-dagger_project:ckx_dagger:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-dagger:ckx-dagger:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-dagger:ckx-dagger:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-dagger:ckx_dagger:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-dagger:ckx_dagger:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_dagger:ckx-dagger:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_dagger:ckx-dagger:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_dagger:ckx_dagger:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_dagger:ckx_dagger:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx-dagger:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx-dagger:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx_dagger:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx_dagger:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
           "value": "/services/ckx-dagger/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/ckx-dagger@1.0.1-rc.3",
+      "purl": "pkg:cargo/ckx-dagger@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component ckx-dagger v1.0.1-rc.3",
+      "description": "Software component ckx-dagger v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -2555,7 +2571,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "33b317f55a611e5b7ae0ec82e6088c98537975a57beb35dce9e31cb22da82463087823611567c92916fbbecebc51e333"
+          "content": "f3bc4e431e2cf86aa444b408f6ab381bd091becb764e9af4f8f803a99cf1ab937f149ec4b81476ba57eb896572752d1c"
         }
       ],
       "externalReferences": [
@@ -2566,11 +2582,11 @@
       ]
     },
     {
-      "bom-ref": "a2d220e6d0ef25d3",
+      "bom-ref": "09398e2c6997092d",
       "type": "library",
       "name": "ckx-oci-contract",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:ckx-oci-contract_project:ckx-oci-contract:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:ckx-oci-contract_project:ckx-oci-contract:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -2590,58 +2606,58 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-oci-contract_project:ckx_oci_contract:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-oci-contract_project:ckx_oci_contract:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-oci-contract:ckx-oci-contract:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-oci-contract:ckx-oci-contract:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-oci-contract:ckx_oci_contract:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-oci-contract:ckx_oci_contract:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_oci_contract:ckx-oci-contract:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_oci_contract:ckx-oci-contract:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_oci_contract:ckx_oci_contract:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_oci_contract:ckx_oci_contract:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-oci:ckx-oci-contract:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-oci:ckx-oci-contract:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-oci:ckx_oci_contract:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-oci:ckx_oci_contract:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_oci:ckx-oci-contract:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_oci:ckx-oci-contract:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_oci:ckx_oci_contract:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_oci:ckx_oci_contract:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx-oci-contract:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx-oci-contract:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx_oci_contract:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx_oci_contract:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
           "value": "/runtime/rust/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/ckx-oci-contract@1.0.1-rc.3",
+      "purl": "pkg:cargo/ckx-oci-contract@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component ckx-oci-contract v1.0.1-rc.3",
+      "description": "Software component ckx-oci-contract v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -2650,7 +2666,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "ed8fabdd120cc9d4f33043e0b7505c48f4497565354c918d71d4542621149daa6c9113b5ce2bea5cdaba363a6cf69078"
+          "content": "796af1e841737b822b4c60bb368c655fd0aa2f8a31b35906465816e78c172a0d853bc2d225a904a8e476b75497713df7"
         }
       ],
       "externalReferences": [
@@ -2661,11 +2677,11 @@
       ]
     },
     {
-      "bom-ref": "3b255f16918cef11",
+      "bom-ref": "da20aad089e6d5a6",
       "type": "library",
       "name": "ckx-release",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:ckx-release_project:ckx-release:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:ckx-release_project:ckx-release:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -2685,42 +2701,42 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-release_project:ckx_release:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-release_project:ckx_release:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-release:ckx-release:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-release:ckx-release:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-release:ckx_release:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-release:ckx_release:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_release:ckx-release:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_release:ckx-release:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_release:ckx_release:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_release:ckx_release:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx-release:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx-release:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx_release:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx_release:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
           "value": "/ci/ssdlc-pipeline/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/ckx-release@1.0.1-rc.3",
+      "purl": "pkg:cargo/ckx-release@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component ckx-release v1.0.1-rc.3",
+      "description": "Software component ckx-release v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -2729,7 +2745,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "e1553c45fcc871dec68fed1eff7fef3f0bac89da21f0115482bc63ed9501e636ab772de1ee8936f05f2f39a7a9d06d37"
+          "content": "7fd2aa199f7bb56f0af64f97847fd197bf250da30732576bf88f4c51b92bb40b4b24b060eee5936c8a5ef8ca7db86a76"
         }
       ],
       "externalReferences": [
@@ -2740,11 +2756,11 @@
       ]
     },
     {
-      "bom-ref": "470c8ebbd3de63cc",
+      "bom-ref": "9eda13e2c8a85d9c",
       "type": "library",
       "name": "ckx-verify",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:ckx-verify_project:ckx-verify:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:ckx-verify_project:ckx-verify:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -2764,42 +2780,42 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-verify_project:ckx_verify:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-verify_project:ckx_verify:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-verify:ckx-verify:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-verify:ckx-verify:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-verify:ckx_verify:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-verify:ckx_verify:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_verify:ckx-verify:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_verify:ckx-verify:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_verify:ckx_verify:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_verify:ckx_verify:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx-verify:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx-verify:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx_verify:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx_verify:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
           "value": "/ci/ckx-verify/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/ckx-verify@1.0.1-rc.3",
+      "purl": "pkg:cargo/ckx-verify@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component ckx-verify v1.0.1-rc.3",
+      "description": "Software component ckx-verify v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -2808,7 +2824,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "8578a593a44f47828d02de81937152bfc0e0b82758990aec5fbb45a2b54ab6aebf9d9c41abfaa820b0014f692d7bdd05"
+          "content": "6e91c1281d644476b06d73bca826d8f01da8ffdd06b82c3b405ba0cd6abd261a22ae8ead7bd71d2960b63254080ddf79"
         }
       ],
       "externalReferences": [
@@ -2819,11 +2835,11 @@
       ]
     },
     {
-      "bom-ref": "46e82fbf2e5e2245",
+      "bom-ref": "e947ddfe773e0206",
       "type": "library",
       "name": "ckx-zygote",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:ckx-zygote_project:ckx-zygote:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:ckx-zygote_project:ckx-zygote:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -2843,42 +2859,42 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-zygote_project:ckx_zygote:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-zygote_project:ckx_zygote:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-zygote:ckx-zygote:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-zygote:ckx-zygote:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx-zygote:ckx_zygote:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx-zygote:ckx_zygote:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_zygote:ckx-zygote:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_zygote:ckx-zygote:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx_zygote:ckx_zygote:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx_zygote:ckx_zygote:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx-zygote:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx-zygote:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:ckx:ckx_zygote:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:ckx:ckx_zygote:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
           "value": "/runtime/rust/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/ckx-zygote@1.0.1-rc.3",
+      "purl": "pkg:cargo/ckx-zygote@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component ckx-zygote v1.0.1-rc.3",
+      "description": "Software component ckx-zygote v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -2887,7 +2903,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "c4b235f43f3c20e66327325ff48e93b8fd15aab55f6a7d63760d38675ffaceab42c1a9bcd8884a5bf84d23c3ad73b89a"
+          "content": "9315f34c8c48e8822eee8fc930b2ec5843b6b9f388a87636cc2138b1481c3fc5b3a38719f5c15e2da7a35da334e2a44c"
         }
       ],
       "externalReferences": [
@@ -3938,11 +3954,11 @@
       ]
     },
     {
-      "bom-ref": "4a98008f48e7aef0",
+      "bom-ref": "528445ba3584a00a",
       "type": "library",
       "name": "dagger-browser-kernel",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:dagger-browser-kernel_project:dagger-browser-kernel:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:dagger-browser-kernel_project:dagger-browser-kernel:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -3962,58 +3978,58 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-browser-kernel_project:dagger_browser_kernel:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-browser-kernel_project:dagger_browser_kernel:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-browser-kernel:dagger-browser-kernel:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-browser-kernel:dagger-browser-kernel:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-browser-kernel:dagger_browser_kernel:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-browser-kernel:dagger_browser_kernel:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_browser_kernel:dagger-browser-kernel:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_browser_kernel:dagger-browser-kernel:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_browser_kernel:dagger_browser_kernel:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_browser_kernel:dagger_browser_kernel:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-browser:dagger-browser-kernel:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-browser:dagger-browser-kernel:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-browser:dagger_browser_kernel:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-browser:dagger_browser_kernel:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_browser:dagger-browser-kernel:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_browser:dagger-browser-kernel:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_browser:dagger_browser_kernel:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_browser:dagger_browser_kernel:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger:dagger-browser-kernel:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger:dagger-browser-kernel:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger:dagger_browser_kernel:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger:dagger_browser_kernel:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
           "value": "/sdks/wasm-browser/kernel/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/dagger-browser-kernel@1.0.1-rc.3",
+      "purl": "pkg:cargo/dagger-browser-kernel@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component dagger-browser-kernel v1.0.1-rc.3",
+      "description": "Software component dagger-browser-kernel v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -4022,7 +4038,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "36f3c1cbde466e9b4cc7d5b68087b9bce57ae4aee5c2d032c224752c5cb0354fc8667a21c964098f80e7bfface93427b"
+          "content": "6a89f64d0908897cd37e7c7dbe0a01224bf18839dca3be65091b373d89695f422ec821d7e883e0372b4398c58e423a17"
         }
       ],
       "externalReferences": [
@@ -4033,11 +4049,11 @@
       ]
     },
     {
-      "bom-ref": "a2ea72ea7677c7a6",
+      "bom-ref": "dc84e56eeec28019",
       "type": "library",
       "name": "dagger-cabi-gen",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:dagger-cabi-gen_project:dagger-cabi-gen:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:dagger-cabi-gen_project:dagger-cabi-gen:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -4057,58 +4073,58 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-cabi-gen_project:dagger_cabi_gen:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-cabi-gen_project:dagger_cabi_gen:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-cabi-gen:dagger-cabi-gen:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-cabi-gen:dagger-cabi-gen:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-cabi-gen:dagger_cabi_gen:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-cabi-gen:dagger_cabi_gen:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_cabi_gen:dagger-cabi-gen:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_cabi_gen:dagger-cabi-gen:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_cabi_gen:dagger_cabi_gen:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_cabi_gen:dagger_cabi_gen:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-cabi:dagger-cabi-gen:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-cabi:dagger-cabi-gen:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-cabi:dagger_cabi_gen:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-cabi:dagger_cabi_gen:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_cabi:dagger-cabi-gen:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_cabi:dagger-cabi-gen:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_cabi:dagger_cabi_gen:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_cabi:dagger_cabi_gen:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger:dagger-cabi-gen:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger:dagger-cabi-gen:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger:dagger_cabi_gen:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger:dagger_cabi_gen:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
           "value": "/client-core/codegen/dagger-cabi-gen/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/dagger-cabi-gen@1.0.1-rc.3",
+      "purl": "pkg:cargo/dagger-cabi-gen@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component dagger-cabi-gen v1.0.1-rc.3",
+      "description": "Software component dagger-cabi-gen v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -4117,7 +4133,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "85f46260f29fa9586bf9da0162a50d5e52c9f5ead93e0d2bd58e01c71a4d5f030247a27a0f281ceb2b6a513ee8523969"
+          "content": "84a1175fe74e0ee85e40193b64fdd70a71bdcda34dee173579024350fa69401f39b491d1769feac04b04a8e9d2aca580"
         }
       ],
       "externalReferences": [
@@ -4128,11 +4144,11 @@
       ]
     },
     {
-      "bom-ref": "5d6ab3057d78eabc",
+      "bom-ref": "551550b47823d3e0",
       "type": "library",
       "name": "dagger-client",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:dagger-client_project:dagger-client:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:dagger-client_project:dagger-client:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -4152,31 +4168,31 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-client_project:dagger_client:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-client_project:dagger_client:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-client:dagger-client:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-client:dagger-client:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-client:dagger_client:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-client:dagger_client:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_client:dagger-client:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_client:dagger-client:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_client:dagger_client:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_client:dagger_client:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger:dagger-client:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger:dagger-client:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger:dagger_client:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger:dagger_client:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
@@ -4187,11 +4203,11 @@
           "value": "/sdks/rust/dagger-client/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/dagger-client@1.0.1-rc.3",
+      "purl": "pkg:cargo/dagger-client@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component dagger-client v1.0.1-rc.3",
+      "description": "Software component dagger-client v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -4200,7 +4216,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "04494c960ebb7820d5cd41261aa8d4814bfbb0102c43cd3138b91adca1d6920e82f76efbb3c212de3bb7e2fd6ee2c0bb"
+          "content": "af0f556ddd373e1af8259ff3475838aad7d4ca1ae9f1cfba67b9eb31e83c2b4cf1f29804745172061a1aa265e5fad3f8"
         }
       ],
       "externalReferences": [
@@ -4211,11 +4227,11 @@
       ]
     },
     {
-      "bom-ref": "52f3d908dee4ec3f",
+      "bom-ref": "69f3262869c00b26",
       "type": "library",
       "name": "dagger-lb-rs",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:dagger-lb-rs_project:dagger-lb-rs:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:dagger-lb-rs_project:dagger-lb-rs:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -4235,58 +4251,58 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-lb-rs_project:dagger_lb_rs:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-lb-rs_project:dagger_lb_rs:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-lb-rs:dagger-lb-rs:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-lb-rs:dagger-lb-rs:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-lb-rs:dagger_lb_rs:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-lb-rs:dagger_lb_rs:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_lb_rs:dagger-lb-rs:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_lb_rs:dagger-lb-rs:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_lb_rs:dagger_lb_rs:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_lb_rs:dagger_lb_rs:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-lb:dagger-lb-rs:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-lb:dagger-lb-rs:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger-lb:dagger_lb_rs:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger-lb:dagger_lb_rs:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_lb:dagger-lb-rs:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_lb:dagger-lb-rs:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger_lb:dagger_lb_rs:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger_lb:dagger_lb_rs:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger:dagger-lb-rs:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger:dagger-lb-rs:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:dagger:dagger_lb_rs:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:dagger:dagger_lb_rs:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
           "value": "/services/dagger-lb-rs/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/dagger-lb-rs@1.0.1-rc.3",
+      "purl": "pkg:cargo/dagger-lb-rs@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component dagger-lb-rs v1.0.1-rc.3",
+      "description": "Software component dagger-lb-rs v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -4295,7 +4311,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "9866396a08aef993cfa62cb38b3879fc4c05a139827d908bc89c0b3ec310f62adc96ae2a72b09876b91ac12f31fb52b8"
+          "content": "6811d25104037e5cc3b1cbbb4b29114aa68d969fab681ff224a31aa233037dbda7ce6fd6176b5b265930b560129a052b"
         }
       ],
       "externalReferences": [
@@ -7286,11 +7302,11 @@
       ]
     },
     {
-      "bom-ref": "242c0c589d4b3faa",
+      "bom-ref": "2c68f875a3da457f",
       "type": "library",
       "name": "libdagger-adapters",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:libdagger-adapters_project:libdagger-adapters:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:libdagger-adapters_project:libdagger-adapters:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -7310,31 +7326,31 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger-adapters_project:libdagger_adapters:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger-adapters_project:libdagger_adapters:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger-adapters:libdagger-adapters:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger-adapters:libdagger-adapters:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger-adapters:libdagger_adapters:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger-adapters:libdagger_adapters:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger_adapters:libdagger-adapters:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger_adapters:libdagger-adapters:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger_adapters:libdagger_adapters:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger_adapters:libdagger_adapters:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger:libdagger-adapters:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger:libdagger-adapters:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger:libdagger_adapters:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger:libdagger_adapters:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
@@ -7373,11 +7389,11 @@
           "value": "/services/dagger-lb-rs/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/libdagger-adapters@1.0.1-rc.3",
+      "purl": "pkg:cargo/libdagger-adapters@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component libdagger-adapters v1.0.1-rc.3",
+      "description": "Software component libdagger-adapters v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -7386,7 +7402,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "b7fc9423841ae7a26c524ce85c0c008db8d6badd731004d4d3cf03875fcdee213dcb1483a31fb7e2bc096899bf7a29c3"
+          "content": "e9cad8332eb3dd6a45b326419cbb5dec72e3cd1bceaac01ab03c9125571b5b1921647c1f97e43b370a10def6fc762bef"
         }
       ],
       "externalReferences": [
@@ -7397,11 +7413,11 @@
       ]
     },
     {
-      "bom-ref": "55c6e0f523a95765",
+      "bom-ref": "7fd3b8c287ed66f0",
       "type": "library",
       "name": "libdagger-domain",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:libdagger-domain_project:libdagger-domain:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:libdagger-domain_project:libdagger-domain:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -7421,31 +7437,31 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger-domain_project:libdagger_domain:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger-domain_project:libdagger_domain:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger-domain:libdagger-domain:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger-domain:libdagger-domain:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger-domain:libdagger_domain:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger-domain:libdagger_domain:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger_domain:libdagger-domain:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger_domain:libdagger-domain:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger_domain:libdagger_domain:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger_domain:libdagger_domain:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger:libdagger-domain:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger:libdagger-domain:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger:libdagger_domain:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger:libdagger_domain:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
@@ -7488,11 +7504,11 @@
           "value": "/services/dagger-lb-rs/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/libdagger-domain@1.0.1-rc.3",
+      "purl": "pkg:cargo/libdagger-domain@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component libdagger-domain v1.0.1-rc.3",
+      "description": "Software component libdagger-domain v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -7501,7 +7517,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "b2ba2b90f3c77fee1dc2006529fb9a07ae8e7dfc45e18f9bf1150b62071001f6c7d11d310c6acbe0c0ebbfcb47b3f951"
+          "content": "927e71dc161cfbed20239342e98c8d29bf1e222599c20476a3282478a494fabf2da9f312fc8e41d1d93cd0454bb2d1cc"
         }
       ],
       "externalReferences": [
@@ -7512,11 +7528,11 @@
       ]
     },
     {
-      "bom-ref": "4e3beea5e4c42176",
+      "bom-ref": "6b8f8e3bd9561e3e",
       "type": "library",
       "name": "libdagger-ffi",
-      "version": "1.0.1-rc.3",
-      "cpe": "cpe:2.3:a:libdagger-ffi_project:libdagger-ffi:1.0.1-rc.3:*:*:*:*:rust:*:*",
+      "version": "1.0.1-rc.4",
+      "cpe": "cpe:2.3:a:libdagger-ffi_project:libdagger-ffi:1.0.1-rc.4:*:*:*:*:rust:*:*",
       "properties": [
         {
           "name": "syft:package:foundBy",
@@ -7536,31 +7552,31 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger-ffi_project:libdagger_ffi:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger-ffi_project:libdagger_ffi:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger-ffi:libdagger-ffi:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger-ffi:libdagger-ffi:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger-ffi:libdagger_ffi:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger-ffi:libdagger_ffi:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger_ffi:libdagger-ffi:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger_ffi:libdagger-ffi:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger_ffi:libdagger_ffi:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger_ffi:libdagger_ffi:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger:libdagger-ffi:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger:libdagger-ffi:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:libdagger:libdagger_ffi:1.0.1-rc.3:*:*:*:*:rust:*:*"
+          "value": "cpe:2.3:a:libdagger:libdagger_ffi:1.0.1-rc.4:*:*:*:*:rust:*:*"
         },
         {
           "name": "syft:location:0:path",
@@ -7575,11 +7591,11 @@
           "value": "/sdks/rust/dagger-client/Cargo.lock"
         }
       ],
-      "purl": "pkg:cargo/libdagger-ffi@1.0.1-rc.3",
+      "purl": "pkg:cargo/libdagger-ffi@1.0.1-rc.4",
       "supplier": {
         "name": "dagger-stack Authors"
       },
-      "description": "Software component libdagger-ffi v1.0.1-rc.3",
+      "description": "Software component libdagger-ffi v1.0.1-rc.4",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -7588,7 +7604,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "b3fafc3508ebabd3f96efd6251f4220fff1763bf39e51999f0db0dd986bc15e0e979dce66d6c507840c031cf9ee50cd4"
+          "content": "71a7f1cf40af1039b966825237485e8e9a8d3fc7d8d1ad0a72279f7e17c0fafd536eab68e5fcc7be9453a586596487e6"
         }
       ],
       "externalReferences": [
@@ -16798,21 +16814,29 @@
   ],
   "dependencies": [
     {
-      "ref": "045d39f38fcc7c61",
+      "ref": "09398e2c6997092d",
       "dependsOn": [
-        "242c0c589d4b3faa",
-        "462535e04f1e82dd",
-        "55c6e0f523a95765",
-        "f70d1e21fd4c77f7",
-        "pkg:cargo/hex@0.4.3?package-id=aed8ba5c5f5942e7",
+        "pkg:cargo/oci-spec@0.10.0?package-id=b3d0d9c736320759",
+        "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f"
+      ]
+    },
+    {
+      "ref": "20854f787dcbc04a",
+      "dependsOn": [
+        "2c68f875a3da457f",
+        "6369723acceeda66",
+        "7fd3b8c287ed66f0",
+        "pkg:cargo/rcgen@0.14.12?package-id=5f85a8bf8549069d",
+        "pkg:cargo/rustls-pki-types@1.16.0?package-id=33bcdba70f28758c",
+        "pkg:cargo/rustls@0.23.49?package-id=54d9b056d1c2c2c3",
         "pkg:cargo/serde@1.0.230?package-id=ced060a34083a3ef",
         "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f"
       ]
     },
     {
-      "ref": "242c0c589d4b3faa",
+      "ref": "2c68f875a3da457f",
       "dependsOn": [
-        "55c6e0f523a95765",
+        "7fd3b8c287ed66f0",
         "pkg:cargo/aws-lc-rs@1.20.0?package-id=d81d8351906bc6ac",
         "pkg:cargo/hex@0.4.3?package-id=aed8ba5c5f5942e7",
         "pkg:cargo/ml-dsa@0.1.3?package-id=b101d074ab8a2952",
@@ -16826,55 +16850,9 @@
       ]
     },
     {
-      "ref": "3b255f16918cef11",
+      "ref": "528445ba3584a00a",
       "dependsOn": [
-        "242c0c589d4b3faa",
-        "55c6e0f523a95765",
-        "5d6ab3057d78eabc",
-        "f70d1e21fd4c77f7",
-        "pkg:cargo/aws-lc-rs@1.20.0?package-id=d81d8351906bc6ac",
-        "pkg:cargo/hex@0.4.3?package-id=aed8ba5c5f5942e7",
-        "pkg:cargo/serde@1.0.230?package-id=ced060a34083a3ef",
-        "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f",
-        "pkg:cargo/zeroize@1.9.2?package-id=1bf89ccd32040492"
-      ]
-    },
-    {
-      "ref": "462535e04f1e82dd",
-      "dependsOn": [
-        "242c0c589d4b3faa",
-        "55c6e0f523a95765",
-        "f70d1e21fd4c77f7",
-        "pkg:cargo/rcgen@0.14.12?package-id=5f85a8bf8549069d",
-        "pkg:cargo/rustls-pki-types@1.16.0?package-id=33bcdba70f28758c",
-        "pkg:cargo/rustls@0.23.49?package-id=54d9b056d1c2c2c3",
-        "pkg:cargo/serde@1.0.230?package-id=ced060a34083a3ef",
-        "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f"
-      ]
-    },
-    {
-      "ref": "46e82fbf2e5e2245",
-      "dependsOn": [
-        "a2d220e6d0ef25d3",
-        "pkg:cargo/oci-spec@0.10.0?package-id=b3d0d9c736320759",
-        "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f"
-      ]
-    },
-    {
-      "ref": "470c8ebbd3de63cc",
-      "dependsOn": [
-        "242c0c589d4b3faa",
-        "55c6e0f523a95765",
-        "pkg:cargo/aws-lc-rs@1.20.0?package-id=d81d8351906bc6ac",
-        "pkg:cargo/hex@0.4.3?package-id=aed8ba5c5f5942e7",
-        "pkg:cargo/regex@1.13.2?package-id=301d43eaefec276a",
-        "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f"
-      ]
-    },
-    {
-      "ref": "4a98008f48e7aef0",
-      "dependsOn": [
-        "55c6e0f523a95765",
+        "7fd3b8c287ed66f0",
         "pkg:cargo/hex@0.4.3?package-id=aed8ba5c5f5942e7",
         "pkg:cargo/ml-dsa@0.1.3?package-id=b101d074ab8a2952",
         "pkg:cargo/regorus@0.15.0?package-id=011b70882a06e6d5",
@@ -16883,10 +16861,44 @@
       ]
     },
     {
-      "ref": "4e3beea5e4c42176",
+      "ref": "551550b47823d3e0",
       "dependsOn": [
-        "242c0c589d4b3faa",
-        "55c6e0f523a95765",
+        "2c68f875a3da457f",
+        "6b8f8e3bd9561e3e",
+        "7fd3b8c287ed66f0"
+      ]
+    },
+    {
+      "ref": "6369723acceeda66",
+      "dependsOn": [
+        "2c68f875a3da457f",
+        "7fd3b8c287ed66f0",
+        "pkg:cargo/hex@0.4.3?package-id=aed8ba5c5f5942e7",
+        "pkg:cargo/rcgen@0.14.12?package-id=5f85a8bf8549069d",
+        "pkg:cargo/regorus@0.15.0?package-id=011b70882a06e6d5",
+        "pkg:cargo/serde@1.0.230?package-id=ced060a34083a3ef",
+        "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f"
+      ]
+    },
+    {
+      "ref": "69f3262869c00b26",
+      "dependsOn": [
+        "2c68f875a3da457f",
+        "6369723acceeda66",
+        "7fd3b8c287ed66f0",
+        "pkg:cargo/hex@0.4.3?package-id=aed8ba5c5f5942e7",
+        "pkg:cargo/rcgen@0.14.12?package-id=5f85a8bf8549069d",
+        "pkg:cargo/rustls-pki-types@1.16.0?package-id=33bcdba70f28758c",
+        "pkg:cargo/rustls@0.23.49?package-id=54d9b056d1c2c2c3",
+        "pkg:cargo/serde@1.0.230?package-id=ced060a34083a3ef",
+        "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f"
+      ]
+    },
+    {
+      "ref": "6b8f8e3bd9561e3e",
+      "dependsOn": [
+        "2c68f875a3da457f",
+        "7fd3b8c287ed66f0",
         "pkg:cargo/hex@0.4.3?package-id=aed8ba5c5f5942e7",
         "pkg:cargo/rcgen@0.14.12?package-id=5f85a8bf8549069d",
         "pkg:cargo/rustls-pki-types@1.16.0?package-id=33bcdba70f28758c",
@@ -16896,74 +16908,78 @@
       ]
     },
     {
-      "ref": "52f3d908dee4ec3f",
+      "ref": "9eda13e2c8a85d9c",
       "dependsOn": [
-        "242c0c589d4b3faa",
-        "55c6e0f523a95765",
-        "f70d1e21fd4c77f7",
+        "2c68f875a3da457f",
+        "7fd3b8c287ed66f0",
+        "pkg:cargo/aws-lc-rs@1.20.0?package-id=d81d8351906bc6ac",
         "pkg:cargo/hex@0.4.3?package-id=aed8ba5c5f5942e7",
-        "pkg:cargo/rcgen@0.14.12?package-id=5f85a8bf8549069d",
-        "pkg:cargo/rustls-pki-types@1.16.0?package-id=33bcdba70f28758c",
-        "pkg:cargo/rustls@0.23.49?package-id=54d9b056d1c2c2c3",
+        "pkg:cargo/regex@1.13.2?package-id=301d43eaefec276a",
+        "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f"
+      ]
+    },
+    {
+      "ref": "b1d6ceff09d8476b",
+      "dependsOn": [
+        "20854f787dcbc04a",
+        "2c68f875a3da457f",
+        "6369723acceeda66",
+        "7fd3b8c287ed66f0",
+        "pkg:cargo/hex@0.4.3?package-id=aed8ba5c5f5942e7",
         "pkg:cargo/serde@1.0.230?package-id=ced060a34083a3ef",
         "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f"
       ]
     },
     {
-      "ref": "5d6ab3057d78eabc",
+      "ref": "c9205aef4a18fe1e",
       "dependsOn": [
-        "242c0c589d4b3faa",
-        "4e3beea5e4c42176",
-        "55c6e0f523a95765"
-      ]
-    },
-    {
-      "ref": "7c8ff4931d144d43",
-      "dependsOn": [
-        "242c0c589d4b3faa",
-        "55c6e0f523a95765",
-        "f70d1e21fd4c77f7",
-        "pkg:cargo/rcgen@0.14.12?package-id=5f85a8bf8549069d",
-        "pkg:cargo/rustls-pki-types@1.16.0?package-id=33bcdba70f28758c",
-        "pkg:cargo/rustls@0.23.49?package-id=54d9b056d1c2c2c3",
-        "pkg:cargo/serde@1.0.230?package-id=ced060a34083a3ef",
-        "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f"
-      ]
-    },
-    {
-      "ref": "8a69930630df3cfb",
-      "dependsOn": [
-        "045d39f38fcc7c61",
-        "3b255f16918cef11",
-        "46e82fbf2e5e2245",
-        "470c8ebbd3de63cc",
-        "4a98008f48e7aef0",
-        "52f3d908dee4ec3f",
-        "7c8ff4931d144d43",
-        "a2ea72ea7677c7a6",
-        "pkg:github/actions/cache@v6.1.0?package-id=2b86488ede4e6adc",
-        "pkg:github/actions/checkout@v7.0.1?package-id=aafce726990c08df",
-        "pkg:github/actions/setup-go@v7.1.0?package-id=b1e739c61469012e",
-        "pkg:github/actions/upload-artifact@v7.0.2?package-id=4748fdfaf1fc2024",
+        "528445ba3584a00a",
+        "69f3262869c00b26",
+        "9eda13e2c8a85d9c",
+        "b1d6ceff09d8476b",
+        "cdd014416ce4b57f",
+        "da20aad089e6d5a6",
+        "dc84e56eeec28019",
+        "e947ddfe773e0206",
+        "pkg:github/actions/cache@v6.1.0?package-id=b6a86e2b9257fa70",
+        "pkg:github/actions/checkout@v7.0.1?package-id=5f693b8fec5224d0",
+        "pkg:github/actions/setup-go@v7.1.0?package-id=27d204709c5c49ad",
+        "pkg:github/actions/upload-artifact@v7.0.2?package-id=cd87a02b13c90c92",
         "pkg:golang/github.com/ebitengine/purego@v0.11.2?package-id=185695a86306de1c"
       ]
     },
     {
-      "ref": "a2d220e6d0ef25d3",
+      "ref": "cdd014416ce4b57f",
       "dependsOn": [
-        "pkg:cargo/oci-spec@0.10.0?package-id=b3d0d9c736320759",
+        "2c68f875a3da457f",
+        "6369723acceeda66",
+        "7fd3b8c287ed66f0",
+        "pkg:cargo/rcgen@0.14.12?package-id=5f85a8bf8549069d",
+        "pkg:cargo/rustls-pki-types@1.16.0?package-id=33bcdba70f28758c",
+        "pkg:cargo/rustls@0.23.49?package-id=54d9b056d1c2c2c3",
+        "pkg:cargo/serde@1.0.230?package-id=ced060a34083a3ef",
         "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f"
       ]
     },
     {
-      "ref": "f70d1e21fd4c77f7",
+      "ref": "da20aad089e6d5a6",
       "dependsOn": [
-        "242c0c589d4b3faa",
-        "55c6e0f523a95765",
+        "2c68f875a3da457f",
+        "551550b47823d3e0",
+        "6369723acceeda66",
+        "7fd3b8c287ed66f0",
+        "pkg:cargo/aws-lc-rs@1.20.0?package-id=d81d8351906bc6ac",
         "pkg:cargo/hex@0.4.3?package-id=aed8ba5c5f5942e7",
-        "pkg:cargo/rcgen@0.14.12?package-id=5f85a8bf8549069d",
-        "pkg:cargo/regorus@0.15.0?package-id=011b70882a06e6d5",
         "pkg:cargo/serde@1.0.230?package-id=ced060a34083a3ef",
+        "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f",
+        "pkg:cargo/zeroize@1.9.2?package-id=1bf89ccd32040492"
+      ]
+    },
+    {
+      "ref": "e947ddfe773e0206",
+      "dependsOn": [
+        "09398e2c6997092d",
+        "pkg:cargo/oci-spec@0.10.0?package-id=b3d0d9c736320759",
         "pkg:cargo/serde_json@1.0.157?package-id=edf0609a9a037f5f"
       ]
     },
@@ -17738,7 +17754,7 @@
     {
       "aggregate": "complete",
       "assemblies": [
-        "8a69930630df3cfb"
+        "c9205aef4a18fe1e"
       ]
     }
   ],
@@ -17748,6 +17764,6 @@
     "excludes": [
       "signature"
     ],
-    "value": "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"
+    "value": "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"
   }
 }

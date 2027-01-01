@@ -1,9 +1,9 @@
 # Cyber Security Scrutiny & Red-Team Readiness Package
 
-> **Version Banner:** `1.0.1-rc.3 (Pre-GA)`. Offline, CI, and bare-metal Linux `v1.0.0` / `v1.0.1` verified release candidate aligned with Dagger `v1.0.1` (`POAM-2026-05` closed 2026-12-31; `POAM-2026-01..04` and `POAM-2026-06` remain open).
+> **Version Banner:** `1.0.1-rc.4 (Pre-GA)`. Offline, CI, and bare-metal Linux `v1.0.0` / `v1.0.1` verified release candidate aligned with Dagger `v1.0.1` (`POAM-2026-05` closed 2026-12-31; `POAM-2026-01..04` and `POAM-2026-06` remain open).
 
 **Platform:** `ckodex-dagger-platform` (`dagger-stack`)
-**Version:** `1.0.1-rc.3` (Pre-GA)
+**Version:** `1.0.1-rc.4` (Pre-GA)
 **Assurance Profile:** CNSA 2.0 Sovereign Strict / FedRAMP High / NIST SP 800-53 Rev. 5 / SLSA Level 3 (target; `SLSA_SOURCE_LEVEL_2_BOOTSTRAP` currently enforced)
 **ABI Version:** `LIBDAGGER_1.2` (`0x00010200`, 34 C11 exports)
 **Date:** 2026-12-31

@@ -61,7 +61,7 @@ artifacts/sdk-packages/
 | Field | Source |
 | :--- | :--- |
 | `schema` | `"ckodex.dagger.sdk-release-manifest.v1"` |
-| `release_version` | Exact contents of [RELEASE_VERSION](../../RELEASE_VERSION) (`1.0.1-rc.3`) |
+| `release_version` | Exact contents of [RELEASE_VERSION](../../RELEASE_VERSION) (`1.0.1-rc.4`) |
 | `git_commit` | `git rev-parse HEAD` |
 | `git_tree_clean` | Working-tree cleanliness boolean |
 | `source_date_epoch` | Deterministic archive epoch resolved from `SOURCE_DATE_EPOCH` env var, then `git log -1 --format=%ct`, then fallback `1735689600` (`resolve_source_date_epoch`) |
@@ -113,7 +113,7 @@ On a disconnected enclave workstation importing `artifacts/sdk-packages`:
 ckx-verify sdk-package --verify sdk-packages
 
 # 3. Verify unpacked ABI header matches LIBDAGGER_1.2 (0x00010200) and legal files are bundled
-tar -tzf sdk-packages/ckodex-dagger-sdk-rust-1.0.1-rc.3.tar.gz | grep -E 'dagger\.h|LICENSE|NOTICE'
+tar -tzf sdk-packages/ckodex-dagger-sdk-rust-1.0.1-rc.4.tar.gz | grep -E 'dagger\.h|LICENSE|NOTICE'
 
 # 4. Verify repository release signatures with the published SSH allowed_signers file
 ssh-keygen -Y verify -f keys/ckodex-release-allowed-signers -I ckodex-release@ckodex.io -n file -s <artifact>.sig < <artifact>

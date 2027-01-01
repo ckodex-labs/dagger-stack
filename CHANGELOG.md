@@ -3,6 +3,20 @@
 All notable changes to `ckodex-dagger-platform` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1-rc.4] - 2026-12-31
+
+Release candidate adding durably signed multi-platform C11 ABI bundles (`linux-x86_64`, `darwin-arm64`, `windows-x86_64`) and native 3-OS CI verification (PR #11).
+
+### Added
+
+- **Multi-platform C11 ABI packager (`ckx-verify cabi-bundle`).** Added `ci/ckx-verify/src/cabi_bundle.rs` (`#![forbid(unsafe_code)]`) for `linux-x86_64`, `darwin-arm64`, and `windows-x86_64`. Enforces ELF, Mach-O 64/fat, and PE/MZ binary magic checks, bundles `LICENSE`, `NOTICE`, `abi/dagger.h`, and `abi/libdagger.map`, signs `CABI_BUNDLE_MANIFEST-<platform>.json` with `ML-DSA-87`, and writes `SHA384SUMS`. Added `make cabi-bundle` and updated `docs/sdks/RELEASE-PACKAGING.md`.
+- **3-OS GitHub Actions matrix (`.github/workflows/cabi-release-matrix.yml`).** Builds, packages, verifies, uploads, and runs fresh-consumer tests outside the repository on `ubuntu-24.04` (versioned `libdagger.so.1` for Rust and Zig), `macos-15` (Rust and Zig `.dylib` plus Swift), and `windows-2022` (MSVC `libdagger_ffi.dll`, exact `34/34` `dagger_*` PE32+ exports, and `abi_windows_regressions.exe`).
+- **Test-only library path overrides.** Added `CKX_RUST_LIB`, `CKX_ZIG_LIB`, `--zig-lib`, and `--rust-only` strictly in Go, C#, Python, and Swift test harnesses without changing production SDK library code.
+
+### Fixed
+
+- **Windows MSVC `.def` export argument.** Updated `client-core/rust/libdagger-ffi/build.rs` to pass `/DEF:<path>` when `CARGO_CFG_TARGET_ENV == "msvc"` while preserving plain `.def` path handling for GNU/MinGW, exporting all 34 `dagger_*` symbols from `libdagger_ffi.dll` on both toolchains.
+
 ## [1.0.1-rc.3] - 2026-12-31
 
 Release candidate packaging full Dagger `v1.0.1` Rust SDK parity, full `v1.0.1` introspection capture, `spdx-2.3` retirement, and ruleset alignment (PR #9).
