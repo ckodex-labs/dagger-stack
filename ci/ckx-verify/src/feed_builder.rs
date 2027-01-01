@@ -411,6 +411,9 @@ fn default_nuspec(lower_ver: &str) -> String {
     <authors>CKODEX</authors>\n\
     <license type=\"expression\">Apache-2.0</license>\n\
     <description>CKODEX Dagger universal C11 ABI .NET client</description>\n\
+    <dependencies>\n\
+      <group targetFramework=\"net8.0\" />\n\
+    </dependencies>\n\
   </metadata>\n\
 </package>\n"
     )
@@ -584,13 +587,14 @@ fn split_inline_table_fields(inner: &str) -> Vec<String> {
     fields
 }
 
+const CRATES_IO_INDEX: &str = "https://github.com/rust-lang/crates.io-index";
+
 fn parse_dep_entry(
     dep_name: &str,
     rhs: &str,
     kind: &str,
     target: Option<&str>,
     version: &str,
-    registry_url: &str,
 ) -> Value {
     let rhs_t = rhs.trim();
     if rhs_t.starts_with('{') && rhs_t.ends_with('}') {
@@ -618,9 +622,9 @@ fn parse_dep_entry(
             req = format!("={version}");
         }
         let reg = if is_internal_path {
-            Value::String(registry_url.to_string())
-        } else {
             Value::Null
+        } else {
+            Value::String(CRATES_IO_INDEX.to_string())
         };
         return json!({
             "name": dep_name,
@@ -643,15 +647,11 @@ fn parse_dep_entry(
         "default_features": true,
         "target": target,
         "kind": kind,
-        "registry": Value::Null,
+        "registry": Value::String(CRATES_IO_INDEX.to_string()),
     })
 }
 
-fn parse_cargo_toml_metadata(
-    toml_src: &str,
-    crate_version: &str,
-    registry_url: &str,
-) -> (Vec<Value>, Map<String, Value>) {
+fn parse_cargo_toml_metadata(toml_src: &str, crate_version: &str) -> (Vec<Value>, Map<String, Value>) {
     let mut deps = Vec::new();
     let mut features = Map::new();
     let mut section = String::new();
@@ -670,14 +670,7 @@ fn parse_cargo_toml_metadata(
                 .collect();
             features.insert(key.to_string(), Value::Array(items));
         } else if let Some((kind, target)) = classify_dep_section(sec) {
-            deps.push(parse_dep_entry(
-                key,
-                val,
-                kind,
-                target,
-                crate_version,
-                registry_url,
-            ));
+            deps.push(parse_dep_entry(key, val, kind, target, crate_version));
         }
     };
 
@@ -832,7 +825,6 @@ fn build_cargo_feed(
     epoch: u64,
 ) -> Result<Vec<String>, String> {
     let trimmed_base = base_url.trim_end_matches('/');
-    let registry_url = format!("sparse+{trimmed_base}/cargo/");
     let cargo_root = out_dir.join("cargo");
     fs::create_dir_all(&cargo_root).map_err(|e| format!("mkdir cargo: {e}"))?;
 
@@ -856,7 +848,7 @@ fn build_cargo_feed(
             let orig_toml = fs::read_to_string(&cargo_toml_path)
                 .map_err(|e| format!("read '{}': {e}", cargo_toml_path.display()))?;
             let rewritten_toml = rewrite_crate_cargo_toml(&orig_toml, version);
-            let (deps, features) = parse_cargo_toml_metadata(&orig_toml, version, &registry_url);
+            let (deps, features) = parse_cargo_toml_metadata(&orig_toml, version);
 
             let stage_crate = stage_root.join(crate_name);
             fs::create_dir_all(&stage_crate).map_err(|e| format!("mkdir stage crate: {e}"))?;
@@ -1018,8 +1010,10 @@ fn build_npm_wasm_feed(
         });
         let meta_bytes =
             serde_json::to_vec_pretty(&meta).map_err(|e| format!("serialize npm metadata: {e}"))?;
-        fs::write(npm_dir.join("@ckodex%2Fdagger-wasm"), meta_bytes)
-            .map_err(|e| format!("write npm metadata: {e}"))?;
+        let scope_dir = npm_dir.join("@ckodex");
+        fs::create_dir_all(&scope_dir).map_err(|e| format!("mkdir npm/@ckodex: {e}"))?;
+        fs::write(scope_dir.join("dagger-wasm"), meta_bytes)
+            .map_err(|e| format!("write npm/@ckodex/dagger-wasm metadata: {e}"))?;
         Ok(tgz_name)
     })();
 
@@ -1466,13 +1460,33 @@ libdagger-adapters = { path = "../libdagger-adapters", default-features = false 
         }
         let dc_line = fs::read_to_string(out_dir.join("cargo/da/gg/dagger-client")).unwrap();
         let dc_entry: Value = serde_json::from_str(dc_line.trim()).unwrap();
-        assert!(dc_entry["deps"].as_array().unwrap().iter().all(|d| {
-            d["registry"].as_str() == Some("sparse+https://sdk.example.test/dagger/cargo/")
-        }));
+        assert!(
+            dc_entry["deps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d["registry"].is_null())
+        );
+
+        let ad_line = fs::read_to_string(out_dir.join("cargo/li/bd/libdagger-adapters")).unwrap();
+        let ad_entry: Value = serde_json::from_str(ad_line.trim()).unwrap();
+        let ad_deps = ad_entry["deps"].as_array().unwrap();
+        let domain_dep = ad_deps
+            .iter()
+            .find(|d| d["name"].as_str() == Some("libdagger-domain"))
+            .unwrap();
+        assert!(domain_dep["registry"].is_null());
+        for ext_name in ["aws-lc-rs", "hex"] {
+            let ext_dep = ad_deps
+                .iter()
+                .find(|d| d["name"].as_str() == Some(ext_name))
+                .unwrap();
+            assert_eq!(ext_dep["registry"].as_str(), Some(CRATES_IO_INDEX));
+        }
 
         // npm / WASM
         let npm_meta: Value =
-            serde_json::from_slice(&fs::read(out_dir.join("npm/@ckodex%2Fdagger-wasm")).unwrap())
+            serde_json::from_slice(&fs::read(out_dir.join("npm/@ckodex/dagger-wasm")).unwrap())
                 .unwrap();
         assert_eq!(
             npm_meta["versions"]["1.0.1-rc.5"]["dist"]["tarball"],

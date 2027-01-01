@@ -1508,20 +1508,20 @@ def _detect_platform_dir() -> str:
     return f"linux-{arch}"
 
 
-def _native_lib_filename(backend: str) -> str:
+def _native_lib_candidates(backend: str) -> tuple[str, ...]:
     normalized = backend.strip().lower()
     if normalized in ("rust", "rust-ffi"):
         if sys.platform == "darwin":
-            return "liblibdagger_ffi.dylib"
+            return ("liblibdagger_ffi.dylib",)
         if sys.platform == "win32":
-            return "libdagger_ffi.dll"
-        return "liblibdagger_ffi.so"
+            return ("libdagger_ffi.dll",)
+        return ("libdagger.so.1", "liblibdagger_ffi.so")
     if normalized in ("zig", "zig-cabi"):
         if sys.platform == "darwin":
-            return "libdagger_zig.dylib"
+            return ("libdagger_zig.dylib",)
         if sys.platform == "win32":
-            return "dagger_zig.dll"
-        return "libdagger_zig.so"
+            return ("dagger_zig.dll",)
+        return ("libdagger_zig.so", "libdagger.so.1")
     raise ValueError(f"unsupported backend {backend!r}: expected 'rust' or 'zig'")
 
 
@@ -1533,14 +1533,16 @@ def find_bundled_library(backend: str = "rust") -> Path:
     2. `DAGGER_LIB_PATH` environment variable
     3. `~/.local/lib/ckodex-dagger/<platform>/<lib>`
     """
-    lib_name = _native_lib_filename(backend)
+    lib_names = _native_lib_candidates(backend)
     plat_dir = _detect_platform_dir()
+    base_dir = Path(__file__).resolve().parent
 
-    candidates: list[Path] = [Path(__file__).resolve().parent / "_ckodex_native" / lib_name]
+    candidates: list[Path] = [base_dir / "_ckodex_native" / name for name in lib_names]
     env_override = os.environ.get("DAGGER_LIB_PATH", "").strip()
     if env_override:
         candidates.append(Path(env_override))
-    candidates.append(Path.home() / ".local" / "lib" / "ckodex-dagger" / plat_dir / lib_name)
+    home_plat_dir = Path.home() / ".local" / "lib" / "ckodex-dagger" / plat_dir
+    candidates.extend(home_plat_dir / name for name in lib_names)
 
     for candidate in candidates:
         if candidate.is_file():
@@ -1548,7 +1550,7 @@ def find_bundled_library(backend: str = "rust") -> Path:
 
     searched = ", ".join(str(p) for p in candidates)
     raise FileNotFoundError(
-        f"native libdagger library ({lib_name}) not found; searched: {searched}. "
+        f"native libdagger library ({', '.join(lib_names)}) not found; searched: {searched}. "
         f"Install a signed native bundle from {_FEED_URL} or set DAGGER_LIB_PATH."
     )
 

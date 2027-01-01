@@ -345,17 +345,19 @@ public final class LibDagger: @unchecked Sendable {
         #else
         let platformDir = "darwin-x64"
         #endif
-        let libName = "liblibdagger_ffi.dylib"
+        let libNames = ["liblibdagger_ffi.dylib"]
         #else
         #if arch(arm64)
         let platformDir = "linux-arm64"
         #else
         let platformDir = "linux-x64"
         #endif
-        let libName = "liblibdagger_ffi.so"
+        let libNames = ["libdagger.so.1", "liblibdagger_ffi.so"]
         #endif
         if !home.isEmpty {
-            candidates.append("\(home)/.local/lib/ckodex-dagger/\(platformDir)/\(libName)")
+            for libName in libNames {
+                candidates.append("\(home)/.local/lib/ckodex-dagger/\(platformDir)/\(libName)")
+            }
         }
         let fm = FileManager.default
         for candidate in candidates {
@@ -366,7 +368,7 @@ public final class LibDagger: @unchecked Sendable {
         }
         let searched = candidates.joined(separator: ", ")
         throw DaggerError.libraryLoadFailed(
-            "native libdagger library (\(libName)) not found; searched: \(searched). Install a signed native bundle from \(defaultFeedURL) or set DAGGER_LIB_PATH."
+            "native libdagger library (\(libNames.joined(separator: ", "))) not found; searched: \(searched). Install a signed native bundle from \(defaultFeedURL) or set DAGGER_LIB_PATH."
         )
     }
 
