@@ -1,4 +1,4 @@
-//! Exports the exact `LIBDAGGER_1.1` C ABI symbol set from `specs/abi/libdagger.map`
+//! Exports the exact `LIBDAGGER_1.2` C ABI symbol set from `specs/abi/libdagger.map`
 //! when linking `libdagger_ffi.dll` on Windows targets.
 //!
 //! GNU `ld` / `lld-mingw` disables automatic dllexport once any linked object
@@ -54,6 +54,11 @@ fn main() {
         def.push('\n');
     }
     if fs::write(&def_path, def).is_ok() {
-        println!("cargo:rustc-cdylib-link-arg={}", def_path.display());
+        let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+        if target_env == "msvc" {
+            println!("cargo:rustc-cdylib-link-arg=/DEF:{}", def_path.display());
+        } else {
+            println!("cargo:rustc-cdylib-link-arg={}", def_path.display());
+        }
     }
 }

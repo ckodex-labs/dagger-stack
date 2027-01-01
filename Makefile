@@ -32,7 +32,7 @@ AIRGAP_STANDALONE ?= 0
 RUST_CORE_WORKSPACES := runtime/rust client-core/rust client-core/codegen/dagger-cabi-gen sdks/rust/dagger-client services/ckodex-gate services/dagger-lb-rs services/ckx-cas-proxy services/ckx-agent-sandbox services/ckx-dagger ci/ssdlc-pipeline ci/ckx-verify sdks/wasm-browser/kernel
 RUST_WORKSPACES := $(RUST_CORE_WORKSPACES)
 
-.PHONY: verify lint test-all test-fips scrutiny-bundle publish-audit airgap-bundle test-python-sdk test-csharp-sdk test-blood-sdk build-windows parity-check parity-live parity-live-python parity-live-csharp parity-sync release-dogfood release-gates freeze-manifest sbom-audit sdk-audit sdk-bench sdk-package dogfood-ci module-package rust-qualify clean clean-all
+.PHONY: verify lint test-all test-fips scrutiny-bundle publish-audit airgap-bundle test-python-sdk test-csharp-sdk test-blood-sdk build-windows cabi-bundle parity-check parity-live parity-live-python parity-live-csharp parity-sync release-dogfood release-gates freeze-manifest sbom-audit sdk-audit sdk-bench sdk-package dogfood-ci module-package rust-qualify clean clean-all
 
 verify:
 	cd ci/ckx-verify && cargo build $(CARGO_OFFLINE_FLAG) --locked
@@ -310,6 +310,30 @@ sdk-bench:
 sdk-package:
 	@test -n "$(SHA384_TOOL)" || { echo "ERROR: neither shasum nor sha384sum found on PATH" >&2; exit 1; }
 	$(CKX_VERIFY) sdk-package --out artifacts/sdk-packages && $(CKX_VERIFY) sdk-package --verify artifacts/sdk-packages && (cd artifacts/sdk-packages && $(SHA384_TOOL) -c SHA384SUMS >/dev/null)
+
+cabi-bundle:
+	@test -n "$(SHA384_TOOL)" || { echo "ERROR: neither shasum nor sha384sum found on PATH" >&2; exit 1; }
+	cd client-core/rust && cargo build $(CARGO_OFFLINE_FLAG) --locked -p libdagger-ffi --target-dir target-cabi
+	cd client-core/zig/libdagger-zig && zig build
+	@set -eu; \
+	os="$$(uname -s)"; \
+	if [ "$$os" = "Linux" ]; then \
+		plat="linux-x86_64"; \
+		mkdir -p artifacts/soname/rust artifacts/soname/zig; \
+		sh client-core/conformance/link-linux-soname.sh --archive client-core/rust/target-cabi/debug/liblibdagger_ffi.a --map specs/abi/libdagger.map --out artifacts/soname/rust/libdagger.so.1 --extra-ldflags "-lpthread -lm -ldl -lgcc_s"; \
+		sh client-core/conformance/link-linux-soname.sh --archive client-core/zig/libdagger-zig/zig-out/lib/libdagger_zig.a --map specs/abi/libdagger.map --out artifacts/soname/zig/libdagger.so.1 --extra-ldflags "-lssl -lcrypto -lpthread -lm -ldl"; \
+		$(CKX_VERIFY) cabi-bundle --platform "$$plat" --rust-dir client-core/rust/target-cabi/debug --rust-soname artifacts/soname/rust/libdagger.so.1 --zig-dir client-core/zig/libdagger-zig/zig-out/lib --zig-soname artifacts/soname/zig/libdagger.so.1 --out "artifacts/cabi-$$plat"; \
+		$(CKX_VERIFY) cabi-bundle --platform "$$plat" --verify "artifacts/cabi-$$plat"; \
+		(cd "artifacts/cabi-$$plat" && $(SHA384_TOOL) -c SHA384SUMS >/dev/null); \
+	elif [ "$$os" = "Darwin" ]; then \
+		plat="darwin-arm64"; \
+		$(CKX_VERIFY) cabi-bundle --platform "$$plat" --rust-dir client-core/rust/target-cabi/debug --zig-dir client-core/zig/libdagger-zig/zig-out/lib --out "artifacts/cabi-$$plat"; \
+		$(CKX_VERIFY) cabi-bundle --platform "$$plat" --verify "artifacts/cabi-$$plat"; \
+		(cd "artifacts/cabi-$$plat" && $(SHA384_TOOL) -c SHA384SUMS >/dev/null); \
+	else \
+		echo "ERROR: unsupported host OS '$$os' for make cabi-bundle (use ckx-verify cabi-bundle --platform windows-x86_64 on Windows)" >&2; \
+		exit 2; \
+	fi
 
 dogfood-ci:
 	cd ci/ssdlc-pipeline && DAGGER_SESSION_TOKEN=$${DAGGER_SESSION_TOKEN:-loopback-fixture} cargo run $(CARGO_OFFLINE_FLAG) --locked -- lifecycle --repo-root ../.. --out-dir ../../artifacts/dogfood-ci --offline-loopback

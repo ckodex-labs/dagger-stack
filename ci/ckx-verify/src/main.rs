@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ckx_verify::{
-    cnsa2_audit, default_repo_root, dmz_stage, evidence_bundle, fips_audit, formal, json_check,
-    manifests, module_catalog, module_package, oscal, publish_audit, sanity_gates, sbom_audit,
-    schema, sdk_assurance, signing, slsa, zero_debt,
+    cabi_bundle, cnsa2_audit, default_repo_root, dmz_stage, evidence_bundle, fips_audit, formal,
+    json_check, manifests, module_catalog, module_package, oscal, publish_audit, sanity_gates,
+    sbom_audit, schema, sdk_assurance, signing, slsa, zero_debt,
 };
 use serde_json::Value;
 
@@ -121,7 +121,7 @@ fn parse_verify_options(p: &ParsedArgs) -> signing::VerifyOptions {
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else {
-        return Err("usage: ckx-verify <zero-debt|sanity-gates|audit-cnsa2|fips-audit|slsa-verify|sbom-audit|oscal-check|publish-audit|evidence-bundle|schema-diff|schema-diff-test|sdk-coverage|sdk-audit|sdk-package|module-package|parity-sync|formal|negative-tamper|validate-manifests|dmz-stage|catalog|json-check> [args]".to_string());
+        return Err("usage: ckx-verify <zero-debt|sanity-gates|audit-cnsa2|fips-audit|slsa-verify|sbom-audit|oscal-check|publish-audit|evidence-bundle|schema-diff|schema-diff-test|sdk-coverage|sdk-audit|sdk-package|cabi-bundle|module-package|parity-sync|formal|negative-tamper|validate-manifests|dmz-stage|catalog|json-check> [args]".to_string());
     };
     let rest = &args[1..];
 
@@ -239,6 +239,55 @@ fn run() -> Result<(), String> {
             let p = ParsedArgs::parse(rest, &[], &["--repo-root"])?;
             sdk_assurance::audit(&p.repo_root())?;
             Ok(())
+        }
+        "cabi-bundle" => {
+            let p = ParsedArgs::parse(
+                rest,
+                &["--zig-optional", "--require-clean-tree"],
+                &[
+                    "--repo-root",
+                    "--out",
+                    "--verify",
+                    "--platform",
+                    "--rust-dir",
+                    "--rust-soname",
+                    "--zig-dir",
+                    "--zig-soname",
+                    "--sign-pub-key",
+                    "--sign-transparency-vault",
+                    "--sign-transparency-keychain",
+                    "--sign-transparency-seed-file",
+                    "--trusted-pub-key",
+                ],
+            )?;
+            let Some(platform) = p.val("--platform") else {
+                return Err(
+                    "cabi-bundle requires --platform <linux-x86_64|darwin-arm64|windows-x86_64>"
+                        .to_string(),
+                );
+            };
+            if let Some(out_d) = p.val("--out") {
+                let opts = parse_signing_options(&p)?;
+                let inputs = cabi_bundle::CabiBundleInputs {
+                    platform: platform.to_string(),
+                    rust_dir: p.val("--rust-dir").map(PathBuf::from),
+                    rust_soname: p.val("--rust-soname").map(PathBuf::from),
+                    zig_dir: p.val("--zig-dir").map(PathBuf::from),
+                    zig_soname: p.val("--zig-soname").map(PathBuf::from),
+                    zig_optional: p.has("--zig-optional"),
+                };
+                cabi_bundle::build_cabi_bundle_with_options(
+                    &p.repo_root(),
+                    &PathBuf::from(out_d),
+                    &inputs,
+                    &opts,
+                )
+            } else if let Some(ver_d) = p.val("--verify") {
+                let opts = parse_verify_options(&p);
+                cabi_bundle::verify_cabi_bundle_with_options(&PathBuf::from(ver_d), platform, &opts)
+            } else {
+                Err("cabi-bundle requires --out <dir> or --verify <dir>".to_string())
+            }
         }
         "sdk-package" => {
             let p = ParsedArgs::parse(

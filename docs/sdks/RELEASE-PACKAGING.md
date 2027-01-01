@@ -61,7 +61,7 @@ artifacts/sdk-packages/
 | Field | Source |
 | :--- | :--- |
 | `schema` | `"ckodex.dagger.sdk-release-manifest.v1"` |
-| `release_version` | Exact contents of [RELEASE_VERSION](../../RELEASE_VERSION) (`1.0.1-rc.1`) |
+| `release_version` | Exact contents of [RELEASE_VERSION](../../RELEASE_VERSION) (`1.0.1-rc.3`) |
 | `git_commit` | `git rev-parse HEAD` |
 | `git_tree_clean` | Working-tree cleanliness boolean |
 | `source_date_epoch` | Deterministic archive epoch resolved from `SOURCE_DATE_EPOCH` env var, then `git log -1 --format=%ct`, then fallback `1735689600` (`resolve_source_date_epoch`) |
@@ -94,7 +94,7 @@ SDK packaging complements the full self-hosting SSDLC pipeline (`make release-do
 
 ## 5. Artifact Path Hygiene (`trim-paths = "object"`)
 
-Release Rust builds configure `CARGO_PROFILE_RELEASE_TRIM_PATHS=object` (enforced in `ci/modules/rust-ci/main.go` and qualified by `CKX-TSC-001` in [ADR-0011](../adr/ADR-0011-rust-1-101-qualification-policy.md)).
+Release Rust builds configure `CARGO_PROFILE_RELEASE_TRIM_PATHS=object` (enforced in `ci/ssdlc-pipeline` and qualified by `CKX-TSC-001` in [ADR-0011](../adr/ADR-0011-rust-1-101-qualification-policy.md)).
 
 - **What `trim-paths = "object"` removes:** Source file path strings embedded by `rustc` inside compiled object files (`.o`/`.rlib`).
 - **Residual paths (documented truthfully):** Platform linkers (notably macOS `ld`/Mach-O UUIDs and debug symbols) or external C/C++ build scripts can still leave residual build-directory paths inside final linked binaries. The `CKX-TSC-001` M2 qualification script (`ci/qualify/rust-1.101/run-qualification.sh`) explicitly scans linked binaries with `strings` across two distinct build paths and records any residual hits verbatim in `qualification-results.json` rather than masking them.
@@ -113,7 +113,7 @@ On a disconnected enclave workstation importing `artifacts/sdk-packages`:
 ckx-verify sdk-package --verify sdk-packages
 
 # 3. Verify unpacked ABI header matches LIBDAGGER_1.2 (0x00010200) and legal files are bundled
-tar -tzf sdk-packages/ckodex-dagger-sdk-rust-1.0.1-rc.1.tar.gz | grep -E 'dagger\.h|LICENSE|NOTICE'
+tar -tzf sdk-packages/ckodex-dagger-sdk-rust-1.0.1-rc.3.tar.gz | grep -E 'dagger\.h|LICENSE|NOTICE'
 
 # 4. Verify repository release signatures with the published SSH allowed_signers file
 ssh-keygen -Y verify -f keys/ckodex-release-allowed-signers -I ckodex-release@ckodex.io -n file -s <artifact>.sig < <artifact>
@@ -122,3 +122,23 @@ ssh-keygen -Y verify -f keys/ckodex-release-allowed-signers -I ckodex-release@ck
 Published release signing keys live in [keys/ckodex-release-allowed-signers](../../keys/ckodex-release-allowed-signers) and [keys/ckodex-release.pub](../../keys/ckodex-release.pub).
 
 Reject the bundle immediately if `sdk-package --verify` exits non-zero, `trusted-root.json` does not match the enclave's out-of-band pinned root digest, or `git_tree_clean` is `false` for a production release.
+
+---
+
+## 7. Multi-Platform C11 ABI Bundles (`cabi-bundle`)
+
+Per-platform native library bundles are built and verified by `ckx-verify cabi-bundle` ([cabi_bundle.rs](../../ci/ckx-verify/src/cabi_bundle.rs)) across three targets:
+
+| Platform | Archive | Backends | Binary Format Check |
+| :--- | :--- | :--- | :--- |
+| `linux-x86_64` | `ckodex-cabi-linux-x86_64-<ver>.tar.gz` | Rust + Zig (`libdagger.so.1` SONAME + `.a`) | ELF (`\x7fELF`) |
+| `darwin-arm64` | `ckodex-cabi-darwin-arm64-<ver>.tar.gz` | Rust + Zig (`.dylib` + `.a`) | Mach-O 64/fat |
+| `windows-x86_64` | `ckodex-cabi-windows-x86_64-<ver>.tar.gz` | Rust (`libdagger_ffi.dll` + import/static lib; optional Zig) | PE/MZ (`MZ`) |
+
+Each bundle embeds `LICENSE`, `NOTICE`, `abi/dagger.h`, and `abi/libdagger.map`, emits `CABI_BUNDLE_MANIFEST-<platform>.json` signed with `ML-DSA-87` (`CABI_BUNDLE_MANIFEST-<platform>.sig.json` + `cabi-<platform>-trusted-root.json`), and writes `SHA384SUMS`. Build and verify locally on Linux or macOS with:
+
+```sh
+make cabi-bundle
+```
+
+The GitHub Actions workflow `.github/workflows/cabi-release-matrix.yml` builds, verifies, uploads, and runs fresh-consumer tests outside the repository on `ubuntu-24.04`, `macos-15`, and `windows-2022`.

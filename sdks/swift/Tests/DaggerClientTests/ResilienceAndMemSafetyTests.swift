@@ -158,7 +158,7 @@ final class ResilienceAndMemSafetyTests: XCTestCase {
 
     func testMemSafetyOnRustAndZig() throws {
         for backend in BackendKind.allCases {
-            let lib = try LibDagger(libraryPath: LibDagger.defaultLibraryPath(backend: backend))
+            let lib = try LibDagger(libraryPath: testLibraryPath(backend: backend))
             try lib.initialize(profile: .cnsa2Strict, requireFipsPost: false, simulatePostFailure: false)
 
             // 1. DaggerClient double-close & use-after-close

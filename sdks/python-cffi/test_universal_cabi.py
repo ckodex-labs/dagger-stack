@@ -685,24 +685,34 @@ def run_cross_library_affinity_test(rust_lib: Path, zig_lib: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true", help="Run against live DAGGER_SESSION_PORT")
+    parser.add_argument("--rust-lib", type=Path, help="Override path to Rust libdagger_ffi shared library")
+    parser.add_argument("--zig-lib", type=Path, help="Override path to Zig libdagger_zig shared library")
+    parser.add_argument("--rust-only", action="store_true", help="Run only Rust backend checks")
     args = parser.parse_args()
 
     ext = shared_ext()
     if sys.platform == "win32":
-        rust_lib = REPO_ROOT / f"client-core/rust/target-cabi/debug/libdagger_ffi.{ext}"
-        zig_lib = REPO_ROOT / f"client-core/zig/libdagger-zig/zig-out/bin/dagger_zig.{ext}"
+        default_rust_lib = REPO_ROOT / f"client-core/rust/target-cabi/debug/libdagger_ffi.{ext}"
+        default_zig_lib = REPO_ROOT / f"client-core/zig/libdagger-zig/zig-out/bin/dagger_zig.{ext}"
     else:
-        rust_lib = REPO_ROOT / f"client-core/rust/target-cabi/debug/liblibdagger_ffi.{ext}"
-        zig_lib = REPO_ROOT / f"client-core/zig/libdagger-zig/zig-out/lib/libdagger_zig.{ext}"
+        default_rust_lib = REPO_ROOT / f"client-core/rust/target-cabi/debug/liblibdagger_ffi.{ext}"
+        default_zig_lib = REPO_ROOT / f"client-core/zig/libdagger-zig/zig-out/lib/libdagger_zig.{ext}"
+
+    rust_lib = args.rust_lib if args.rust_lib else default_rust_lib
+    zig_lib = args.zig_lib if args.zig_lib else default_zig_lib
 
     if args.live:
         run_live("rust-ffi", rust_lib)
-        run_live("zig-cabi", zig_lib)
+        if not args.rust_only:
+            run_live("zig-cabi", zig_lib)
     else:
         run_suite_for_lib("rust-ffi", rust_lib)
-        run_suite_for_lib("zig-cabi", zig_lib)
-        run_cross_library_affinity_test(rust_lib, zig_lib)
-        print("UNIVERSAL PYTHON C ABI SUITE: 2/2 IMPLEMENTATIONS PASSED")
+        if not args.rust_only:
+            run_suite_for_lib("zig-cabi", zig_lib)
+            run_cross_library_affinity_test(rust_lib, zig_lib)
+            print("UNIVERSAL PYTHON C ABI SUITE: 2/2 IMPLEMENTATIONS PASSED")
+        else:
+            print("RUST-ONLY PYTHON C ABI SUITE: PASSED")
     return 0
 
 

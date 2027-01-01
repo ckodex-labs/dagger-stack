@@ -76,6 +76,12 @@ func sharedLibPaths(t *testing.T) []struct {
 			},
 		}
 	}
+	if rustOverride := strings.TrimSpace(os.Getenv("CKX_RUST_LIB")); rustOverride != "" {
+		all[0].path = rustOverride
+	}
+	if zigOverride := strings.TrimSpace(os.Getenv("CKX_ZIG_LIB")); zigOverride != "" {
+		all[1].path = zigOverride
+	}
 	filter := strings.TrimSpace(os.Getenv("CKX_CABI_TARGETS"))
 	if filter == "" {
 		return all
