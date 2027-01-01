@@ -197,15 +197,7 @@ jobs:
             TMP_Z="$(mktemp -d "${RUNNER_TEMP:-/tmp}/zig-dl.XXXXXX")"
             trap 'rm -rf "$TMP_Z"' EXIT
             ZIG_ARCHIVE="zig-aarch64-linux-${ZIG_VERSION}.tar.xz"
-            python3 - "https://ziglang.org/download/${ZIG_VERSION}/${ZIG_ARCHIVE}" "$TMP_Z/${ZIG_ARCHIVE}" <<'PY'
-            import ssl, sys, urllib.request
-            url, dest = sys.argv[1], sys.argv[2]
-            ctx = ssl.create_default_context()
-            ctx.minimum_version = ssl.TLSVersion.TLSv1_3
-            with urllib.request.urlopen(url, context=ctx, timeout=120) as resp, open(dest, "wb") as out:
-                while chunk := resp.read(65536):
-                    out.write(chunk)
-            PY
+            python3 -c 'import ssl, sys, urllib.request; ctx = ssl.create_default_context(); ctx.minimum_version = ssl.TLSVersion.TLSv1_3; resp = urllib.request.urlopen(sys.argv[1], context=ctx, timeout=120); out = open(sys.argv[2], "wb"); [out.write(c) for c in iter(lambda: resp.read(65536), b"")]; out.close(); resp.close()' "https://ziglang.org/download/${ZIG_VERSION}/${ZIG_ARCHIVE}" "$TMP_Z/${ZIG_ARCHIVE}"
             printf '%s  %s\n' "${ZIG_SHA256}" "$TMP_Z/${ZIG_ARCHIVE}" | sha256sum -c -
             rm -rf "$ZIG_DIR"
             mkdir -p "$ZIG_DIR"
