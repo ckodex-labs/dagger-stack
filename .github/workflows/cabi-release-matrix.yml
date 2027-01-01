@@ -375,7 +375,8 @@ jobs:
         run: |
           set -eu
           VER="$(tr -d '[:space:]' < RELEASE_VERSION)"
-          TMP_POSIX="$(mktemp -d "$RUNNER_TEMP_BASE/ckx-fresh-win.XXXXXX")"
+          TMP_RAW="$(mktemp -d "$(cygpath -u "$RUNNER_TEMP_BASE")/ckx-fresh-win.XXXXXX")"
+          TMP_POSIX="$(cygpath -u "$TMP_RAW")"
           trap 'rm -rf "$TMP_POSIX"' EXIT
           TMP_WIN="$(cygpath -w "$TMP_POSIX")"
           mkdir -p "$TMP_POSIX/sdks" "$TMP_POSIX/specs/conformance"
