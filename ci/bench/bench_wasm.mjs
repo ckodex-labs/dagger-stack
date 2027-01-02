@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +56,33 @@ function measure(operation, warmup, count, fn) {
   };
 }
 
+function sha384(buf) {
+  return createHash("sha384").update(buf).digest();
+}
+
+function makeDeterministicMerkleFixture() {
+  const leavesText = [
+    "stage=lint|summary=ok",
+    "stage=test|summary=ok",
+    "stage=sbom|summary=cyclonedx-1.7",
+    "stage=sign|summary=mldsa87",
+  ];
+  const leaves = leavesText.map((t) => sha384(Buffer.concat([Buffer.from([0x00]), Buffer.from(t, "utf8")])));
+  const n01 = sha384(Buffer.concat([Buffer.from([0x01]), leaves[0], leaves[1]]));
+  const n23 = sha384(Buffer.concat([Buffer.from([0x01]), leaves[2], leaves[3]]));
+  const root = sha384(Buffer.concat([Buffer.from([0x01]), n01, n23]));
+  return {
+    leafText: leavesText[1],
+    proof: {
+      leaf_index: 1,
+      tree_size: 4,
+      leaf_hash_hex: leaves[1].toString("hex"),
+      audit_path_hex: [leaves[0].toString("hex"), n23.toString("hex")],
+      root_hex: root.toString("hex"),
+    },
+  };
+}
+
 async function main() {
   const { wasmPath, warmup, samples } = parseArgs(process.argv.slice(2));
   if (!existsSync(wasmPath)) {
@@ -82,32 +110,37 @@ async function main() {
   };
   results.push(
     measure("eval_rego_fips", warmup, samples, () => {
-      kernel.evalRego("crypto", cryptoInput);
+      const res = kernel.evalRego("crypto", cryptoInput);
+      if (!res || res.admitted !== true) {
+        throw new Error(`eval_rego_fips failed: ${JSON.stringify(res)}`);
+      }
     })
   );
 
-  // verify_merkle: use release-manifest.json if present, else synthetic leaf proof check
+  // verify_merkle: use release-manifest.json if present, else deterministic 4-leaf RFC 9162 proof
+  let merkleCase = null;
   const relManifestPath = resolve(REPO_ROOT, "artifacts/release/release-manifest.json");
   if (existsSync(relManifestPath)) {
     const manifest = JSON.parse(readFileSync(relManifestPath, "utf8"));
     const receipt = manifest.stage_receipts?.[0];
     if (receipt) {
-      const leafText = `stage=${receipt.stage_id}|summary=${receipt.summary}`;
-      results.push(
-        measure("verify_merkle", warmup, samples, () => {
-          kernel.verifyMerkleProof({ leafText, proof: receipt });
-        })
-      );
+      merkleCase = {
+        leafText: `stage=${receipt.stage_id}|summary=${receipt.summary}`,
+        proof: receipt,
+      };
     }
-  } else {
-    results.push({
-      backend: "wasm32-unknown-unknown",
-      sdk: "wasm-browser",
-      operation: "verify_merkle",
-      status: "skipped",
-      reason: "artifacts/release/release-manifest.json not present",
-    });
   }
+  if (!merkleCase) {
+    merkleCase = makeDeterministicMerkleFixture();
+  }
+  results.push(
+    measure("verify_merkle", warmup, samples, () => {
+      const mr = kernel.verifyMerkleProof(merkleCase);
+      if (!mr || mr.verified !== true) {
+        throw new Error(`verify_merkle failed: ${JSON.stringify(mr)}`);
+      }
+    })
+  );
 
   // verify_mldsa87: use airgap fixture signed bundle + trusted root
   const bundlePath = resolve(REPO_ROOT, "specs/conformance/airgap-fixtures/signed-bundle-mldsa87.json");
@@ -119,11 +152,14 @@ async function main() {
     const mldsaWarmup = Math.min(warmup, 20);
     results.push(
       measure("verify_mldsa87", mldsaWarmup, mldsaSamples, () => {
-        kernel.verifyMlDsa87Bundle({
+        const vr = kernel.verifyMlDsa87Bundle({
           expectedDigestRef: bundle.artifact_digest_ref,
           bundle,
           trustedRoot,
         });
+        if (!vr || vr.verified !== true) {
+          throw new Error(`verify_mldsa87 failed: ${JSON.stringify(vr)}`);
+        }
       })
     );
   } else {

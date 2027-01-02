@@ -5,7 +5,7 @@ use std::env;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use dagger_client::{CancelToken, CryptoProfile, DaggerRuntime, QueryBuilder};
+use dagger_client::{CancelToken, CryptoProfile, DaggerClient, DaggerRuntime, QueryBuilder};
 
 fn parse_flag(args: &[String], key: &str, default: usize) -> usize {
     args.windows(2)
@@ -48,11 +48,12 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let warmup = parse_flag(&args, "--warmup", 100);
     let samples = parse_flag(&args, "--samples", 1000);
+    let require_fips = cfg!(feature = "fips") || args.iter().any(|a| a == "--require-fips");
 
-    DaggerRuntime::init_with_fips(CryptoProfile::Cnsa2Strict, false)
+    DaggerRuntime::init_with_fips(CryptoProfile::Cnsa2Strict, require_fips)
         .map_err(|e| format!("init: {e}"))?;
 
-    let mut rows = Vec::with_capacity(4);
+    let mut rows = Vec::with_capacity(5);
     rows.push(measure("abi_version", warmup, samples, || {
         let v = DaggerRuntime::abi_version();
         if v == 0 {
@@ -70,8 +71,10 @@ fn run() -> Result<(), String> {
     rows.push(measure("query_builder_roundtrip", warmup, samples, || {
         let qb = QueryBuilder::new()
             .map_err(|e| format!("qb new: {e}"))?
-            .select("version")
-            .map_err(|e| format!("qb select: {e}"))?;
+            .select("container")
+            .map_err(|e| format!("qb select: {e}"))?
+            .arg_str("platform", "linux/arm64")
+            .map_err(|e| format!("qb arg_str: {e}"))?;
         let built = qb.build().map_err(|e| format!("qb build: {e}"))?;
         if built.is_empty() {
             return Err("empty query".to_string());
@@ -84,6 +87,17 @@ fn run() -> Result<(), String> {
         if !tok.is_cancelled() {
             return Err("token not cancelled".to_string());
         }
+        Ok(())
+    })?);
+
+    let client =
+        DaggerClient::open("tls://bench.internal:1234").map_err(|e| format!("client open: {e}"))?;
+    let secret_payload = b"benchmark-secret-payload-32bytes";
+    rows.push(measure("secret_set_release", warmup, samples, || {
+        let handle = client
+            .set_secret("vault://secret/bench", Some("bench-sec-1"), secret_payload)
+            .map_err(|e| format!("set_secret: {e}"))?;
+        drop(handle);
         Ok(())
     })?);
 

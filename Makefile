@@ -32,7 +32,7 @@ AIRGAP_STANDALONE ?= 0
 RUST_CORE_WORKSPACES := runtime/rust client-core/rust client-core/codegen/dagger-cabi-gen sdks/rust/dagger-client services/ckodex-gate services/dagger-lb-rs services/ckx-cas-proxy services/ckx-agent-sandbox services/ckx-dagger ci/ssdlc-pipeline ci/ckx-verify sdks/wasm-browser/kernel
 RUST_WORKSPACES := $(RUST_CORE_WORKSPACES)
 
-.PHONY: verify lint test-all test-fips scrutiny-bundle publish-audit airgap-bundle test-python-sdk test-csharp-sdk test-blood-sdk build-windows cabi-bundle parity-check parity-live parity-live-python parity-live-csharp parity-sync release-dogfood release-gates freeze-manifest sbom-audit sdk-audit sdk-bench sdk-package dogfood-ci module-package rust-qualify clean clean-all
+.PHONY: verify lint test-all test-fips scrutiny-bundle publish-audit airgap-bundle test-python-sdk test-csharp-sdk test-blood-sdk build-windows cabi-bundle parity-check parity-live parity-live-python parity-live-csharp parity-sync release-dogfood release-gates freeze-manifest sbom-audit sdk-audit sdk-bench sdk-bench-fips-release sdk-package dogfood-ci module-package rust-qualify clean clean-all
 
 verify:
 	cd ci/ckx-verify && cargo build $(CARGO_OFFLINE_FLAG) --locked
@@ -305,7 +305,10 @@ sdk-audit:
 	$(CKX_VERIFY) sdk-audit
 
 sdk-bench:
-	sh ci/bench/run-sdk-benchmarks.sh
+	FIPS=$${FIPS:-0} sh ci/bench/run-sdk-benchmarks.sh $$([ "$${FIPS:-0}" = "1" ] || echo --non-fips-dev)
+
+sdk-bench-fips-release:
+	BUILD_PROFILE=release FIPS=1 RUST_ONLY=$${RUST_ONLY:-1} OUT_JSON=ci/bench/results/sdk-benchmarks-fips-release.json sh ci/bench/run-sdk-benchmarks.sh
 
 sdk-package:
 	@test -n "$(SHA384_TOOL)" || { echo "ERROR: neither shasum nor sha384sum found on PATH" >&2; exit 1; }

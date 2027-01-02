@@ -65,4 +65,29 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run standalone Zig SDK tests against Zone Z2 libdagger_zig");
     test_step.dependOn(&run_tests.step);
+
+    const bench_opts = b.addOptions();
+    bench_opts.addOption(bool, "fips_enabled", fips_mode);
+    const bench_mod = b.createModule(.{
+        .root_source_file = b.path("src/bench.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    bench_mod.addImport("dagger", sdk_mod);
+    bench_mod.addOptions("build_options", bench_opts);
+
+    const bench_exe = b.addExecutable(.{
+        .name = "dagger-zig-bench",
+        .root_module = bench_mod,
+    });
+    const bench_warmup = b.option(usize, "bench-warmup", "Warmup iterations for bench") orelse 100;
+    const bench_samples = b.option(usize, "bench-samples", "Measured iterations for bench") orelse 1000;
+    const run_bench = b.addRunArtifact(bench_exe);
+    run_bench.addArg("--warmup");
+    run_bench.addArg(b.fmt("{d}", .{bench_warmup}));
+    run_bench.addArg("--samples");
+    run_bench.addArg(b.fmt("{d}", .{bench_samples}));
+    const bench_step = b.step("bench", "Run standalone Zig SDK micro-benchmarks");
+    bench_step.dependOn(&run_bench.step);
 }

@@ -1415,14 +1415,16 @@ namespace Ckodex.Dagger.Tests
                 $"{{\"backend\":\"{backendName}\",\"sdk\":\"csharp\",\"operation\":\"{op}\",\"samples\":{n},\"p50_us\":{p50:F3},\"p95_us\":{p95:F3},\"p99_us\":{p99:F3},\"min_us\":{min:F3},\"max_us\":{max:F3},\"mean_us\":{mean:F3},\"ops_per_sec\":{ops:F1}}}");
         }
 
-        private static int RunBench(string repoRoot, string backendName, string? libOverride, int warmup, int samples)
+        private static int RunBench(string repoRoot, string backendName, string? libOverride, int warmup, int samples, bool requireLiveFips)
         {
             DaggerBackendKind backend = backendName == "zig-cabi" ? DaggerBackendKind.ZigCabi : DaggerBackendKind.RustFfi;
             string libPath = string.IsNullOrWhiteSpace(libOverride)
                 ? NativeFunctionTable.DefaultLibraryPath(backend, repoRoot)
                 : libOverride!;
             using var lib = new DaggerLibrary(libPath);
-            lib.Initialize(DaggerCryptoProfile.Cnsa2Strict, requireFipsPost: false);
+            lib.Initialize(DaggerCryptoProfile.Cnsa2Strict, requireFipsPost: requireLiveFips);
+            using var client = lib.OpenClient("tls://bench.internal:1234");
+            byte[] secretPayload = Encoding.UTF8.GetBytes("benchmark-secret-payload-32bytes");
             var scopeOpts = new DaggerScopeBootOptions
             {
                 LeaseId = "lease-cs-bench-1",
@@ -1443,13 +1445,21 @@ namespace Ckodex.Dagger.Tests
             };
             var rows = new List<string>
             {
-                MeasureOp(backendName, "abi_version", warmup, samples, () => _ = lib.AbiVersion()),
-                MeasureOp(backendName, "fips_status", warmup, samples, () => _ = lib.GetFipsStatus()),
+                MeasureOp(backendName, "abi_version", warmup, samples, () =>
+                {
+                    if (lib.AbiVersion() == 0) throw new InvalidOperationException("AbiVersion returned 0");
+                }),
+                MeasureOp(backendName, "fips_status", warmup, samples, () =>
+                {
+                    var st = lib.GetFipsStatus();
+                    if (string.IsNullOrEmpty(st.ModuleName)) throw new InvalidOperationException("GetFipsStatus returned empty ModuleName");
+                }),
                 MeasureOp(backendName, "query_builder_roundtrip", warmup, samples, () =>
                 {
                     using var qb = lib.NewQueryBuilder();
-                    qb.Select("version");
-                    _ = qb.Build();
+                    qb.Select("container");
+                    qb.Arg("platform", "linux/arm64");
+                    if (string.IsNullOrEmpty(qb.Build())) throw new InvalidOperationException("Build returned empty query");
                 }),
                 MeasureOp(backendName, "cancel_token_lifecycle", warmup, samples, () =>
                 {
@@ -1464,6 +1474,10 @@ namespace Ckodex.Dagger.Tests
                         _ = scope.GetStatus();
                         _ = scope.Shutdown(new DaggerScopeShutdownOptions { ShutdownDeadlineMs = 1000, SettleMs = 50, CancelMs = 50, AbortMs = 50, FinalizeMs = 50, ReleaseMs = 50 });
                     }
+                }),
+                MeasureOp(backendName, "secret_set_release", warmup, samples, () =>
+                {
+                    using var sec = client.SetSecret("vault://secret/bench", secretPayload, "bench-sec-1");
                 })
             };
             Console.WriteLine("[" + string.Join(",", rows) + "]");
@@ -1586,7 +1600,8 @@ namespace Ckodex.Dagger.Tests
             string repoRoot = FindRepoRoot();
             if (bench)
             {
-                return RunBench(repoRoot, benchBackend, rustLibOverride, benchWarmup, benchSamples);
+                string? benchOverride = benchBackend == "zig-cabi" ? zigLibOverride : rustLibOverride;
+                return RunBench(repoRoot, benchBackend, benchOverride, benchWarmup, benchSamples, requireLiveFips);
             }
             if (verifyRelease)
             {
