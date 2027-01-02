@@ -27,6 +27,9 @@
 /.gitignore                @MChorfa
 /.gitleaksignore           @MChorfa
 /README.md                 @MChorfa
+/AGENTS.md                 @MChorfa
+/readme.yaml               @MChorfa
+/readme.lock.json          @MChorfa
 /Makefile                  @MChorfa
 /Package.swift             @MChorfa
 /RELEASE_VERSION           @MChorfa

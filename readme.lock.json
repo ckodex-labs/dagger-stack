@@ -1,0 +1,64 @@
+{
+  "contract": 1,
+  "source_sha256": "12ffdd70217c376babdf8d85076b260b5639ea2c818363c409175ae9364dd63b",
+  "results": {
+    "claim.cabi-parity": {
+      "ok": true,
+      "count": 232
+    },
+    "claim.cnsa2-supply-chain": {
+      "ok": true
+    },
+    "claim.go-sdk-tests": {
+      "ok": true,
+      "count": 23
+    },
+    "claim.opa-policies": {
+      "ok": true,
+      "count": 28
+    },
+    "claim.oscal-sbom": {
+      "ok": true
+    },
+    "claim.rust-core-tests": {
+      "ok": true,
+      "count": 170
+    },
+    "claim.z3-obligations": {
+      "ok": true
+    },
+    "claim.zero-debt-sanity": {
+      "ok": true
+    },
+    "need.1": {
+      "ok": true
+    },
+    "need.2": {
+      "ok": true
+    },
+    "need.3": {
+      "ok": true
+    },
+    "need.4": {
+      "ok": true
+    },
+    "need.5": {
+      "ok": true
+    },
+    "start.1": {
+      "ok": true
+    },
+    "start.2": {
+      "ok": true
+    },
+    "task.1": {
+      "ok": true
+    },
+    "task.2": {
+      "ok": true
+    },
+    "task.3": {
+      "ok": true
+    }
+  }
+}

@@ -1,0 +1,109 @@
+contract: 1
+name: ckodex-dagger-platform
+kind: library
+summary: "Builds the libdagger C11 ABI in Rust and Zig for Dagger v1.0.1, with eight polyglot SDKs and offline policy checks."
+stage:
+  is: usable
+  means: "Release candidate v1.0.1-rc.6, not GA. Open POA&M items and single-maintainer GitHub bootstrap are listed in SECURITY.md."
+use_when:
+  - "You need Dagger v1.0.1 SDKs in Rust, Python, C#, WASM, Go, Zig, Swift 6, or Blood over one C11 ABI"
+  - "Your environment forbids 256-bit ECC and TLS 1.2 and requires TLS 1.3 with ML-KEM-1024 and ML-DSA-87"
+  - "You want offline SBOM, OSCAL 1.2.3, and OPA policy checks before shipping SDK packages"
+avoid_when:
+  - "You want upstream Dagger without a custom C ABI or FIPS boundary. Use the official dagger/dagger SDKs"
+  - "You need a GA release with two-party GitHub review already enforced. Wait for v1.0.1 GA"
+start:
+  needs:
+    - { what: "Rust 1.100.1 from rust-toolchain.toml", run: "rustc --version", see: "rustc 1.100.1" }
+    - { what: "Zig 0.17.1 for libdagger-zig", run: "zig version", see: "0.17.1" }
+    - { what: "Go 1.27 for the pure-Go SDK", run: "go version", see: "go1.27" }
+    - { what: "OPA for Rego policy checks", run: "OPA=/opt/homebrew/bin/opa; [ -x \"$OPA\" ] || OPA=opa; \"$OPA\" version", see: "Version:" }
+    - { what: "Z3 for SMT obligation checks", run: "z3 --version", see: "Z3 version" }
+  steps:
+    - do: "Build the Rust and Zig C11 ABI libraries and run the conformance harness"
+      run: "make -C specs/conformance/cabi-harness test-rust test-zig"
+      see: "cabi-harness: 116 passed, 0 failed"
+      timeout_s: 900
+    - do: "Check that all five generated SDK schemas match Dagger v1.0.1"
+      run: "cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sdk-coverage"
+      see: "SDK SCHEMA COVERAGE PASSED"
+      timeout_s: 600
+tasks:
+  - do: "Audit all 12 Rust workspaces and polyglot sources for banned CNSA 2.0 primitives"
+    run: "cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- audit-cnsa2"
+    see: "active_banned_deps=0, active_banned_primitives=0"
+    timeout_s: 300
+  - do: "Validate the CycloneDX 1.7 SBOM and OSCAL 1.2.3 compliance documents offline"
+    run: "cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- oscal-check && cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sbom-audit"
+    see: "SBOM-TOOLS AUDIT PASSED: cyclonedx=1.7, oscal=1.2.3"
+    timeout_s: 300
+  - do: "Run the Z0 through Z4 sanity gates and zero-debt source scan"
+    run: "cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sanity-gates && cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- zero-debt"
+    see: "ZERO-DEBT AUDIT PASSED"
+    timeout_s: 300
+claims:
+  - id: cabi-parity
+    says: "The Rust and Zig C11 ABI implementations pass the same 116-case conformance harness."
+    by: mirrored
+    run: "make -C specs/conformance/cabi-harness test-rust test-zig"
+    count: 'cabi-harness: (\d+) passed, 0 failed'
+    timeout_s: 900
+  - id: rust-core-tests
+    says: "The Z1 runtime, Z2 client-core, and Rust SDK test suites pass."
+    by: tested
+    run: "(cd runtime/rust && cargo test --locked) && (cd client-core/rust && cargo test --locked) && (cd sdks/rust/dagger-client && DAGGER_SESSION_TOKEN=loopback-fixture cargo test --locked)"
+    count: '(\d+) passed'
+    timeout_s: 900
+  - id: go-sdk-tests
+    says: "The pure-Go SDK tests pass with CGO disabled against libdagger."
+    by: tested
+    run: "cd sdks/go-purego && CGO_ENABLED=0 GOWORK=off DAGGER_SESSION_TOKEN=loopback-fixture go test -v ./... | grep -c '^--- PASS'"
+    count: '(?m)^(\d+)$'
+    timeout_s: 300
+  - id: opa-policies
+    says: "The OPA Rego policy suite rejects banned crypto, zone leaks, and leased-scope violations."
+    by: tested
+    run: "OPA=/opt/homebrew/bin/opa; [ -x \"$OPA\" ] || OPA=opa; \"$OPA\" test -v specs/policy"
+    count: 'PASS: (\d+)/\d+'
+    timeout_s: 300
+  - id: z3-obligations
+    says: "Z3 discharges all 12 SMT safety, noninterference, CNSA 2.0, and leased-scope obligations with no counterexample."
+    by: bounded-checked
+    run: "z3 specs/formal/smt/dagger_parity.smt2 | awk '/^PROVE_/{getline; if ($0 != \"unsat\") exit 1; n++} END{if (n != 12) exit 1; print \"Z3_OBLIGATIONS_UNSAT=\" n}'"
+    see: "Z3_OBLIGATIONS_UNSAT=12"
+    timeout_s: 120
+  - id: cnsa2-supply-chain
+    says: "Zero active 256-bit ECC, TLS 1.2, ring, or seccomp-sys dependencies appear across all 12 Rust workspaces and polyglot sources."
+    by: scanned
+    run: "cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- audit-cnsa2"
+    see: "active_banned_deps=0, active_banned_primitives=0"
+    timeout_s: 300
+  - id: oscal-sbom
+    says: "The CycloneDX 1.7 SBOM and seven OSCAL 1.2.3 compliance documents pass offline validation with zero dangling references."
+    by: scanned
+    run: "cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- oscal-check && cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sbom-audit"
+    see: "SBOM-TOOLS AUDIT PASSED: cyclonedx=1.7, oscal=1.2.3"
+    timeout_s: 300
+  - id: zero-debt-sanity
+    says: "All SC-01 through SC-13 sanity gates and zero-debt source scans pass with zero production unwrap calls or lint allows."
+    by: scanned
+    run: "cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- sanity-gates && cargo run --locked --quiet --manifest-path ci/ckx-verify/Cargo.toml -- zero-debt"
+    see: "prod_rust_unwrap_expect=0, lint_allows=0, debt_markers=0"
+    timeout_s: 300
+limits:
+  - "Pre-GA release candidate v1.0.1-rc.6. GitHub enforces SLSA Source Level 2 Bootstrap, not Level 3 two-party review."
+  - "Default builds run non-FIPS. Live AWS-LC FIPS 4.3.0 tests require make test-fips, and CMVP #5596 applicability is open under POAM-2026-06."
+  - "This contract skips Lean 4 lake builds, live Docker parity, and Windows cross-builds. Run make verify, make parity-live, and make build-windows."
+  - "Cargo retains an unactivated optional ring entry from rustls-webpki in Cargo.lock, though zero compiled edges use it."
+  - "Five POA&M items remain open in compliance/assessment/ckodex-poam-oscal.json, including transitional X.509 derogation DER-2026-01 through 2027-12-31."
+  - "Interactive HTML visuals under docs/architecture/ render as source on GitHub and need a local browser or loopback HTTP server."
+links:
+  - { to: "docs/sdks/USING-THE-SDKS.md", for: "Install any of the 8 SDKs from the live static feed" }
+  - { to: "docs/tutorials/01-standalone-quickstart.md", for: "Full fresh-clone walkthrough including FIPS, air-gap, and local visuals" }
+  - { to: "docs/README.md", for: "Complete documentation index, benchmark links, and ADRs" }
+  - { to: "docs/architecture/canonical-architecture.md", for: "Trust-zone architecture (Z0 through Z4) and design decisions" }
+  - { to: "SECURITY.md", for: "CNSA 2.0 posture, release signing keys, and open POA&M items" }
+  - { to: "docs/security/GA-AUTHORIZATION-CHECKLIST.md", for: "Remaining gates required before v1.0.1 GA sign-off" }
+  - { to: "CHANGELOG.md", for: "Release history through v1.0.1-rc.6" }
+owner: "ckodex-labs (@MChorfa). Open an issue on GitHub"
+license: { name: "Apache-2.0", file: "LICENSE" }
