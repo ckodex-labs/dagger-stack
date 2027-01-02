@@ -3,6 +3,7 @@ set -eu
 
 NON_FIPS_DEV=0
 FIPS="${FIPS:-0}"
+RUST_ONLY="${RUST_ONLY:-0}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -10,8 +11,12 @@ while [ "$#" -gt 0 ]; do
       NON_FIPS_DEV=1
       shift
       ;;
+    --rust-only)
+      RUST_ONLY=1
+      shift
+      ;;
     *)
-      echo "usage: run-sdk-benchmarks.sh [--non-fips-dev] (or set FIPS=1)" >&2
+      echo "usage: run-sdk-benchmarks.sh [--non-fips-dev] [--rust-only] (or set FIPS=1 RUST_ONLY=1)" >&2
       exit 2
       ;;
   esac
@@ -21,6 +26,14 @@ case "${FIPS}" in
   0|1) ;;
   *)
     echo "error: FIPS must be 0 or 1, got '${FIPS}'" >&2
+    exit 2
+    ;;
+esac
+
+case "${RUST_ONLY}" in
+  0|1) ;;
+  *)
+    echo "error: RUST_ONLY must be 0 or 1, got '${RUST_ONLY}'" >&2
     exit 2
     ;;
 esac
@@ -49,22 +62,40 @@ export DO_NOT_TRACK=1
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 export GOWORK=off
+export DAGGER_SESSION_TOKEN="${DAGGER_SESSION_TOKEN:-loopback-fixture}"
 
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 OUT_DIR="${REPO_ROOT}/ci/bench/results"
-OUT_JSON="${OUT_DIR}/sdk-benchmarks.json"
+OUT_JSON="${OUT_JSON:-${OUT_DIR}/sdk-benchmarks.json}"
+case "${OUT_JSON}" in
+  /*) ;;
+  *) OUT_JSON="${REPO_ROOT}/${OUT_JSON}" ;;
+esac
 WARMUP="${WARMUP:-100}"
 SAMPLES="${SAMPLES:-1000}"
-BUILD_PROFILE="${BUILD_PROFILE:-debug}"
+if [ -z "${BUILD_PROFILE:-}" ]; then
+  if [ "${FIPS}" = "1" ]; then
+    BUILD_PROFILE="release"
+  else
+    BUILD_PROFILE="debug"
+  fi
+fi
+
+if [ "${BUILD_PROFILE}" = "release" ] && [ "${FIPS}" != "1" ]; then
+  echo "error: BUILD_PROFILE=release requires FIPS=1 (non-debug Zone Z2 builds enforce live FIPS POST by design)" >&2
+  exit 2
+fi
 
 case "${BUILD_PROFILE}" in
   debug)
     CARGO_PROFILE_FLAG=""
     DOTNET_CONFIG="Debug"
+    ZIG_OPTIMIZE="Debug"
     ;;
   release)
     CARGO_PROFILE_FLAG="--release"
     DOTNET_CONFIG="Release"
+    ZIG_OPTIMIZE="ReleaseSafe"
     ;;
   *)
     echo "error: BUILD_PROFILE must be debug or release, got '${BUILD_PROFILE}'" >&2
@@ -72,7 +103,26 @@ case "${BUILD_PROFILE}" in
     ;;
 esac
 
-mkdir -p "${OUT_DIR}"
+if [ "${FIPS}" = "1" ]; then
+  RUST_TARGET_SUBDIR="target-cabi-fips"
+  ZIG_FIPS="true"
+  FIPS_CARGO_FLAG="--features fips"
+else
+  RUST_TARGET_SUBDIR="target-cabi"
+  ZIG_FIPS="false"
+  FIPS_CARGO_FLAG=""
+fi
+
+mkdir -p "${OUT_DIR}" "$(dirname -- "${OUT_JSON}")"
+
+# Build matching native & WASM libraries before sampling so artifacts match HEAD & BUILD_PROFILE.
+if command -v cargo >/dev/null 2>&1; then
+  (cd "${REPO_ROOT}/client-core/rust" && cargo build ${CARGO_OFFLINE_FLAG} --locked ${CARGO_PROFILE_FLAG} ${FIPS_CARGO_FLAG} -p libdagger-ffi --target-dir "${RUST_TARGET_SUBDIR}") >&2
+  (cd "${REPO_ROOT}/sdks/wasm-browser/kernel" && cargo build ${CARGO_OFFLINE_FLAG} --locked --target wasm32-unknown-unknown --release --target-dir target-wasm) >&2
+fi
+if [ "${RUST_ONLY}" != "1" ] && command -v zig >/dev/null 2>&1; then
+  (cd "${REPO_ROOT}/client-core/zig/libdagger-zig" && zig build -Doptimize="${ZIG_OPTIMIZE}" -Dfips="${ZIG_FIPS}") >&2
+fi
 
 OS_NAME="$(uname -s)"
 ARCH_NAME="$(uname -m)"
@@ -85,14 +135,30 @@ else
 fi
 
 GIT_SHA="$(git -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null || echo unknown)"
-if [ "${FIPS}" = "1" ]; then
-  RUST_TARGET_SUBDIR="target-cabi-fips"
-else
-  RUST_TARGET_SUBDIR="target-cabi"
-fi
 RUST_LIB="${REPO_ROOT}/client-core/rust/${RUST_TARGET_SUBDIR}/${BUILD_PROFILE}/liblibdagger_ffi.${LIB_EXT}"
-ZIG_LIB="${REPO_ROOT}/client-core/zig/libdagger-zig/zig-out/lib/libdagger_zig.${LIB_EXT}"
+ZIG_LIB=""
+if [ "${RUST_ONLY}" != "1" ]; then
+  ZIG_LIB="${REPO_ROOT}/client-core/zig/libdagger-zig/zig-out/lib/libdagger_zig.${LIB_EXT}"
+fi
 WASM_BIN="${REPO_ROOT}/sdks/wasm-browser/kernel/target-wasm/wasm32-unknown-unknown/release/dagger_browser_kernel.wasm"
+
+if [ "${FIPS}" = "1" ]; then
+  FIPS_DEP="$(find "${REPO_ROOT}/client-core/rust/${RUST_TARGET_SUBDIR}/${BUILD_PROFILE}" -path '*/build/aws-lc-fips-sys/*' -name 'libaws_lc_fips_*_crypto.*' | head -n 1)"
+  test -n "${FIPS_DEP}" || { echo "error: AWS-LC FIPS crypto library not found under client-core/rust/${RUST_TARGET_SUBDIR}/${BUILD_PROFILE}" >&2; exit 1; }
+  FIPS_DEP_DIR="$(dirname -- "${FIPS_DEP}")"
+  if [ "${OS_NAME}" = "Darwin" ]; then
+    cp "${FIPS_DEP}" "${REPO_ROOT}/client-core/rust/${RUST_TARGET_SUBDIR}/${BUILD_PROFILE}/"
+    if ! rpath_err="$(install_name_tool -add_rpath @loader_path "${RUST_LIB}" 2>&1)"; then
+      case "${rpath_err}" in
+        *"would duplicate path"*) ;;
+        *) echo "error: install_name_tool failed: ${rpath_err}" >&2; exit 1 ;;
+      esac
+    fi
+    export DYLD_LIBRARY_PATH="${FIPS_DEP_DIR}${DYLD_LIBRARY_PATH:+:${DYLD_LIBRARY_PATH}}"
+  else
+    export LD_LIBRARY_PATH="${FIPS_DEP_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+  fi
+fi
 
 RUSTC_VER="$(rustc --version 2>/dev/null || echo unavailable)"
 ZIG_VER="$(zig version 2>/dev/null || echo unavailable)"
@@ -122,6 +188,7 @@ CABI_BIN="${TMP_DIR}/cabi_bench"
 CABI_RUST_JSON="${TMP_DIR}/cabi_rust.json"
 CABI_ZIG_JSON="${TMP_DIR}/cabi_zig.json"
 RUST_SDK_JSON="${TMP_DIR}/rust_sdk.json"
+ZIG_SDK_JSON="${TMP_DIR}/zig_sdk.json"
 GO_RUST_JSON="${TMP_DIR}/go_rust.json"
 GO_ZIG_JSON="${TMP_DIR}/go_zig.json"
 CS_RUST_JSON="${TMP_DIR}/cs_rust.json"
@@ -133,6 +200,7 @@ WASM_JSON="${TMP_DIR}/wasm.json"
 echo "[]" > "${CABI_RUST_JSON}"
 echo "[]" > "${CABI_ZIG_JSON}"
 echo "[]" > "${RUST_SDK_JSON}"
+echo "[]" > "${ZIG_SDK_JSON}"
 echo "[]" > "${GO_RUST_JSON}"
 echo "[]" > "${GO_ZIG_JSON}"
 echo "[]" > "${CS_RUST_JSON}"
@@ -152,9 +220,9 @@ fi
 
 if command -v cc >/dev/null 2>&1; then
   if [ -n "${CABI_FIPS_FLAG}" ]; then
-    cc -std=c11 -O2 -Wall -Wextra -Werror -Wpedantic -Wshadow "${CABI_FIPS_FLAG}" "${REPO_ROOT}/ci/bench/cabi_bench.c" -ldl -o "${CABI_BIN}"
+    cc -std=c11 -O2 -Wall -Wextra -Werror -Wpedantic -Wshadow "${CABI_FIPS_FLAG}" "${REPO_ROOT}/ci/bench/cabi_bench.c" -lpthread -ldl -o "${CABI_BIN}"
   else
-    cc -std=c11 -O2 -Wall -Wextra -Werror -Wpedantic -Wshadow "${REPO_ROOT}/ci/bench/cabi_bench.c" -ldl -o "${CABI_BIN}"
+    cc -std=c11 -O2 -Wall -Wextra -Werror -Wpedantic -Wshadow "${REPO_ROOT}/ci/bench/cabi_bench.c" -lpthread -ldl -o "${CABI_BIN}"
   fi
   if [ -f "${RUST_LIB}" ]; then
     if [ -n "${CABI_RUN_MODE_FLAG}" ]; then
@@ -184,7 +252,14 @@ if command -v cargo >/dev/null 2>&1; then
     set -- "$@" --features fips
   fi
   set -- "$@" --example bench -- --warmup "${WARMUP}" --samples "${SAMPLES}"
+  if [ "${FIPS}" = "1" ]; then
+    set -- "$@" --require-fips
+  fi
   (cd "${REPO_ROOT}/sdks/rust/dagger-client" && "$@") > "${RUST_SDK_JSON}"
+fi
+
+if [ "${RUST_ONLY}" != "1" ] && command -v zig >/dev/null 2>&1 && [ -f "${REPO_ROOT}/sdks/zig/src/bench.zig" ]; then
+  (cd "${REPO_ROOT}/sdks/zig" && zig build bench -Doptimize="${ZIG_OPTIMIZE}" -Dfips="${ZIG_FIPS}" -Dbench-warmup="${WARMUP}" -Dbench-samples="${SAMPLES}") > "${ZIG_SDK_JSON}"
 fi
 
 if command -v go >/dev/null 2>&1 && [ -f "${REPO_ROOT}/sdks/go-purego/go.mod" ]; then
@@ -228,9 +303,9 @@ if command -v dotnet >/dev/null 2>&1 && [ -f "${REPO_ROOT}/sdks/csharp/tests/Cko
   fi
   if [ -f "${ZIG_LIB}" ]; then
     if [ -n "${CS_FIPS_FLAG}" ]; then
-      dotnet run --no-build --project "${REPO_ROOT}/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c "${DOTNET_CONFIG}" -- --bench --backend zig-cabi --warmup "${WARMUP}" --samples "${SAMPLES}" "${CS_FIPS_FLAG}" > "${CS_ZIG_JSON}"
+      dotnet run --no-build --project "${REPO_ROOT}/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c "${DOTNET_CONFIG}" -- --bench --backend zig-cabi --zig-lib "${ZIG_LIB}" --warmup "${WARMUP}" --samples "${SAMPLES}" "${CS_FIPS_FLAG}" > "${CS_ZIG_JSON}"
     else
-      dotnet run --no-build --project "${REPO_ROOT}/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c "${DOTNET_CONFIG}" -- --bench --backend zig-cabi --warmup "${WARMUP}" --samples "${SAMPLES}" > "${CS_ZIG_JSON}"
+      dotnet run --no-build --project "${REPO_ROOT}/sdks/csharp/tests/Ckodex.Dagger.Tests/Ckodex.Dagger.Tests.csproj" -c "${DOTNET_CONFIG}" -- --bench --backend zig-cabi --zig-lib "${ZIG_LIB}" --warmup "${WARMUP}" --samples "${SAMPLES}" > "${CS_ZIG_JSON}"
     fi
   fi
 fi
@@ -262,12 +337,21 @@ def measure(op, fn):
             "p50_us": round(ts[((n-1)*50)//100], 3), "p95_us": round(ts[((n-1)*95)//100], 3),
             "p99_us": round(ts[((n-1)*99)//100], 3), "min_us": round(ts[0], 3),
             "max_us": round(ts[-1], 3), "mean_us": round(mean, 3), "ops_per_sec": round(ops, 1)}
+def op_abi():
+    if api.abi_version() == 0:
+        raise RuntimeError("abi_version returned 0")
+def op_fips():
+    info = api.fips_status()
+    if not info:
+        raise RuntimeError("fips_status returned empty")
 def op_qb():
     qb = api.query_builder()
     try:
         qb.select("container")
         qb.arg_str("platform", "linux/arm64")
-        _ = qb.build()
+        built = qb.build()
+        if not built:
+            raise RuntimeError("query_builder.build returned empty")
     finally:
         qb.close()
 def op_ct():
@@ -296,8 +380,8 @@ def op_scope():
     finally:
         sc.close()
 rows = [
-    measure("abi_version", api.abi_version),
-    measure("fips_status", api.fips_status),
+    measure("abi_version", op_abi),
+    measure("fips_status", op_fips),
     measure("query_builder_roundtrip", op_qb),
     measure("cancel_token_lifecycle", op_ct),
     measure("scope_boot_status_shutdown", op_scope),
@@ -328,10 +412,10 @@ fi
 
 # Assemble consolidated JSON using Node.js (zero internal Python).
 if command -v node >/dev/null 2>&1; then
-  export GIT_SHA BUILD_PROFILE FIPS NON_FIPS_DEV WARMUP SAMPLES OS_NAME ARCH_NAME CPU_NAME
+  export GIT_SHA BUILD_PROFILE FIPS NON_FIPS_DEV RUST_ONLY WARMUP SAMPLES OS_NAME ARCH_NAME CPU_NAME
   export CC_VER RUSTC_VER ZIG_VER GO_VER SWIFT_VER DOTNET_VER NODE_VER PY_VER
   export RUST_LIB_SIZE ZIG_LIB_SIZE WASM_SIZE
-  export CABI_RUST_JSON CABI_ZIG_JSON RUST_SDK_JSON GO_RUST_JSON GO_ZIG_JSON CS_RUST_JSON CS_ZIG_JSON PY_RUST_JSON PY_ZIG_JSON WASM_JSON OUT_JSON
+  export CABI_RUST_JSON CABI_ZIG_JSON RUST_SDK_JSON ZIG_SDK_JSON GO_RUST_JSON GO_ZIG_JSON CS_RUST_JSON CS_ZIG_JSON PY_RUST_JSON PY_ZIG_JSON WASM_JSON OUT_JSON
   node -e '
 const fs = require("node:fs");
 const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
@@ -341,7 +425,8 @@ const doc = {
   build_profile: process.env.BUILD_PROFILE,
   fips_mode: process.env.FIPS === "1",
   non_fips_dev: process.env.NON_FIPS_DEV === "1",
-  methodology: { warmup: Number(process.env.WARMUP), samples: Number(process.env.SAMPLES), order: ["cabi-rust","cabi-zig","rust-sdk","go-purego-rust","go-purego-zig","csharp-rust","csharp-zig","python-rust","python-zig","wasm-browser"] },
+  rust_only: process.env.RUST_ONLY === "1",
+  methodology: { warmup: Number(process.env.WARMUP), samples: Number(process.env.SAMPLES), order: ["cabi-rust","cabi-zig","rust-sdk","zig-sdk","go-purego-rust","go-purego-zig","csharp-rust","csharp-zig","python-rust","python-zig","wasm-browser"] },
   host: { os: process.env.OS_NAME, arch: process.env.ARCH_NAME, cpu: process.env.CPU_NAME },
   compilers: {
     cc: process.env.CC_VER,
@@ -362,6 +447,7 @@ const doc = {
     cabi_rust: readJson(process.env.CABI_RUST_JSON),
     cabi_zig: readJson(process.env.CABI_ZIG_JSON),
     rust_sdk: readJson(process.env.RUST_SDK_JSON),
+    zig_sdk: readJson(process.env.ZIG_SDK_JSON),
     go_purego_rust: readJson(process.env.GO_RUST_JSON),
     go_purego_zig: readJson(process.env.GO_ZIG_JSON),
     csharp_rust: readJson(process.env.CS_RUST_JSON),
